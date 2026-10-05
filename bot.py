@@ -1219,7 +1219,7 @@ def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float
         f"{promo_block}"
         "<h1><tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> добро пожаловать в grace!</h1>"
         "<p><tg-emoji emoji-id='5323490746530050167'>❤</tg-emoji> только здесь вы можете быстро приобрести <b>звезды по низкой цене</b></p>"
-        + (f"<p>{reviews_badge()}</p>" if reviews_badge() else "") +
+        + (f"<footer>{reviews_badge()}</footer>" if reviews_badge() else "") +
         "<table bordered>"
         "<tr><th>звезды</th><th>цена</th></tr>"
         f"{rows}"
@@ -3653,7 +3653,7 @@ def reviews_badge() -> str:
     avg, n = reviews_summary()
     if n < REVIEWS_MIN_SHOW:
         return ""
-    return f"<b>★ {avg:.1f}</b>".replace(".", ",") + f" · {n} {ru_plural(n, 'отзыв', 'отзыва', 'отзывов')}"
+    return f"★ {avg:.1f}".replace(".", ",") + f" · {n} {ru_plural(n, 'отзыв', 'отзыва', 'отзывов')}"
 
 def _review_item(tx_id: int) -> str:
     r = db_query("SELECT stars, COALESCE(premium_months, 0), amount_rub, recipient FROM transactions WHERE id = ?", (tx_id,), fetchone=True)
