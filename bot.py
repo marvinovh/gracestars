@@ -2359,7 +2359,7 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
          InlineKeyboardButton(text="premium", callback_data="premium_menu", icon_custom_emoji_id="5323623654293023163")],
         [InlineKeyboardButton(text="профиль", callback_data="profile_menu", icon_custom_emoji_id="5323623654293023163"),
          InlineKeyboardButton(text="рефералы", callback_data="ref_menu", icon_custom_emoji_id="5323449209901326661")],
-        [InlineKeyboardButton(text="VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
+        [InlineKeyboardButton(text="RICH VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
     ]
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
