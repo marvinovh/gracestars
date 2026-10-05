@@ -1,3 +1,35 @@
+# секреты и данные — никогда не в репозиторий
+.env
+.env.*
+data/
+scraper_data/
+comp_prices/
+*.session
+*.session-journal
+*.bak*
+__pycache__/
+*.pyc
+test.py
+
+# старые варианты приветственной анимации (в репозитории только финальные)
+assets/welcome.gif
+assets/welcome.mp4
+assets/welcome2.gif
+assets/welcome2.mp4
+assets/welcome2_static.png
+assets/welcome3.gif
+assets/welcome3.mp4
+assets/welcome3_static.png
+assets/welcome4.gif
+assets/welcome4.mp4
+assets/welcome4_static.png
+assets/welcome5.gif
+assets/welcome5.mp4
+assets/welcome5_static.png
+assets/welcome_static.png
+assets/welcome_640x360_lite.gif
+
+# --- шаблон github для python ---
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

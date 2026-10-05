@@ -1,0 +1,139 @@
+# фоновый парсер цен конкурентов через telegram web (сессия в /data/profile).
+# раз в INTERVAL минут обходит ботов и пишет цену за 1 звезду в /out/prices.json (бот читает файл только на чтение).
+import asyncio, json, os, random, re, time, traceback
+from playwright.async_api import async_playwright
+
+INTERVAL = int(os.environ.get("SCRAPE_INTERVAL_MIN", "180")) * 60
+AMOUNT = 500
+OUT = "/out/prices.json"
+
+def num(s: str) -> float:
+    return float(re.sub(r"[^\d.,]", "", s).replace(",", "."))
+
+def last_num(pattern, t):
+    return num(re.findall(pattern, t)[-1]) / AMOUNT
+
+# все цены берутся с последнего экрана перед оплатой (страница платёжки / кнопка «оплатить»), платёж не создаётся
+def parse_colt(t):   # страница kassa.ai: «Сумма: 699.93 RUB»
+    return last_num(r"Сумма:\s*([\d\s.,]+)\s*RUB", t)
+def parse_fish(t):   # кнопка «Pay 749.45 RUB»
+    return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
+def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
+    return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
+def parse_lame(t):   # страница платёжки: «Сумма к оплате 732,95 ₽»
+    return last_num(r"Сумма к оплате\s*([\d\s.,]+)\s*₽", t)
+
+BOTS = {
+    "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 1", "url:Оплатить"], parse_colt),
+    "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 1", "url:Оплатить"], parse_colt),
+    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_npm),
+    "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
+    "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП", "Создать заказ", "url:Оплатить"], parse_lame),
+    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)$", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
+}
+
+def load():
+    try:
+        return json.load(open(OUT))
+    except Exception:
+        return {}
+
+def save(data):
+    tmp = OUT + ".tmp"
+    json.dump(data, open(tmp, "w"), ensure_ascii=False)
+    os.replace(tmp, OUT)
+
+PAUSE = {"lamestarsbot": (6, 8), "starsovbot": (8, 10)}   # lame режет частые нажатия — идем медленнее
+
+async def dismiss_popups(page):
+    """закрывает модальные окна telegram («бот обрабатывает предыдущее действие…»), иначе они перекрывают кнопки"""
+    for _ in range(3):
+        try:
+            ok = page.locator(".popup-button, .popup-buttons button").filter(has_text=re.compile(r"^\s*(ok|ок)\s*$", re.I))
+            if await ok.count() and await ok.first.is_visible():
+                await ok.first.click(timeout=2000)
+                await asyncio.sleep(1)
+                continue
+        except Exception:
+            pass
+        break
+
+async def run_bot(page, user, steps):
+    await page.goto("https://web.telegram.org/k/")
+    await asyncio.sleep(5)
+    await page.locator("input.input-search-input").first.click()
+    await page.keyboard.type("@" + user)
+    await asyncio.sleep(3)
+    await page.locator(".search-group a.chatlist-chat, .search-group-contacts a, .search-super-content-chats a").first.click()
+    await asyncio.sleep(4)
+    for s in steps:
+        if s.startswith("say:"):
+            await page.locator("div.input-message-input").first.click(force=True)
+            await page.keyboard.type(s[4:]); await page.keyboard.press("Enter")
+        elif s.startswith("url:"):
+            link = page.locator("a.reply-markup-button").filter(has_text=s[4:]).last
+            href = await link.get_attribute("href", timeout=10000)
+            ext = await page.context.new_page()
+            try:
+                await ext.goto(href, timeout=30000)
+                await asyncio.sleep(6)
+                return await ext.inner_text("body")
+            finally:
+                await ext.close()
+        else:
+            btn = page.locator(".reply-markup-button").filter(has_text=(__import__("re").compile(s[3:]) if s.startswith("re:") else s)).last
+            for attempt in range(4):
+                await dismiss_popups(page)
+                try:
+                    await btn.click(timeout=8000)
+                    break
+                except Exception:
+                    if attempt == 3: raise
+                    await asyncio.sleep(5)   # боты вроде lame отвечают «подожди немного…» на частые нажатия
+        await asyncio.sleep(random.uniform(*PAUSE.get(user, (3.5, 5))))
+        await dismiss_popups(page)
+    btns = await page.locator(".reply-markup-button").all_inner_texts()
+    return await page.locator(".bubbles-inner").last.inner_text() + "\nBTN: " + " || ".join(b.strip() for b in btns[-12:])
+
+async def cycle(ctx):
+    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+    for handle, (user, steps, parse) in BOTS.items():
+        data = load()
+        rec = data.get(handle, {})
+        try:
+            for attempt in (1, 2):   # разовые сбои веба (таймаут клика) лечатся повтором
+                try:
+                    text = await run_bot(page, user, steps)
+                    price = parse(text)
+                    break
+                except Exception:
+                    if attempt == 2: raise
+                    await asyncio.sleep(10)
+            if not 0.5 <= price <= 10:
+                raise ValueError(f"цена вне диапазона: {price}")
+            rec.update(price=round(price, 3), ts=int(time.time()), err=None, err_ts=None)
+            print(time.strftime("%H:%M"), handle, rec["price"], flush=True)
+        except Exception as e:
+            try: await page.screenshot(path=f"/data/err_{user}.png")
+            except Exception: pass
+            rec.update(err=f"{type(e).__name__}: {(str(e).splitlines() or [''])[0][:150]}", err_ts=int(time.time()))
+            print(time.strftime("%H:%M"), handle, "ERR", repr(e)[:200], flush=True)
+        data[handle] = rec
+        save(data)
+        await asyncio.sleep(random.uniform(20, 40))
+
+async def main():
+    async with async_playwright() as p:
+        while True:
+            ctx = await p.chromium.launch_persistent_context("/data/profile", headless=True,
+                viewport={"width": 1100, "height": 900}, locale="ru-RU", args=["--no-sandbox"])
+            try:
+                await cycle(ctx)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                await ctx.close()
+            await asyncio.sleep(INTERVAL + random.randint(0, 600))
+
+if __name__ == "__main__":
+    asyncio.run(main())

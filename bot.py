@@ -1,0 +1,6295 @@
+import asyncio
+import math
+import logging
+import uuid
+import os
+import base64
+import sqlite3
+import time
+import datetime
+import random
+import re
+import html
+import aiohttp
+from types import SimpleNamespace
+from aiogram import Bot, Dispatcher, F, types
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
+import json
+import contextvars
+from aiogram.fsm.state import StatesGroup, State
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, LabeledPrice, PreCheckoutQuery
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+from yookassa import Configuration, Payment
+import requests
+from fragment_api.exceptions import FragmentAPIError, FragmentServiceError, InvalidResponseError, QueueTimeoutError, AuthenticationError, InsufficientBalanceError, UserNotFoundError, ValidationError
+from dotenv import load_dotenv
+
+# неофициальный клиент для fragment
+from fragment_api import FragmentAPIClient 
+
+load_dotenv()
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_USERNAME = os.getenv("BOT_USERNAME")
+YOO_SHOP_ID = os.getenv("YOO_SHOP_ID")
+YOO_SECRET = os.getenv("YOO_SECRET_KEY")
+FRAGMENT_SEED = os.getenv("FRAGMENT_SEED")
+WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
+# KYC-режим fragment (комиссия api 0% вместо 0.25%): куки и localStorage верифицированного аккаунта fragment.com в base64-json
+FRAGMENT_COOKIES = (os.getenv("FRAGMENT_COOKIES") or "").strip() or None
+FRAGMENT_LOCAL_STORAGE = (os.getenv("FRAGMENT_LOCAL_STORAGE") or "").strip() or None
+KYC_ACTIVE = bool(FRAGMENT_COOKIES)
+# Platega (крипта и иностранные карты): включается автоматически, когда в .env заполнены оба поля
+PLATEGA_MERCHANT_ID = (os.getenv("PLATEGA_MERCHANT_ID") or "").strip()
+PLATEGA_SECRET = (os.getenv("PLATEGA_SECRET") or "").strip()
+PLATEGA_ENABLED = bool(PLATEGA_MERCHANT_ID and PLATEGA_SECRET)
+PLATEGA_URL = "https://app.platega.io"
+CRYPTOBOT_TOKEN = (os.getenv("CRYPTOBOT_TOKEN") or "").strip()          # Crypto Pay API token из @CryptoBot → Crypto Pay → My Apps
+CRYPTOBOT_ENABLED = bool(CRYPTOBOT_TOKEN)
+CRYPTOBOT_URL = "https://testnet-pay.crypt.bot/api" if os.getenv("CRYPTOBOT_TESTNET") == "1" else "https://pay.crypt.bot/api"
+
+OFFER_URL = os.getenv("OFFER_URL", "https://google.com")
+POLICY_URL = os.getenv("POLICY_URL", "https://google.com")
+
+# Канал для обязательной подписки
+CHANNEL_USERNAME = "@grace_stars"
+CHANNEL_URL = "https://t.me/grace_stars"
+
+# ID админов, группы для логов и топиков
+ADMIN_IDS = [int(id.strip()) for id in os.getenv("ADMIN_IDS", "").split(",") if id.strip().isdigit()]
+LOG_GROUP_ID = os.getenv("LOG_GROUP_ID")
+
+TOPIC_MAIN = int(os.getenv("TOPIC_MAIN", 0)) or None
+TOPIC_BUY = int(os.getenv("TOPIC_BUY", 0)) or None
+TOPIC_ROULETTE = int(os.getenv("TOPIC_ROULETTE", 0)) or None
+TOPIC_UNPAID = int(os.getenv("TOPIC_UNPAID", 0)) or None
+TOPIC_PROMO = int(os.getenv("TOPIC_PROMO", 0)) or None
+TOPIC_REF = int(os.getenv("TOPIC_REF", 0)) or None
+TOPIC_GIFT = int(os.getenv("TOPIC_GIFT", 0)) or None
+
+# ID подарка (Telegram Gifts)
+GIFT_BEAR_ID = os.getenv("GIFT_BEAR_ID", "5170233102089322756")
+
+Configuration.account_id = YOO_SHOP_ID
+Configuration.secret_key = YOO_SECRET
+
+bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+
+class SQLiteStorage(BaseStorage):
+    """FSM-хранилище в sqlite: состояния диалогов переживают перезагрузку бота"""
+    def __init__(self, path: str = "data/database.db"):
+        self.path = path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with sqlite3.connect(self.path) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS fsm (k TEXT PRIMARY KEY, state TEXT, data TEXT)")
+
+    @staticmethod
+    def _k(key: StorageKey) -> str:
+        return f"{key.bot_id}:{key.chat_id}:{key.user_id}:{key.thread_id}:{key.destiny}"
+
+    def _exec(self, q, args=(), fetch=False):
+        with sqlite3.connect(self.path) as c:
+            cur = c.execute(q, args)
+            return cur.fetchone() if fetch else None
+
+    async def set_state(self, key: StorageKey, state: StateType = None) -> None:
+        st = state.state if hasattr(state, "state") else state
+        k = self._k(key)
+        self._exec("INSERT OR IGNORE INTO fsm (k, state, data) VALUES (?, NULL, '{}')", (k,))
+        self._exec("UPDATE fsm SET state = ? WHERE k = ?", (st, k))
+
+    async def get_state(self, key: StorageKey):
+        row = self._exec("SELECT state FROM fsm WHERE k = ?", (self._k(key),), fetch=True)
+        return row[0] if row else None
+
+    async def set_data(self, key: StorageKey, data) -> None:
+        k = self._k(key)
+        self._exec("INSERT OR IGNORE INTO fsm (k, state, data) VALUES (?, NULL, '{}')", (k,))
+        self._exec("UPDATE fsm SET data = ? WHERE k = ?", (json.dumps(dict(data), ensure_ascii=False, default=str), k))
+
+    async def get_data(self, key: StorageKey):
+        row = self._exec("SELECT data FROM fsm WHERE k = ?", (self._k(key),), fetch=True)
+        return json.loads(row[0]) if row and row[0] else {}
+
+    async def close(self) -> None:
+        pass
+
+dp = Dispatcher(storage=SQLiteStorage())
+
+MIN_STARS, MAX_STARS = 50, 50000
+MIN_TOPUP, MAX_TOPUP = 50, 50000
+USERNAME_RE = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+def block_reason(user_id: int):
+    """причина блокировки или None, если юзер не заблокирован"""
+    row = db_query("SELECT blocked, block_reason FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return (row[1] or "не указана") if row and row[0] else None
+
+_block_notice: dict[int, float] = {}
+
+def parse_int(text: str | None, lo: int, hi: int):
+    """только обычные цифры 0-9 (str.isdigit пропускает «²» и т.п.), в пределах [lo, hi]"""
+    t = (text or "").strip()
+    if not (t.isascii() and t.isdigit()) or len(t) > 9:
+        return None
+    v = int(t)
+    return v if lo <= v <= hi else None
+
+from aiogram import BaseMiddleware
+ADMIN_CB_PREFIXES = ("admin_", "promo_", "comp_", "fund_target_", "ucard_", "pb_", "cfg_", "fl_", "bc_filter_", "bc_btn_", "bc_style_", "bc_confirm")
+
+_anim_ctx = contextvars.ContextVar("anim_ctx", default=True)  # False — экран админки: без анимации
+
+class SecurityMiddleware(BaseMiddleware):
+    """1) админские колбэки/состояния доступны только ADMIN_IDS; 2) простой антифлуд на пользователя"""
+    def __init__(self):
+        self.hits: dict[int, list[float]] = {}
+
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        raw_state_ctx = data.get("raw_state") or ""
+        is_admin_ctx = (isinstance(event, types.CallbackQuery) and (event.data or "").startswith(ADMIN_CB_PREFIXES)) \
+            or raw_state_ctx.startswith(("AdminStates:", "PromoCreate:"))
+        _anim_ctx.set(not is_admin_ctx)
+        if user and user.id not in ADMIN_IDS:
+            reason = block_reason(user.id)
+            if reason is not None:
+                msg = f"ваш аккаунт заблокирован. причина: {reason}"
+                if isinstance(event, types.CallbackQuery):
+                    await event.answer(msg[:190], show_alert=True)
+                elif isinstance(event, types.Message) and time.time() - _block_notice.get(user.id, 0) > 60:
+                    _block_notice[user.id] = time.time()
+                    try: await event.answer(msg)
+                    except Exception: pass
+                return
+            now = time.time()
+            h = [t for t in self.hits.get(user.id, []) if now - t < 10]
+            h.append(now)
+            self.hits[user.id] = h
+            if len(self.hits) > 5000:
+                self.hits = {k: v for k, v in self.hits.items() if v and now - v[-1] < 10}
+            if len(h) > 25:
+                return  # флуд — молча игнорируем
+            raw_state = data.get("raw_state") or ""
+            is_admin_cb = isinstance(event, types.CallbackQuery) and (event.data or "").startswith(ADMIN_CB_PREFIXES)
+            if is_admin_cb or raw_state.startswith(("AdminStates:", "PromoCreate:")):
+                logging.warning(f"попытка доступа к админке: {user.id} ({getattr(event, 'data', None)})")
+                if isinstance(event, types.CallbackQuery):
+                    await event.answer("нет доступа", show_alert=True)
+                return
+        return await handler(event, data)
+
+dp.message.middleware(SecurityMiddleware())
+dp.callback_query.middleware(SecurityMiddleware())
+STARTUP_TS = int(time.time())
+caught_up_start = set()
+LOW_STARS_LIMIT = 50
+WATCH_WIDE = True  # True — следующий проход вотчера проверяет счета за 3 дня (после старта и после паузы)
+fragment_client = FragmentAPIClient()
+
+# Глобальная блокировка для защиты от двойного начисления при одновременной авто- и ручной проверке
+payment_locks = set()
+
+class Order(StatesGroup):
+    amount = State()
+    recipient = State()
+    final_price = State()
+    prem_recipient = State()
+    
+class TopUp(StatesGroup):
+    amount = State()
+
+class AdminStates(StatesGroup):
+    new_price = State()
+    new_markup = State()
+    broadcast_msg = State()
+    bc_filter = State()
+    bc_btn_choice = State()
+    bc_custom_text = State()
+    bc_custom_url = State()
+    bc_btn_style = State()
+    bc_confirm = State()
+    reset_roulette_user = State()
+    fund_bot_amount = State()
+    fund_bot_target = State()
+    gift_user_id = State()
+    gift_text = State()
+    add_balance_user = State()
+    add_balance_amount = State()
+    comp_price = State()
+    flash_title = State()
+    flash_pct = State()
+    flash_hours = State()
+    cfg_value = State()
+    cfg_hours = State()
+    cfg_roul_chance = State()
+    cfg_roul_add = State()
+    user_search = State()
+    user_msg = State()
+    user_block_reason = State()
+
+class PriceAlert(StatesGroup):
+    threshold = State()
+
+class PromoCreate(StatesGroup):
+    ptype = State()
+    pval = State()
+    puses = State()
+    code = State()
+    add_uses_amount = State()
+
+# --- база данных (sqlite) ---
+
+def init_db():
+    os.makedirs("data", exist_ok=True)
+    conn = sqlite3.connect("data/database.db")
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY,
+            username TEXT,
+            balance REAL DEFAULT 0,
+            orders_count INTEGER DEFAULT 0,
+            stars_bought INTEGER DEFAULT 0,
+            referrer_id INTEGER,
+            referrals_count INTEGER DEFAULT 0
+        )
+    """)
+    try: cursor.execute("ALTER TABLE users ADD COLUMN total_spent REAL DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN discount REAL DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    try: 
+        cursor.execute("ALTER TABLE users ADD COLUMN created_at INTEGER DEFAULT 0")
+        cursor.execute("UPDATE users SET created_at = ? WHERE created_at = 0", (int(time.time()),))
+    except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN last_roulette_spin INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN fast_buy INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS promocodes (
+            code TEXT PRIMARY KEY,
+            type TEXT,
+            value REAL,
+            uses_left INTEGER,
+            used_count INTEGER DEFAULT 0
+        )
+    """)
+    try: cursor.execute("ALTER TABLE promocodes ADD COLUMN used_count INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            amount_rub REAL,
+            stars INTEGER,
+            created_at INTEGER
+        )
+    """)
+    
+    try: cursor.execute("ALTER TABLE transactions ADD COLUMN recipient TEXT")
+    except sqlite3.OperationalError: pass
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS star_costs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            stars INTEGER,
+            cost_rub REAL,
+            created_at INTEGER
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            payment_id TEXT,
+            user_id INTEGER,
+            amount_rub REAL,
+            stars INTEGER,
+            recipient TEXT,
+            pay_type TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at INTEGER,
+            unpaid_logged INTEGER DEFAULT 0,
+            chat_id INTEGER DEFAULT 0,
+            msg_id INTEGER DEFAULT 0
+        )
+    """)
+    try:
+        cursor.execute("ALTER TABLE orders ADD COLUMN unpaid_logged INTEGER DEFAULT 0")
+        cursor.execute("UPDATE orders SET unpaid_logged = 1 WHERE created_at < ?", (int(time.time()) - 900,))
+    except sqlite3.OperationalError:
+        pass
+    try: cursor.execute("ALTER TABLE orders ADD COLUMN chat_id INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+
+    for col in ("streak_count INTEGER DEFAULT 0", "streak_last TEXT", "bonus_spins INTEGER DEFAULT 0", "discount_expires INTEGER"):
+        try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    for col in ("used_at INTEGER", "is_new INTEGER DEFAULT 0"):
+        try: cursor.execute(f"ALTER TABLE promo_uses ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE transactions ADD COLUMN tx_hash TEXT")
+    except sqlite3.OperationalError: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS price_alerts (user_id INTEGER PRIMARY KEY, threshold REAL, armed INTEGER DEFAULT 1, last_sent INTEGER DEFAULT 0)")
+    try: cursor.execute("ALTER TABLE users ADD COLUMN discount_src TEXT")
+    except sqlite3.OperationalError: pass
+    for col in ("discount_pct REAL", "discount_src TEXT"):
+        try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    for col in ("blocked INTEGER DEFAULT 0", "block_reason TEXT", "blocked_at INTEGER"):
+        try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    for col in ("paid_at INTEGER", "delivery_status TEXT", "resolved INTEGER DEFAULT 0", "resolution TEXT", "fail_reason TEXT", "pause_notified INTEGER DEFAULT 0"):
+        try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER"):
+        try: cursor.execute(f"ALTER TABLE transactions ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS fragment_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ok INTEGER, kind TEXT, sec REAL, err TEXT)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS flash_sales (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, pct REAL, segment TEXT, starts_at INTEGER, ends_at INTEGER, active INTEGER DEFAULT 1, notified INTEGER DEFAULT 0, created_by INTEGER, closed_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, step TEXT, ts INTEGER, meta TEXT)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_step_ts ON events (step, ts)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, ts)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS funnel_nudges (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, ts INTEGER)")
+    try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
+    except sqlite3.OperationalError: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS pay_urls (payment_id TEXT PRIMARY KEY, url TEXT)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS competitors (handle TEXT PRIMARY KEY, price REAL, updated_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS reminders (user_id INTEGER PRIMARY KEY, for_purchase_ts INTEGER, sent_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS suspicious_seen (user_id INTEGER PRIMARY KEY, flagged_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS live_home (chat_id INTEGER PRIMARY KEY, msg_id INTEGER, user_id INTEGER, is_admin INTEGER)")
+    try: cursor.execute("ALTER TABLE live_home ADD COLUMN expires INTEGER")
+    except sqlite3.OperationalError: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS promo_uses (code TEXT, user_id INTEGER, PRIMARY KEY (code, user_id))")
+    try: cursor.execute("ALTER TABLE orders ADD COLUMN reminded INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sub_checks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            stars INTEGER,
+            amount_rub REAL,
+            recipient TEXT,
+            pay_type TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at INTEGER,
+            logged INTEGER DEFAULT 0
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS roulette_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            prize_type TEXT,
+            prize_val INTEGER,
+            created_at INTEGER
+        )
+    """)
+    
+    cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
+
+    default_markup = os.getenv("MARKUP_PERCENT", "20.0")
+    
+    cursor.execute("SELECT value FROM settings WHERE key = 'star_price'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO settings (key, value) VALUES ('star_price', ?)", (os.getenv("STAR_PRICE_RUB", "2.0"),))
+        
+    cursor.execute("SELECT value FROM settings WHERE key = 'markup_percent'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO settings (key, value) VALUES ('markup_percent', ?)", (default_markup,))
+        
+    cursor.execute("SELECT value FROM settings WHERE key = 'saved_markup_percent'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO settings (key, value) VALUES ('saved_markup_percent', ?)", (default_markup,))
+        
+    cursor.execute("SELECT value FROM settings WHERE key = 'low_balance_mode'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO settings (key, value) VALUES ('low_balance_mode', '0')")
+        
+    cursor.execute("SELECT value FROM settings WHERE key = 'star_cost_ton'")
+    if not cursor.fetchone():
+        cursor.execute("INSERT INTO settings (key, value) VALUES ('star_cost_ton', '0.009718')")
+    
+    conn.commit()
+    conn.close()
+
+def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
+    conn = sqlite3.connect("data/database.db")
+    cursor = conn.cursor()
+    cursor.execute(query, args)
+    result = None
+    if fetchone: result = cursor.fetchone()
+    elif fetchall: result = cursor.fetchall()
+    if commit: conn.commit()
+    conn.close()
+    return result
+
+DISCOUNT_TTL_DAYS = 3  # скидки из рулетки и за серию покупок сгорают через 3 дня
+REF_FIRST_PCT = 15.0   # реферал: % с первой покупки приглашенного
+REF_NEXT_PCT = 5.0     # реферал: % с остальных покупок
+
+def get_user(user_id: int):
+    row = db_query("SELECT * FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    if row and len(row) > 8 and row[8]:
+        exp = db_query("SELECT discount_expires FROM users WHERE user_id = ?", (user_id,), fetchone=True)[0]
+        if exp and exp < time.time():  # скидка не использована вовремя — сгорает
+            db_query("UPDATE users SET discount = 0, discount_expires = NULL WHERE user_id = ?", (user_id,), commit=True)
+            row = db_query("SELECT * FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return row
+
+def discount_expires_at(user_id: int):
+    row = db_query("SELECT discount_expires FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return row[0] if row and row[0] else None
+
+def personal_discount_info(user_id: int):
+    """(процент, источник) личной скидки юзера"""
+    u = get_user(user_id)
+    pct = u[8] if u and len(u) > 8 and u[8] else 0
+    row = db_query("SELECT discount_src FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return pct, (row[0] if row and row[0] else None)
+
+# --- акции (flash sale) ---
+
+FLASH_SEGMENTS = {"all": "все пользователи", "new": "новички (0 заказов)", "buyers": "покупавшие (1+ заказ)", "lapsed": "давно не покупали (30+ дней)"}
+
+def user_in_segment(uid: int, seg: str) -> bool:
+    row = db_query("SELECT orders_count FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    if not row:
+        return False
+    n = row[0] or 0
+    if seg == "all": return True
+    if seg == "new": return n == 0
+    if seg == "buyers": return n > 0
+    if seg == "lapsed":
+        last = db_query("SELECT MAX(created_at) FROM transactions WHERE user_id = ?", (uid,), fetchone=True)[0]
+        return n > 0 and (last or 0) < time.time() - 30 * 86400
+    return False
+
+def flash_best(uid: int):
+    """(процент, название, конец, id) лучшей действующей акции для пользователя или None"""
+    now = int(time.time())
+    best = None
+    for sid, title, pct, seg, ends in db_query("SELECT id, title, pct, segment, ends_at FROM flash_sales WHERE active = 1 AND starts_at <= ? AND ends_at > ?", (now, now), fetchall=True):
+        if (best is None or pct > best[0]) and user_in_segment(uid, seg):
+            best = (pct, title, ends, sid)
+    return best
+
+def current_discount_info(user_id: int):
+    """(процент, источник) итоговой скидки: большая из личной и акции"""
+    ppct, psrc = personal_discount_info(user_id)
+    fl = flash_best(user_id)
+    if fl and fl[0] > (ppct or 0):
+        return fl[0], f"акция «{fl[1]}»"
+    return ppct, psrc
+
+def discount_log_line(paid_rub: float, pct, src) -> str:
+    """строка про примененную скидку для лога покупки; пустая, если скидки не было"""
+    if not pct:
+        return ""
+    base = paid_rub / (1 - pct / 100.0) if pct < 100 else paid_rub
+    return (f"\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))}) — "
+            f"без скидки {base:.2f} руб., покупатель сэкономил {base - paid_rub:.2f} руб.")
+
+def grant_discount(user_id: int, pct: float, src: str = "рулетка"):
+    """выдает скидку на DISCOUNT_TTL_DAYS дней, но не затирает уже действующую большую; возвращает (итоговая скидка, выдана ли новая)"""
+    user = get_user(user_id)  # заодно сжигает просроченную
+    cur = user[8] if user and len(user) > 8 and user[8] else 0
+    if cur >= pct:
+        return cur, False
+    db_query("UPDATE users SET discount = ?, discount_expires = ?, discount_src = ? WHERE user_id = ?",
+             (pct, int(time.time()) + DISCOUNT_TTL_DAYS * 86400, src, user_id), commit=True)
+    return pct, True
+
+def discount_until_text(user_id: int) -> str:
+    exp = discount_expires_at(user_id)
+    return f" (до {datetime.datetime.fromtimestamp(exp, MSK).strftime('%d.%m %H:%M')} мск)" if exp else ""
+
+def register_user(user_id: int, username: str, referrer_id: int = None):
+    user = get_user(user_id)
+    if not user:
+        db_query("INSERT INTO users (user_id, username, referrer_id, created_at) VALUES (?, ?, ?, ?)", 
+                 (user_id, username, referrer_id, int(time.time())), commit=True)
+        if referrer_id:
+            db_query("UPDATE users SET referrals_count = referrals_count + 1 WHERE user_id = ?", 
+                     (referrer_id,), commit=True)
+        return True, referrer_id
+    else:
+        if username and user[1] != username:
+            db_query("UPDATE users SET username = ? WHERE user_id = ?", (username, user_id), commit=True)
+    return False, None
+
+def update_user_stats(user_id: int, amount_rub: float, stars: int):
+    user_before = get_user(user_id)
+    orders_count = user_before[3] if user_before else 0
+    is_first = (orders_count == 0)
+    
+    db_query("UPDATE users SET orders_count = orders_count + 1, stars_bought = stars_bought + ?, total_spent = total_spent + ? WHERE user_id = ?", 
+             (stars, amount_rub, user_id), commit=True)
+    
+    if user_before and user_before[5]:
+        bonus_pct = (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
+        bonus = amount_rub * bonus_pct
+        db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bonus, user_before[5]), commit=True)
+        return user_before[5], bonus
+    return None, 0
+
+MSK = datetime.timezone(datetime.timedelta(hours=3))
+# поправка к базовой наценке (в п.п.) по часам по москве: вечером в пик повышаем, ночью снижаем
+HOUR_MARKUP_ADJ = {0: -2, 1: -2, 2: -2, 3: -2, 4: -2, 5: -2, 6: -1,
+                   18: 1, 19: 2, 20: 2, 21: 2, 22: 2, 23: 1}
+
+HOUR_MARKUP_ADJ_DEFAULT = dict(HOUR_MARKUP_ADJ)
+
+def get_base_markup() -> float:
+    """наценка, которую задает админ"""
+    res = db_query("SELECT value FROM settings WHERE key = 'markup_percent'", fetchone=True)
+    return float(res[0]) if res and res[0] else 20.0
+
+def markup_adjust_now() -> int:
+    if get_low_balance_mode():
+        return 0  # при низком балансе кошелька действует фиксированная наценка
+    return HOUR_MARKUP_ADJ.get(datetime.datetime.now(MSK).hour, 0)
+
+SURGE_WINDOW = 30 * 60   # окно, за которое считаем заказы
+SURGE_MIN_ORDERS = 5     # столько продаж за окно = всплеск спроса
+SURGE_HOLD = 3600        # надбавка держится ровно час с момента срабатывания
+SURGE_PCT = 1            # п.п. к наценке
+
+def evening_peak_now() -> bool:
+    """вечерние часы, когда уже действует повышение наценки по времени суток (по москве)"""
+    return HOUR_MARKUP_ADJ.get(datetime.datetime.now(MSK).hour, 0) > 0
+
+def surge_adjust_now() -> int:
+    if get_low_balance_mode() or evening_peak_now():
+        return 0  # вечером надбавка за спрос не применяется
+    try:
+        until = float(_setting("surge_until", 0))
+    except (TypeError, ValueError):
+        return 0
+    return SURGE_PCT if time.time() < until else 0
+
+NEWBIE_MARKUP = 10.0  # фиксированная наценка для тех, у кого 0 заказов
+
+def newbie_markup() -> float:
+    """10% для новичков; в режиме низкого баланса кошелька действует общая защитная наценка"""
+    return max(1.0, get_base_markup()) if get_low_balance_mode() else NEWBIE_MARKUP
+
+def has_fixed_markup(user_id) -> bool:
+    """у тех, кто еще ни разу не покупал (0 заказов), наценка всегда фиксированная — без поправок по времени и надбавок за спрос"""
+    if not user_id:
+        return False
+    row = db_query("SELECT orders_count FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return bool(row) and not (row[0] or 0)
+
+# --- подстройка наценки под цены конкурентов: держим цену в копейках от самого дешевого, в узких рамках ---
+COMP_ADJ_ON = 1        # 1 — включена, 0 — выключена
+COMP_UNDERCUT = 0.01   # ₽: стараемся быть на столько дешевле самого дешевого конкурента
+COMP_MAX_DOWN = 1.0    # п.п.: максимум, на сколько можно снизить наценку
+COMP_MIN_MARKUP = 8.0  # %: ниже этой наценки подстройка не опускает
+_comp_cache = {"ts": 0.0, "min": None}
+
+def competitor_min_price():
+    """цена 1 ⭐ у самого дешевого конкурента по свежим автоцентам (парсер); None — данных нет"""
+    if time.time() - _comp_cache["ts"] < 60:
+        return _comp_cache["min"]
+    now = time.time()
+    prices = [a["price"] for h, a in load_auto_prices().items()
+              if h in COMPETITORS and a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC]
+    _comp_cache.update(ts=now, min=min(prices) if prices else None)
+    return _comp_cache["min"]
+
+def comp_adjust_now(normal_markup: float) -> float:
+    """поправка к наценке (п.п., только вниз): если конкурент дешевле нас — снижаем цену до COMP_UNDERCUT ниже него, но не больше чем на COMP_MAX_DOWN и не ниже COMP_MIN_MARKUP; если мы уже дешевле — 0"""
+    try:
+        if not COMP_ADJ_ON or get_low_balance_mode():
+            return 0.0
+        cm = competitor_min_price()
+        cost = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+        if not cm or cost <= 0:
+            return 0.0
+        adj = ((cm - COMP_UNDERCUT) / cost - 1) * 100 - normal_markup
+        adj = max(-COMP_MAX_DOWN, min(0.0, adj))   # только вниз: если мы и так дешевле конкурента — наценку не трогаем
+        floor = min(normal_markup, COMP_MIN_MARKUP)
+        if normal_markup + adj < floor:
+            adj = floor - normal_markup
+        return round(adj, 2)
+    except Exception as e:
+        logging.warning(f"comp_adjust_now: {e}")
+        return 0.0
+
+def get_markup_percent(user_id=None) -> float:
+    """фактическая наценка = базовая + поправка по времени суток + надбавка за всплеск спроса + подстройка под конкурентов.
+    для пользователей с 0 заказов — всегда фиксированная"""
+    if has_fixed_markup(user_id):
+        return newbie_markup()
+    normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
+    return max(1.0, normal + comp_adjust_now(normal))
+
+def set_markup_percent(new_markup: float):
+    db_query("UPDATE settings SET value = ? WHERE key = 'markup_percent'", (str(new_markup),), commit=True)
+
+def get_saved_markup_percent() -> float:
+    res = db_query("SELECT value FROM settings WHERE key = 'saved_markup_percent'", fetchone=True)
+    return float(res[0]) if res and res[0] else 20.0
+
+def set_saved_markup_percent(val: float):
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('saved_markup_percent', ?)", (str(val),), commit=True)
+
+def get_low_balance_mode() -> bool:
+    res = db_query("SELECT value FROM settings WHERE key = 'low_balance_mode'", fetchone=True)
+    return res[0] == '1' if res and res[0] else False
+
+def set_low_balance_mode(mode: bool):
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('low_balance_mode', ?)", ('1' if mode else '0',), commit=True)
+
+async def get_dynamic_star_price() -> float:
+    res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
+    return float(res[0]) if res and res[0] else 2.0
+
+def set_star_price(new_price: float):
+    db_query("UPDATE settings SET value = ? WHERE key = 'star_price'", (str(new_price),), commit=True)
+
+def get_star_cost_ton_db() -> float:
+    res = db_query("SELECT value FROM settings WHERE key = 'star_cost_ton'", fetchone=True)
+    return float(res[0]) if res and res[0] else 0.009718
+
+def set_star_cost_ton_db(val: float):
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('star_cost_ton', ?)", (str(val),), commit=True)
+
+def _setting(key: str, default=None):
+    res = db_query("SELECT value FROM settings WHERE key = ?", (key,), fetchone=True)
+    return res[0] if res and res[0] is not None else default
+
+def _set_setting(key: str, value):
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)), commit=True)
+
+def fragment_price_text(base_ton: float, total_ton: float, comm_pct: float) -> str:
+    """цена 1 ⭐ на fragment; блок про комиссию показываем только если она не нулевая"""
+    if comm_pct > 0:
+        return f"{base_ton:.9f} TON + комиссия {comm_pct:g}% = {total_ton:.9f} TON"
+    return f"{total_ton:.9f} TON"
+
+async def refresh_fragment_price() -> bool:
+    """реальная цена 1 звезды на fragment из их api: с комиссией (покупаем без KYC) и без"""
+    try:
+        d = await asyncio.to_thread(fragment_client.get_prices)
+        st = d["stars"]
+        base = float(st["price_per_star_ton"])
+        total = float(st["price_with_commission_kyc" if KYC_ACTIVE else "price_with_commission_no_kyc"])
+        if base <= 0 or total <= 0:
+            raise ValueError(f"некорректные цены: {st}")
+        set_star_cost_ton_db(total)
+        _set_setting("star_base_ton", base)
+        _set_setting("star_commission_pct", d.get("commission_rate_with_kyc" if KYC_ACTIVE else "commission_rate_no_kyc", 0))
+        try:
+            for m in (3, 6, 12):
+                p = (d.get("premium") or {}).get(f"{m}_months")
+                if p:
+                    v = float(p["price_with_commission_kyc" if KYC_ACTIVE else "price_with_commission_no_kyc"])
+                    if v > 0:
+                        _set_setting(f"premium_ton_{m}", v)
+        except Exception as e:
+            logging.error(f"refresh_fragment_price: цены premium не разобраны: {e}")
+        return True
+    except Exception as e:
+        logging.error(f"refresh_fragment_price error: {e}")
+        return False
+
+NETWORK_FEE_FALLBACK_TON = 0.000737
+_fee_cache = {"ts": 0.0}
+
+async def get_network_fee_ton() -> float:
+    """комиссия сети TON за одну покупку: среднее по реальным исходящим транзакциям кошелька (газ + пересылка)"""
+    if time.time() - _fee_cache["ts"] < 3600:
+        return float(_setting("network_fee_ton", NETWORK_FEE_FALLBACK_TON))
+    fees = []
+    if WALLET_ADDRESS:
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get("https://toncenter.com/api/v2/getTransactions", params={"address": WALLET_ADDRESS, "limit": 30}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    data = await resp.json()
+            for t in data.get("result", []) if data.get("ok") else []:
+                outs = t.get("out_msgs") or []
+                if outs:
+                    fees.append((int(t.get("fee", 0)) + sum(int(m.get("fwd_fee", 0)) + int(m.get("ihr_fee", 0)) for m in outs)) / 1e9)
+        except Exception as e:
+            logging.error(f"get_network_fee_ton error: {e}")
+    if fees:
+        _set_setting("network_fee_ton", sum(fees) / len(fees))
+        _fee_cache["ts"] = time.time()
+    return float(_setting("network_fee_ton", NETWORK_FEE_FALLBACK_TON))
+
+# действия админов (тесты) в воронку не попадают: не пишутся и исключаются при чтении
+NOT_ADMIN = "(" + (",".join(str(a) for a in ADMIN_IDS) or "0") + ")"
+
+def track(user_id: int, step: str, meta: str | None = None):
+    """журнал событий воронки"""
+    if user_id in ADMIN_IDS:
+        return
+    try:
+        db_query("INSERT INTO events (user_id, step, ts, meta) VALUES (?, ?, ?, ?)", (user_id, step, int(time.time()), meta), commit=True)
+    except Exception as e:
+        logging.error(f"track error: {e}")
+
+def start_source(args: list[str]) -> str:
+    """откуда пришел человек (по параметру /start)"""
+    if len(args) > 1:
+        a = args[1]
+        if a.startswith("ref_"): return "реферал"
+        if a.startswith("promo_"): return "промокод " + a[6:]
+        if a.startswith("src_"): return "реклама " + a[4:]
+        if a.startswith("buy_"): return "карточка inline"
+    return "напрямую"
+
+def create_sub_check(user_id: int, stars: int, amount_rub: float, recipient: str, pay_type: str):
+    track(user_id, "sub_gate")
+    pending = db_query("SELECT id FROM sub_checks WHERE user_id = ? AND status = 'pending' AND logged = 0", (user_id,), fetchone=True)
+    if pending:
+        db_query("UPDATE sub_checks SET stars = ?, amount_rub = ?, recipient = ?, pay_type = ?, created_at = ? WHERE id = ?",
+                 (stars, amount_rub, recipient, pay_type, int(time.time()), pending[0]), commit=True)
+    else:
+        db_query("INSERT INTO sub_checks (user_id, stars, amount_rub, recipient, pay_type, status, created_at, logged) VALUES (?, ?, ?, ?, ?, 'pending', ?, 0)",
+                 (user_id, stars, amount_rub, recipient, pay_type, int(time.time())), commit=True)
+
+def pass_sub_check(user_id: int):
+    track(user_id, "sub_pass")
+    db_query("UPDATE sub_checks SET status = 'passed', logged = 1 WHERE user_id = ? AND status = 'pending'", (user_id,), commit=True)
+
+# --- вспомогательные функции ---
+
+async def check_subscription(user_id: int) -> bool:
+    try:
+        member = await bot.get_chat_member(chat_id=CHANNEL_USERNAME, user_id=user_id)
+        return member.status in ["member", "administrator", "creator"]
+    except Exception as e:
+        logging.warning(f"Ошибка проверки подписки на {CHANNEL_USERNAME} (возможно, бот не админ в канале): {e}")
+        return True
+
+async def log_to_group(text: str, topic_id: int = None):
+    if LOG_GROUP_ID:
+        try:
+            await bot.send_message(LOG_GROUP_ID, text, message_thread_id=topic_id)
+        except Exception as e:
+            logging.error(f"log group error (topic {topic_id}): {e}")
+            if topic_id is not None:
+                try:
+                    await bot.send_message(LOG_GROUP_ID, text)
+                except Exception as e2:
+                    logging.error(f"log group fallback error: {e2}")
+
+async def check_bot_star_balance():
+    """баланс звезд самого бота (для мишек): алерт в топик с инфо, если меньше LOW_STARS_LIMIT"""
+    res, err = await tg_api("getMyStarBalance", {})
+    if err or res is None:
+        logging.error(f"getMyStarBalance error: {err}")
+        return
+    amount = int(res.get("amount", 0))
+    row = db_query("SELECT value FROM settings WHERE key = 'bot_stars_low'", fetchone=True)
+    was_low = bool(row and row[0] == "1")
+    if amount < LOW_STARS_LIMIT and not was_low:
+        db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_stars_low', '1')", commit=True)
+        await log_to_group(
+            f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>низкий баланс звезд бота!</b>\n\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> осталось: <b>{amount} ⭐</b> (меньше {LOW_STARS_LIMIT})\n"
+            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> пополните баланс, иначе мишки за первую покупку и рулетку не выдадутся.",
+            TOPIC_MAIN)
+    elif amount >= LOW_STARS_LIMIT and was_low:
+        db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_stars_low', '0')", commit=True)
+
+async def send_telegram_gift(user_id: int, gift_id: str, text: str) -> bool:
+    try:
+        actual_gift_id = str(gift_id)
+        
+        url_get = f"https://api.telegram.org/bot{BOT_TOKEN}/getAvailableGifts"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url_get) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    if data.get("ok"):
+                        gifts = data.get("result", {}).get("gifts", [])
+                        
+                        valid_gift = next((g for g in gifts if str(g.get("id")) == actual_gift_id), None)
+                        
+                        if not valid_gift or (valid_gift.get("remaining_count") is not None and valid_gift.get("remaining_count") == 0):
+                            affordable_gifts = [
+                                g for g in gifts 
+                                if g.get("star_count", 9999) <= 15 and (g.get("remaining_count") is None or g.get("remaining_count") > 0)
+                            ]
+                            
+                            if affordable_gifts:
+                                actual_gift_id = str(affordable_gifts[0].get("id"))
+                                logging.info(f"Оригинальный подарок распродан. Выбрана замена: ID {actual_gift_id}")
+                            elif gifts:
+                                actual_gift_id = str(gifts[0].get("id"))
+                                logging.info(f"Дешевых подарков нет, выбран первый доступный: ID {actual_gift_id}")
+
+        url_send = f"https://api.telegram.org/bot{BOT_TOKEN}/sendGift"
+        payload = {
+            "user_id": user_id, 
+            "gift_id": actual_gift_id, 
+            "text": text
+        }
+        
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url_send, json=payload) as resp:
+                res_data = await resp.json()
+                if not res_data.get("ok"):
+                    logging.error(f"Telegram server says - {res_data.get('description')}")
+                    return False
+                else:
+                    logging.info(f"Успешно отправлен подарок (ID: {actual_gift_id}) пользователю {user_id}")
+                    asyncio.create_task(check_bot_star_balance())
+                    return True
+                    
+    except Exception as e:
+        logging.error(f"Error sending gift to {user_id}: {e}")
+        return False
+
+_bal_cache = {"ts": 0.0, "val": None, "good_ts": 0.0}
+_bal_lock = asyncio.Lock()
+TONCENTER_API_KEY = (os.getenv("TONCENTER_API_KEY") or "").strip()
+
+async def get_ton_balance_raw(address: str):
+    """баланс кошелька в TON или None, если toncenter не ответил (ошибку нельзя путать с нулевым балансом!).
+    запросы сериализованы и кэшируются на 4 с, на 429 — повтор с паузой"""
+    if not address:
+        return None
+    async with _bal_lock:
+        if time.time() - _bal_cache["ts"] < 4 and _bal_cache["val"] is not None:
+            return _bal_cache["val"]
+        headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        for attempt in range(3):
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+                    async with session.get(f"https://toncenter.com/api/v2/getAddressBalance?address={address}", headers=headers) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            if data.get("ok"):
+                                val = int(data.get("result", 0)) / 1e9
+                                _bal_cache.update(ts=time.time(), val=val, good_ts=time.time())
+                                return val
+                        elif resp.status == 429:
+                            await asyncio.sleep(1.5 * (attempt + 1))
+                            continue
+            except Exception as e:
+                logging.error(f"ton balance error: {e}")
+            await asyncio.sleep(1.0)
+        return None
+
+async def get_ton_balance(address: str) -> float:
+    """для экранов: при сбое показываем последнее известное значение (до 30 минут), а не ноль"""
+    val = await get_ton_balance_raw(address)
+    if val is not None:
+        return val
+    if _bal_cache["val"] is not None and time.time() - _bal_cache["good_ts"] < 1800:
+        return _bal_cache["val"]
+    return 0.0
+
+async def get_rates() -> tuple[float, float]:
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://tonapi.io/v2/rates?tokens=ton&currencies=rub,usd") as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    prices = data.get("rates", {}).get("TON", {}).get("prices", {})
+                    ton_rub = float(prices.get("RUB", 0.0))
+                    ton_usd = float(prices.get("USD", 0.0))
+                    return ton_rub, ton_usd
+    except Exception as e:
+        logging.error(f"rates error: {e}")
+    return 0.0, 0.0
+
+WALLET_TOPUP_MIN_TON = 0.1  # меньшие приросты считаем шумом
+
+async def notify_wallet_topup(wallet_balance: float, approx_stars: int):
+    """уведомление в инфо, если баланс TON-кошелька вырос"""
+    if wallet_balance <= 0:
+        return  # get_ton_balance вернул 0 при ошибке сети — не трогаем сохраненное значение
+    res = db_query("SELECT value FROM settings WHERE key = 'last_wallet_ton'", fetchone=True)
+    last = float(res[0]) if res and res[0] else None
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_wallet_ton', ?)", (str(wallet_balance),), commit=True)
+    if last is not None and wallet_balance - last >= WALLET_TOPUP_MIN_TON:
+        await log_to_group(
+            f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>баланс кошелька пополнен!</b>\n\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> +{wallet_balance - last:.2f} TON (было {last:.2f}, стало <b>{wallet_balance:.2f} TON</b>)\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> хватит примерно на: <b>{approx_stars} ⭐</b>",
+            TOPIC_MAIN)
+
+WALLET_WATCH_INTERVAL = 10  # секунд между проверками баланса кошелька
+
+async def wallet_watcher_scheduler():
+    """быстрая проверка баланса: пополнение замечаем за ~10 секунд (раньше — до 5 минут), сразу шлем уведомление и снимаем режим низкого баланса"""
+    last = None
+    while True:
+        await asyncio.sleep(WALLET_WATCH_INTERVAL)
+        try:
+            bal = await get_ton_balance_raw(WALLET_ADDRESS) if WALLET_ADDRESS else None
+            if bal is None or bal <= 0:
+                continue  # ошибка сети — не сбрасываем сохраненное значение
+            if last is not None and bal - last >= 0.01:
+                await check_wallet_and_adjust_markup(bal)
+            last = bal
+        except Exception as e:
+            logging.error(f"wallet_watcher error: {e}")
+
+async def check_wallet_and_adjust_markup(balance: float | None = None):
+    if not WALLET_ADDRESS:
+        return
+    try:
+        wallet_balance = balance if balance is not None else await get_ton_balance_raw(WALLET_ADDRESS)
+        if wallet_balance is None:
+            return  # toncenter не ответил — ничего не меняем, чтобы не включать режим низкого баланса по ошибке
+        current_star_cost_ton = get_star_cost_ton_db()
+        if current_star_cost_ton <= 0:
+            return
+            
+        safe_balance = max(0.0, wallet_balance - 0.05)
+        approx_stars = int(safe_balance / current_star_cost_ton)
+        
+        await notify_wallet_topup(wallet_balance, approx_stars)
+        
+        is_low = get_low_balance_mode()
+        ton_rub, _ = await get_rates()
+        
+        if approx_stars < 200 and not is_low:
+            current_m = get_base_markup()
+            if current_m != 30.0:
+                set_saved_markup_percent(current_m)
+            set_markup_percent(30.0)
+            set_low_balance_mode(True)
+            
+            if ton_rub > 0:
+                cost_rub = current_star_cost_ton * ton_rub
+                new_price = round(cost_rub * (1 + (30.0 / 100.0)), 2)
+                set_star_price(new_price)
+                
+            await log_to_group(
+                f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch <b>внимание! низкий баланс кошелька!</b>\n\n"
+                f"осталось примерно на: <b>{approx_stars} ⭐</b> ({wallet_balance:.2f} TON).\n"
+                f"наценка автоматически увеличена до <b>30%</b>.", 
+                TOPIC_MAIN
+            )
+            
+        elif approx_stars >= 200 and is_low:
+            saved_m = get_saved_markup_percent()
+            set_markup_percent(saved_m)
+            set_low_balance_mode(False)
+            
+            if ton_rub > 0:
+                cost_rub = current_star_cost_ton * ton_rub
+                new_price = round(cost_rub * (1 + (saved_m / 100.0)), 2)
+                set_star_price(new_price)
+                
+            await log_to_group(
+                f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> @cakewatch <b>баланс кошелька восстановлен!</b>\n\n"
+                f"хватит примерно на: <b>{approx_stars} ⭐️</b> ({wallet_balance:.2f} TON).\n"
+                f"возвращена обычная наценка: <b>{saved_m}%</b>.", 
+                TOPIC_MAIN
+            )
+    except Exception as e:
+        logging.error(f"Ошибка проверки баланса для наценки: {e}")
+
+# --- прямые вызовы bot api 10.x (rich messages, drafts) ---
+# aiogram пока не знает методов sendRichMessage / sendRichMessageDraft и параметра rich_message,
+# поэтому дергаем их напрямую через http.
+
+_http_session: aiohttp.ClientSession | None = None
+
+async def tg_api(method: str, payload: dict):
+    """возвращает (result, error_description). error_description == None при успехе."""
+    global _http_session
+    if _http_session is None or _http_session.closed:
+        _http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+    try:
+        async with _http_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload) as resp:
+            data = await resp.json()
+    except Exception as e:
+        logging.error(f"tg_api {method} network error: {e}")
+        return None, str(e)
+    if data.get("ok"):
+        return data.get("result"), None
+    return None, data.get("description", "unknown error")
+
+def kb_to_json(kb: InlineKeyboardMarkup | None):
+    return kb.model_dump(mode="json", exclude_none=True) if kb else None
+
+# --- плавная генерация сообщений (sendMessageDraft / sendRichMessageDraft) ---
+
+STREAM_STEPS = 8       # на сколько кусков режем сообщение (меньше — быстрее, но грубее)
+STREAM_DELAY = 0.03    # пауза между шагами, сек (сам запрос к telegram уже занимает ~0.1–0.2 с)
+
+_UNIT_RE = re.compile(
+    r"<tg-emoji[^>]*>.*?</tg-emoji>"      # премиум-эмодзи целиком (1 видимый символ)
+    r"|<tg-time[^>]*>.*?</tg-time>"       # время целиком
+    r"|<[^>]+>"                           # любой другой тег
+    r"|&\w+;|&#\d+;"                      # html-сущность целиком
+    r"|.",                                # обычный символ
+    re.S,
+)
+_VOID_TAGS = {"br", "hr", "img", "input", "tg-map", "video", "audio"}
+
+def _is_plain_tag(u: str) -> bool:
+    """обычный тег (не атомарные tg-emoji / tg-time, которые считаются одним видимым символом)"""
+    return u.startswith("<") and not u.startswith("<tg-emoji") and not u.startswith("<tg-time")
+
+def html_stream_steps(src: str, steps: int = STREAM_STEPS) -> list[str]:
+    """режет html на нарастающие валидные префиксы (теги закрываются, эмодзи/сущности не рвутся,
+    внутри таблицы режем только по границе строки). последний (полный) шаг не включается."""
+    units = _UNIT_RE.findall(src)
+    total = sum(1 for u in units if not _is_plain_tag(u))
+    if total <= 1:
+        return []
+    step_size = max(1, total // steps)
+    next_target = step_size
+    stack: list[str] = []
+    out: list[str] = []
+    visible = 0
+    table_depth = 0
+    buf: list[str] = []
+    for u in units:
+        buf.append(u)
+        if _is_plain_tag(u):
+            m = re.match(r"<(/?)([a-zA-Z0-9-]+)", u)
+            if not m:
+                continue
+            closing, name = m.group(1) == "/", m.group(2).lower()
+            if closing:
+                if name in stack:
+                    while stack and stack.pop() != name:
+                        pass
+                if name == "table":
+                    table_depth = max(0, table_depth - 1)
+            elif not u.endswith("/>") and name not in _VOID_TAGS:
+                stack.append(name)
+                if name == "table":
+                    table_depth += 1
+            # граница строки таблицы — допустимая точка среза
+            if closing and name == "tr" and visible >= next_target and visible < total:
+                out.append("".join(buf) + "".join(f"</{t}>" for t in reversed(stack)))
+                next_target = visible + step_size
+            continue
+        visible += 1
+        if visible >= next_target and visible < total and table_depth == 0:
+            out.append("".join(buf) + "".join(f"</{t}>" for t in reversed(stack)))
+            next_target = visible + step_size
+    return out
+
+STREAM_DRAFTS = True   # False — полностью отключить анимацию печати (если на каком-то клиенте остается пустое место под сообщением)
+
+async def stream_draft(chat_id: int, html_text: str, rich: bool = False, delay: float = STREAM_DELAY):
+    """плавно «печатает» сообщение черновиком (как официальный бот с кодами).
+    работает только в личных чатах; любая ошибка просто молча отключает анимацию —
+    итоговое сообщение все равно отправляется обычным способом."""
+    if not STREAM_DRAFTS or not chat_id or chat_id < 0:
+        return
+    html_text = re.sub(r"<img[^>]*/>", "", html_text)  # картинка в черновике не нужна (делает его высоким)
+    try:
+        draft_id = random.randint(1, 2_000_000_000)
+        for part in html_stream_steps(html_text):
+            if rich:
+                _, err = await tg_api("sendRichMessageDraft", {"chat_id": chat_id, "draft_id": draft_id, "rich_message": {"html": part}})
+            else:
+                _, err = await tg_api("sendMessageDraft", {"chat_id": chat_id, "draft_id": draft_id, "text": part, "parse_mode": "HTML"})
+            if err:
+                logging.info(f"draft off ({'rich' if rich else 'text'}): {err}")
+                return
+            await asyncio.sleep(delay)
+    except Exception as e:
+        logging.error(f"stream_draft error: {e}")
+
+# --- live-таблица цен на главном экране ---
+
+LIVE_INTERVAL = 10          # секунд между обновлениями
+LIVE_FORCE_EDIT = 60       # если цены не менялись — все равно обновляем не чаще раза в минуту (меньше перезагрузок картинки)
+LIVE_TTL = 48 * 3600        # сколько секунд главное меню живет в live-режиме (пока не удалено/не заменено другим экраном)
+LIVE_PACKS = (50, 100, 500, 1000)
+STAR_EMOJI = "⭐"
+HOME_PHOTO_ID = "stars"   # id медиа внутри rich-сообщения
+_home_photo = {"file_id": None, "tried": False}
+
+# chat_id -> {"msg_id", "is_admin", "expires"}: по одному live-сообщению на чат
+class PersistentLive(dict):
+    """live_home с сохранением в sqlite: после перезагрузки бот продолжает обновлять уже открытые главные меню"""
+    def __setitem__(self, chat_id, st):
+        super().__setitem__(chat_id, st)
+        db_query("INSERT OR REPLACE INTO live_home (chat_id, msg_id, user_id, is_admin, expires) VALUES (?, ?, ?, ?, ?)",
+                 (chat_id, st["msg_id"], st["user_id"], int(bool(st["is_admin"])), int(st["expires"])), commit=True)
+
+    def pop(self, chat_id, *default):
+        if chat_id in self:
+            db_query("DELETE FROM live_home WHERE chat_id = ?", (chat_id,), commit=True)
+        return super().pop(chat_id, *default)
+
+    def load(self):
+        for chat_id, msg_id, user_id, is_admin, expires in db_query("SELECT chat_id, msg_id, user_id, is_admin, expires FROM live_home", fetchall=True):
+            dict.__setitem__(self, chat_id, {"msg_id": msg_id, "user_id": user_id, "is_admin": bool(is_admin),
+                                             "expires": expires or time.time() + LIVE_TTL, "key": None, "edited_at": 0})
+
+live_home = PersistentLive()
+_unit_price_cache = {"ts": 0.0, "val": 0.0, "fixed_val": 0.0}
+
+async def get_unit_price(user_id=None) -> float:
+    """цена 1 звезды в рублях (та же формула, что при покупке), с кэшем на 8 секунд.
+    для пользователей с 0 заказов — по фиксированной наценке"""
+    key = "fixed_val" if has_fixed_markup(user_id) else "val"
+    if time.time() - _unit_price_cache["ts"] < 8 and _unit_price_cache[key] > 0:
+        return _unit_price_cache[key]
+    ton_rub, _ = await get_rates()
+    if ton_rub > 0:
+        base_cost = get_star_cost_ton_db() * ton_rub
+        _unit_price_cache["val"] = base_cost * (1 + get_markup_percent() / 100.0)
+        _unit_price_cache["fixed_val"] = base_cost * (1 + newbie_markup() / 100.0)
+    else:
+        _unit_price_cache["val"] = _unit_price_cache["fixed_val"] = await get_dynamic_star_price()
+    _unit_price_cache["ts"] = time.time()
+    return _unit_price_cache[key]
+
+def home_plain_text(promo_msg: str = "") -> str:
+    return (
+        f"{promo_msg}"
+        "<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>добро пожаловать в grace!</b>\n\n"
+        "<tg-emoji emoji-id='5323490746530050167'>❤</tg-emoji> только здесь вы можете быстро приобрести <b>звезды по низкой цене</b>\n\n"
+        "<tg-emoji emoji-id='5323737599775386305'>❤️</tg-emoji> <b>новости — t.me/grace_stars</b>"
+    )
+
+async def get_home_photo_id():
+    """file_id для stars.jpg: заливаем картинку один раз (в лог-группу или первому админу) и сразу удаляем сообщение"""
+    if _home_photo["file_id"] or _home_photo["tried"]:
+        return _home_photo["file_id"]
+    _home_photo["tried"] = True
+    targets = [t for t in [LOG_GROUP_ID, *ADMIN_IDS] if t]
+    for target in targets:
+        try:
+            m = await bot.send_photo(target, FSInputFile("stars.jpg"), disable_notification=True)
+            _home_photo["file_id"] = m.photo[-1].file_id
+            try: await bot.delete_message(target, m.message_id)
+            except Exception: pass
+            return _home_photo["file_id"]
+        except Exception as e:
+            logging.warning(f"не удалось получить file_id для stars.jpg через {target}: {e}")
+    return None
+
+def home_rich_message(html_text: str) -> dict:
+    msg = {"html": html_text}
+    if _home_photo["file_id"]:
+        msg["media"] = [{"id": HOME_PHOTO_ID, "media": {"type": "photo", "media": _home_photo["file_id"]}}]
+    return msg
+
+def get_user_discount(user_id: int) -> float:
+    """итоговая скидка пользователя: большая из личной (рулетка/серия/промокод) и действующей акции"""
+    return float(current_discount_info(user_id)[0] or 0)
+
+def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float = 0.0, user_id: int | None = None) -> str:
+    unit_price = unit_price * (1 - discount / 100.0)
+    fl = flash_best(user_id) if user_id else None
+    if fl:
+        banner = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(fl[1])}»: скидка {fl[0]:g}%</b> — "
+                  f"закончится <tg-time unix=\"{fl[2]}\" format=\"r\">скоро</tg-time>")
+        promo_msg = (banner + "<br>" + promo_msg) if promo_msg else banner
+    last = last_purchase_stars(user_id) if user_id else None
+    packs = sorted(set(LIVE_PACKS) | ({last} if last else set()))
+    rows = "".join(
+        f"<tr><td>{STAR_EMOJI} {n}" + (" · ваша прошлая" if n == last and n not in LIVE_PACKS else "") + f"</td><td>{n * unit_price:.2f} ₽</td></tr>" for n in packs
+    )
+    promo_block = f"<p>{promo_msg.strip()}</p>" if promo_msg.strip() else ""
+    photo_block = f'<img src="tg://photo?id={HOME_PHOTO_ID}"/>' if _home_photo["file_id"] else ""
+    discount_note = f" · скидка {discount:g}% учтена" if discount > 0 else ""
+    return (
+        f"{photo_block}"
+        f"{promo_block}"
+        "<h1><tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> добро пожаловать в grace!</h1>"
+        "<p><tg-emoji emoji-id='5323490746530050167'>❤</tg-emoji> только здесь вы можете быстро приобрести <b>звезды по низкой цене</b></p>"
+        "<table bordered>"
+        "<tr><th>звезды</th><th>цена</th></tr>"
+        f"{rows}"
+        "</table>"
+        f"<footer>цены проверяются каждые {LIVE_INTERVAL} сек{discount_note} · обновлено "
+        f"<tg-time unix=\"{int(time.time())}\" format=\"r\">только что</tg-time></footer>"
+        "<p><tg-emoji emoji-id='5323737599775386305'>❤️</tg-emoji> <b>новости — t.me/grace_stars</b></p>"
+    )
+
+def _home_key(unit: float, user_id: int):
+    d = get_user_discount(user_id)
+    return (round(unit * (1 - d / 100.0), 2), d)
+
+async def show_home(event, promo_msg: str = ""):
+    """главный экран: rich-сообщение с live-таблицей цен.
+    из rich-экрана переходим правкой на месте (без удаления/отправки — нет «прыжка» чата),
+    при ошибке откатываемся на старое фото-меню."""
+    is_cb = isinstance(event, types.CallbackQuery)
+    chat_id = event.message.chat.id if is_cb else event.chat.id
+    user_id = event.from_user.id
+    is_admin = user_id in ADMIN_IDS
+    kb = main_menu_kb(is_admin, user_id)
+
+    live_home.pop(chat_id, None)
+    unit = await get_unit_price(user_id)
+    await get_home_photo_id()
+    html_text = build_home_rich_html(unit, promo_msg, get_user_discount(user_id), user_id=user_id)
+
+    old_msg = event.message if is_cb else None
+
+    # из callback: сначала отправляем новое сообщение внизу чата, потом удаляем старое —
+    # так iOS не «уезжает» вверх из-за смены высоты сообщения
+    if is_cb:
+        res, err = await tg_api("sendRichMessage", {
+            "chat_id": chat_id, "rich_message": home_rich_message(html_text), "reply_markup": kb_to_json(kb),
+        })
+        if res:
+            try: await old_msg.delete()
+            except Exception: pass
+            live_home[chat_id] = {"msg_id": res["message_id"], "user_id": user_id, "is_admin": is_admin, "expires": time.time() + LIVE_TTL,
+                                  "key": _home_key(unit, user_id), "edited_at": time.time()}
+            return
+        logging.warning(f"sendRichMessage из callback не удался ({err})")
+        try: await old_msg.delete()
+        except Exception: pass
+
+    # анимируем только вступление: таблица приходит уже целиком в финальном сообщении
+    await stream_draft(chat_id, html_text.split("<table")[0], rich=True)
+
+    res, err = await tg_api("sendRichMessage", {
+        "chat_id": chat_id,
+        "rich_message": home_rich_message(html_text),
+        "reply_markup": kb_to_json(kb),
+    })
+    if err or not res:
+        logging.error(f"sendRichMessage failed, fallback to photo menu: {err}")
+        try:
+            await bot.send_photo(chat_id, FSInputFile("stars.jpg"), caption=home_plain_text(promo_msg), reply_markup=kb)
+        except Exception as e:
+            logging.error(f"fallback home error: {e}")
+        return
+
+    live_home[chat_id] = {"msg_id": res["message_id"], "user_id": user_id, "is_admin": is_admin, "expires": time.time() + LIVE_TTL,
+                                "key": _home_key(unit, user_id), "edited_at": time.time()}
+
+async def _update_live_home(chat_id: int, st: dict, unit: float):
+    unit = await get_unit_price(st["user_id"])  # цена зависит от пользователя (у новичков фиксированная наценка)
+    discount = get_user_discount(st["user_id"])
+    key = (round(unit * (1 - discount / 100.0), 2), discount)
+    if st.get("key") == key and time.time() - st.get("edited_at", 0) < LIVE_FORCE_EDIT:
+        return  # ничего не изменилось — не трогаем сообщение, чтобы не перезапускать загрузку картинки
+    html_text = build_home_rich_html(unit, discount=discount, user_id=st["user_id"])
+    _, err = await tg_api("editMessageText", {
+        "chat_id": chat_id,
+        "message_id": st["msg_id"],
+        "rich_message": home_rich_message(html_text),
+        "reply_markup": kb_to_json(main_menu_kb(st["is_admin"], st["user_id"])),
+    })
+    if not err:
+        st["key"], st["edited_at"] = key, time.time()
+        return
+    low = err.lower()
+    if "not modified" in low:
+        return
+    if "too many requests" in low:
+        return  # пропустим этот тик, в следующий раз повторим
+    # сообщение удалено / недоступно / бот заблокирован — перестаем его обновлять
+    if live_home.get(chat_id) is st:
+        live_home.pop(chat_id, None)
+    logging.info(f"live-обновление {chat_id} остановлено: {err}")
+
+async def live_home_scheduler():
+    """каждые LIVE_INTERVAL секунд редактирует главные сообщения с таблицей цен"""
+    while True:
+        await asyncio.sleep(LIVE_INTERVAL)
+        try:
+            if not live_home:
+                continue
+            now = time.time()
+            for chat_id, st in list(live_home.items()):
+                if now > st["expires"]:
+                    live_home.pop(chat_id, None)
+            items = list(live_home.items())
+            if not items:
+                continue
+            unit = await get_unit_price()
+            for i in range(0, len(items), 20):  # пачками, чтобы не упереться в лимиты telegram
+                await asyncio.gather(*(_update_live_home(cid, st, unit) for cid, st in items[i:i + 20]))
+                await asyncio.sleep(1)
+        except Exception as e:
+            logging.error(f"live_home_scheduler error: {e}")
+
+CAPTION_LIMIT = 1000  # у подписи к фото лимит 1024 символа (считаются видимые символы без тегов)
+
+def _visible_len(t: str) -> int:
+    return len(html.unescape(re.sub(r"<[^>]+>", "", t)))
+
+async def render_long_screen(event, text: str, kb: InlineKeyboardMarkup):
+    """длинные экраны (карточка юзера, история заказов) — обычным текстовым сообщением вместо фото"""
+    no_preview = types.LinkPreviewOptions(is_disabled=True)
+    try:
+        if isinstance(event, types.CallbackQuery):
+            msg = event.message
+            chat_id = msg.chat.id
+            if msg.text and not msg.photo:
+                try:
+                    await msg.edit_text(text, reply_markup=kb, link_preview_options=no_preview)
+                    return msg
+                except TelegramBadRequest as e:
+                    if "not modified" in str(e).lower():
+                        return msg
+            if live_home.get(chat_id, {}).get("msg_id") == msg.message_id:
+                live_home.pop(chat_id, None)
+            sent = await bot.send_message(chat_id, text, reply_markup=kb, link_preview_options=no_preview)
+            try: await msg.delete()
+            except Exception: pass
+            return sent
+        elif isinstance(event, types.Message):
+            return await event.answer(text, reply_markup=kb, link_preview_options=no_preview)
+    except Exception as e:
+        logging.error(f"ошибка рендера длинного экрана: {e}")
+    return None
+
+# --- анимация вместо картинки (включается точечно: render_screen(..., anim=True)) ---
+ANIM_ENABLED = os.getenv("ANIM_ENABLED", "1") == "1"
+ANIM_FILE = "assets/welcome_final.mp4"  # mp4 без звука — telegram показывает как gif, но весит в разы меньше
+_anim_fail_until = 0.0
+
+async def send_anim_media(chat_id: int, text: str, kb: InlineKeyboardMarkup):
+    """отправляет экран с анимацией; file_id берется из кэша (после первой загрузки). None — не вышло, нужен резерв"""
+    global _anim_fail_until
+    if not ANIM_ENABLED or time.time() < _anim_fail_until or not os.path.exists(ANIM_FILE):
+        return None
+    for attempt in range(2):
+        fid = _setting("anim_file_id")
+        try:
+            sent = await bot.send_animation(chat_id, fid or FSInputFile(ANIM_FILE), caption=text, reply_markup=kb)
+            if not fid and sent.animation:
+                _set_setting("anim_file_id", sent.animation.file_id)
+            return sent
+        except Exception as e:
+            logging.error(f"send_animation не удался ({'file_id' if fid else 'файл'}): {e}")
+            if fid:
+                db_query("DELETE FROM settings WHERE key = 'anim_file_id'", commit=True)  # кэш мог протухнуть — пробуем загрузить файл заново
+                continue
+            _anim_fail_until = time.time() + 600  # 10 минут не пытаемся — показываем обычную картинку
+            return None
+    return None
+
+async def render_screen(event, text: str, kb: InlineKeyboardMarkup, anim: bool | None = None):
+    """обычные экраны — фото + подпись (стабильная верстка на всех клиентах).
+    anim=None (по умолчанию) — анимация на всех пользовательских экранах и обычная картинка на экранах админки;
+    anim=True/False — принудительно (с резервом на фото, если анимация не получилась).
+    rich-сообщением остается только главный экран (show_home)."""
+    if _visible_len(text) > CAPTION_LIMIT:
+        return await render_long_screen(event, text, kb)
+    if anim is None:
+        anim = ANIM_ENABLED and _anim_ctx.get()
+    photo = FSInputFile("stars.jpg")
+    try:
+        if isinstance(event, types.CallbackQuery):
+            msg = event.message
+            chat_id = msg.chat.id
+            if anim and msg.animation or (not anim and msg.photo):
+                try:
+                    await msg.edit_caption(caption=text, reply_markup=kb)
+                    return msg
+                except TelegramBadRequest as e:
+                    if "not modified" not in str(e).lower(): raise e
+                    return msg
+            # другой тип экрана / главный rich-экран: сначала новое сообщение внизу, потом удаляем старое
+            if live_home.get(chat_id, {}).get("msg_id") == msg.message_id:
+                live_home.pop(chat_id, None)
+            sent = await send_anim_media(chat_id, text, kb) if anim else None
+            if sent is None:
+                sent = await bot.send_photo(chat_id, photo, caption=text, reply_markup=kb)
+            try: await msg.delete()
+            except Exception: pass
+            return sent
+        elif isinstance(event, types.Message):
+            await stream_draft(event.chat.id, text)
+            if anim:
+                sent = await send_anim_media(event.chat.id, text, kb)
+                if sent is not None:
+                    return sent
+            return await event.answer_photo(photo=photo, caption=text, reply_markup=kb)
+    except Exception as e:
+        logging.error(f"ошибка рендера экрана: {e}")
+    return None
+
+async def edit_or_send_screen(chat_id: int, msg_id: int, text: str, kb: InlineKeyboardMarkup):
+    if chat_id and msg_id:
+        try:
+            await bot.edit_message_caption(chat_id=chat_id, message_id=msg_id, caption=text, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    if chat_id:
+        try:
+            await stream_draft(chat_id, text)
+            await bot.send_photo(chat_id=chat_id, photo=FSInputFile("stars.jpg"), caption=text, reply_markup=kb)
+        except Exception as e:
+            logging.error(f"Ошибка отправки экрана юзеру {chat_id}: {e}")
+
+# --- platega: оплата криптой и иностранной картой ---
+
+PLATEGA_METHODS = {"platega_crypto": 13, "platega_card": 12}
+
+async def create_platega_payment(amount_rub: float, description: str, pay_method: str):
+    """создает транзакцию в platega; возвращает объект, совместимый с платежом юkassa (.id, .confirmation.confirmation_url)"""
+    body = {
+        "paymentMethod": PLATEGA_METHODS[pay_method],
+        "paymentDetails": {"amount": round(amount_rub, 2), "currency": "RUB"},
+        "description": description[:200],
+        "return": f"https://t.me/{BOT_USERNAME}",
+        "failedUrl": f"https://t.me/{BOT_USERNAME}",
+    }
+    headers = {"X-MerchantId": PLATEGA_MERCHANT_ID, "X-Secret": PLATEGA_SECRET, "Content-Type": "application/json"}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        async with session.post(f"{PLATEGA_URL}/transaction/process", json=body, headers=headers) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                raise RuntimeError(f"platega {resp.status}: {str(data)[:200]}")
+    url = data.get("redirect") or data.get("url")
+    tid = data.get("transactionId")
+    if not url or not tid:
+        raise RuntimeError(f"platega: неожиданный ответ {str(data)[:200]}")
+    pid = f"platega:{tid}"
+    db_query("INSERT OR REPLACE INTO pay_urls (payment_id, url) VALUES (?, ?)", (pid, url), commit=True)
+    return SimpleNamespace(id=pid, status="pending", confirmation=SimpleNamespace(confirmation_url=url))
+
+async def check_platega_payment(payment_id: str):
+    """статус platega в формате юkassa: succeeded / pending / canceled"""
+    headers = {"X-MerchantId": PLATEGA_MERCHANT_ID, "X-Secret": PLATEGA_SECRET}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        async with session.get(f"{PLATEGA_URL}/transaction/{payment_id.split(':', 1)[1]}", headers=headers) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                raise RuntimeError(f"platega {resp.status}: {str(data)[:200]}")
+    status = {"CONFIRMED": "succeeded", "PENDING": "pending"}.get(str(data.get("status")), "canceled")
+    row = db_query("SELECT url FROM pay_urls WHERE payment_id = ?", (payment_id,), fetchone=True)
+    return SimpleNamespace(id=payment_id, status=status, captured_at=None,
+                           confirmation=SimpleNamespace(confirmation_url=row[0]) if row else None)
+
+# --- cryptobot (Crypto Pay API): счет в рублях, пользователь платит любой монетой ---
+
+def pay_method_ok(method: str) -> bool:
+    return method in ("sbp", "bank_card") or (PLATEGA_ENABLED and method in PLATEGA_METHODS) or (CRYPTOBOT_ENABLED and method == "cryptobot")
+
+async def create_cryptobot_payment(amount_rub: float, description: str):
+    """счет в CryptoBot сразу в TON: сумма = рублевая цена (с наценкой) / курс TON/RUB, который знает бот; совместим с платежом юkassa"""
+    rate = (await get_rates())[0] or float(_setting("last_ton_rub", 0) or 0)
+    if rate <= 0:
+        raise RuntimeError("cryptobot: неизвестен курс TON")
+    amount_ton = math.ceil(amount_rub / rate * 10000) / 10000   # округляем вверх до 4 знаков
+    params = {"currency_type": "crypto", "asset": "TON", "amount": f"{amount_ton:.4f}", "description": description[:200],
+              "expires_in": 1800, "allow_comments": False, "allow_anonymous": False}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        async with session.post(f"{CRYPTOBOT_URL}/createInvoice", json=params, headers={"Crypto-Pay-API-Token": CRYPTOBOT_TOKEN}) as resp:
+            data = await resp.json(content_type=None)
+    if not data.get("ok"):
+        raise RuntimeError(f"cryptobot: {str(data)[:200]}")
+    inv = data["result"]
+    url = inv.get("bot_invoice_url") or inv.get("pay_url")
+    if not url or not inv.get("invoice_id"):
+        raise RuntimeError(f"cryptobot: неожиданный ответ {str(inv)[:200]}")
+    pid = f"cryptobot:{inv['invoice_id']}"
+    db_query("INSERT OR REPLACE INTO pay_urls (payment_id, url) VALUES (?, ?)", (pid, url), commit=True)
+    return SimpleNamespace(id=pid, status="pending", crypto_label=f"{amount_ton:.4f} TON", confirmation=SimpleNamespace(confirmation_url=url))
+
+async def check_cryptobot_payment(payment_id: str):
+    """статус счета cryptobot в формате юkassa: succeeded / pending / canceled"""
+    inv_id = payment_id.split(":", 1)[1]
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        async with session.get(f"{CRYPTOBOT_URL}/getInvoices", params={"invoice_ids": inv_id}, headers={"Crypto-Pay-API-Token": CRYPTOBOT_TOKEN}) as resp:
+            data = await resp.json(content_type=None)
+    if not data.get("ok"):
+        raise RuntimeError(f"cryptobot: {str(data)[:200]}")
+    items = (data.get("result") or {}).get("items") or []
+    if not items:
+        raise RuntimeError("cryptobot: счет не найден")
+    inv = items[0]
+    status = {"paid": "succeeded", "active": "pending"}.get(str(inv.get("status")), "canceled")
+    row = db_query("SELECT url FROM pay_urls WHERE payment_id = ?", (payment_id,), fetchone=True)
+    return SimpleNamespace(id=payment_id, status=status, captured_at=inv.get("paid_at"),
+                           confirmation=SimpleNamespace(confirmation_url=row[0]) if row else None)
+
+def payment_description(amount_rub: float, user_id: int) -> str:
+    """единое описание платежа: «Пополнение баланса на N ₽ (ID tg-айди)», N — сколько заплатили"""
+    n = f"{amount_rub:.2f}"
+    if n.endswith(".00"):
+        n = n[:-3]
+    return f"Пополнение баланса на {n} ₽ (ID {user_id})"
+
+async def create_yookassa_payment(amount_rub: float, description: str, pay_method: str = "sbp", user_id: int | None = None):
+    if user_id is not None:
+        description = payment_description(amount_rub, user_id)
+    if pay_method.startswith("platega_"):
+        return await create_platega_payment(amount_rub, description, pay_method)
+    if pay_method == "cryptobot":
+        return await create_cryptobot_payment(amount_rub, description)
+    def _create():
+        return Payment.create({
+            "amount": {"value": f"{amount_rub:.2f}", "currency": "RUB"},
+            "payment_method_data": {"type": pay_method},
+            "confirmation": {"type": "redirect", "return_url": f"https://t.me/{BOT_USERNAME}"},
+            "capture": True,
+            "description": description
+        }, uuid.uuid4())
+    return await asyncio.to_thread(_create)
+
+async def check_yookassa_payment(payment_id: str):
+    if payment_id.startswith("platega:"):
+        return await check_platega_payment(payment_id)
+    if payment_id.startswith("cryptobot:"):
+        return await check_cryptobot_payment(payment_id)
+    def _check(): return Payment.find_one(payment_id)
+    return await asyncio.to_thread(_check)
+
+# --- пауза продаж при недоступности fragment ---
+
+def fragment_paused() -> bool:
+    res = db_query("SELECT value FROM settings WHERE key = 'fragment_paused'", fetchone=True)
+    return bool(res and res[0] in ('net', 'balance', 'auth'))
+
+def fragment_pause_kind() -> str:
+    res = db_query("SELECT value FROM settings WHERE key = 'fragment_paused'", fetchone=True)
+    return res[0] if res and res[0] else '0'
+
+def fragment_outage_kind(e: Exception):
+    """тип сбоя, при котором надо ставить продажи на паузу; None — обычная ошибка (например, юзер не найден)"""
+    if isinstance(e, InsufficientBalanceError): return 'balance'
+    if isinstance(e, AuthenticationError): return 'auth'
+    if isinstance(e, (requests.exceptions.RequestException, FragmentServiceError, InvalidResponseError, QueueTimeoutError)): return 'net'
+    if isinstance(e, FragmentAPIError) and getattr(e, 'error_code', '') == 'INTERNAL_ERROR': return 'net'
+    return None
+
+async def pause_fragment(kind: str, reason: str):
+    if fragment_paused():
+        return
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('fragment_paused', ?)", (kind,), commit=True)
+    await log_to_group(
+        f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>fragment недоступен — покупка звезд поставлена на паузу!</b>\n\n"
+        f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> причина: <code>{html.escape(reason[:300])}</code>\n"
+        + ("продажи включатся автоматически, как только fragment ответит." if kind == 'net' else
+           "продажи включатся автоматически, когда на кошельке появятся средства." if kind == 'balance' else
+           "проверьте seed/доступ и перезапустите бота — после рестарта продажи включатся."),
+        TOPIC_MAIN)
+
+async def resume_fragment(note: str):
+    global WATCH_WIDE
+    if not fragment_paused():
+        return
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('fragment_paused', '0')", commit=True)
+    WATCH_WIDE = True  # догоняем оплаты, пришедшие во время паузы
+    await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> @cakewatch <b>fragment снова доступен — покупка звезд возобновлена.</b>\n{note}", TOPIC_MAIN)
+
+PAUSE_TEXT = ("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>покупка звезд временно приостановлена</b>\n\n"
+              "у нас технические работы, уже чиним. попробуйте через несколько минут — мы не потеряем ваши деньги.")
+
+async def deny_if_paused(event) -> bool:
+    """True — продажи на паузе, юзеру показан экран-заглушка"""
+    if not fragment_paused():
+        return False
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(event, PAUSE_TEXT, kb, anim=False)
+    return True
+
+async def fragment_health_scheduler():
+    fails = 0
+    while True:
+        await asyncio.sleep(60)
+        try:
+            kind = None
+            try:
+                await asyncio.to_thread(fragment_client.get_queue_status)
+            except Exception as e:
+                kind = fragment_outage_kind(e)
+                if kind: logging.warning(f"fragment health: {e}")
+            if kind:
+                fails += 1
+                if fails >= 3:
+                    await pause_fragment('net', "health-check не проходит 3 минуты подряд")
+                continue
+            fails = 0
+            pk = fragment_pause_kind()
+            if pk == 'net':
+                await resume_fragment("оплаченные во время паузы заказы будут выданы автоматически.")
+            elif pk == 'balance':
+                bal = await get_ton_balance_raw(WALLET_ADDRESS) if WALLET_ADDRESS else None
+                if bal is None:
+                    continue
+                cost = get_star_cost_ton_db()
+                if cost > 0 and (bal - 0.05) / cost >= 50:
+                    await resume_fragment("баланс кошелька пополнен.")
+        except Exception as e:
+            logging.error(f"fragment_health_scheduler error: {e}")
+
+# --- себестоимость и прибыль ---
+
+async def get_ton_rub() -> float:
+    ton_rub, _ = await get_rates()
+    if ton_rub > 0:
+        _set_setting("last_ton_rub", ton_rub)
+        return ton_rub
+    return float(_setting("last_ton_rub", 0.0))
+
+async def current_star_cost_rub() -> float:
+    return get_star_cost_ton_db() * await get_ton_rub()
+
+async def check_surge():
+    """после каждой продажи: если за SURGE_WINDOW оплачено >= SURGE_MIN_ORDERS заказов — повышаем наценку на SURGE_PCT п.п."""
+    try:
+        now = time.time()
+        if evening_peak_now():
+            return  # вечером наценка и так повышена по времени суток — за спрос не добавляем
+        n = db_query("SELECT COUNT(*) FROM transactions WHERE created_at >= ?", (int(now - SURGE_WINDOW),), fetchone=True)[0]
+        if n < SURGE_MIN_ORDERS:
+            return
+        if float(_setting("surge_until", 0)) > now:
+            return  # надбавка уже действует, срок не продлеваем
+        _set_setting("surge_until", now + SURGE_HOLD)
+        _unit_price_cache["ts"] = 0.0  # цена на главной пересчитается сразу
+        await log_to_group(
+            f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>резкий рост спроса</b>\n\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {n} оплаченных заказов за последние {SURGE_WINDOW // 60} минут — наценка повышена на {SURGE_PCT} п.п. "
+            f"(сейчас {get_markup_percent():g}%) на {SURGE_HOLD // 60} минут.", TOPIC_MAIN)
+    except Exception as e:
+        logging.error(f"check_surge error: {e}")
+
+async def surge_expiry_notice():
+    until = float(_setting("surge_until", 0))
+    if until and time.time() >= until:
+        _set_setting("surge_until", 0)
+        _unit_price_cache["ts"] = 0.0
+        await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> спрос вернулся в норму — надбавка {SURGE_PCT} п.п. к наценке снята (сейчас {get_markup_percent():g}%).", TOPIC_MAIN)
+
+async def record_star_cost(stars: int, result=None):
+    """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети"""
+    try:
+        est_ton = stars * get_star_cost_ton_db()
+        actual_ton, src = est_ton, "прайс"
+        if result is not None and est_ton > 0:
+            try:
+                cost = float(getattr(result, "cost_ton", None) or 0)
+                comm = float(getattr(result, "commission_ton", None) or 0)
+            except (TypeError, ValueError):
+                cost = comm = 0.0
+            logging.info(f"fragment result: cost_ton={cost} commission_ton={comm} (прайс {est_ton:.9f})")
+            for cand, name in ((cost, "cost_ton"), (cost + comm, "cost_ton+commission_ton")):
+                if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
+                    actual_ton, src = cand, name
+                    break
+        fee_ton = await get_network_fee_ton()
+        cost_rub = (actual_ton + fee_ton) * await get_ton_rub()
+        db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (?, ?, ?)", (stars, cost_rub, int(time.time())), commit=True)
+        logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {cost_rub:.4f} руб.")
+    except Exception as e:
+        logging.error(f"record_star_cost error: {e}")
+
+async def backfill_star_costs():
+    """разово: оценка себестоимости уже проданных звезд по текущему курсу"""
+    if db_query("SELECT value FROM settings WHERE key = 'costs_backfilled'", fetchone=True):
+        return
+    unit = await current_star_cost_rub()
+    if unit <= 0:
+        return
+    rows = db_query("SELECT stars, created_at FROM transactions", fetchall=True)
+    for stars, ts in rows:
+        db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (?, ?, ?)", (stars, stars * unit, ts), commit=True)
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('costs_backfilled', '1')", commit=True)
+
+def net_profit(since: int = 0) -> tuple[float, float, float]:
+    rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
+    cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ?", (since,), fetchone=True)[0]
+    return rev, cost, rev - cost
+
+def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
+    try:
+        db_query("INSERT INTO fragment_attempts (ts, ok, kind, sec, err) VALUES (?, ?, ?, ?, ?)", (int(time.time()), int(ok), kind, round(sec, 2), err[:200]), commit=True)
+    except Exception as e:
+        logging.error(f"log_fragment_attempt error: {e}")
+
+def fragment_error_kind(e: Exception) -> str:
+    if isinstance(e, UserNotFoundError): return "получатель не найден"
+    k = fragment_outage_kind(e)
+    if k == "net": return "сбой сети/сервиса"
+    if k == "balance": return "не хватает средств"
+    if k == "auth": return "ошибка доступа/seed"
+    if isinstance(e, ValidationError): return "неверные данные"
+    return "прочее"
+
+async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None = None):
+    global KYC_ACTIVE
+    t_call = time.time()
+    try:
+        clean_username = username.replace("https://t.me/", "").replace("t.me/", "").strip()
+        if not clean_username.startswith("@"):
+            clean_username = f"@{clean_username}"
+            
+        clean_amount = int(amount)
+        
+        raw_seed = FRAGMENT_SEED.strip().strip("'").strip('"')
+        seed_base64 = base64.b64encode(raw_seed.encode('utf-8')).decode('utf-8')
+        
+        logging.info(f"Отправка во Fragment: username='{clean_username}', amount={clean_amount}")
+        
+        buy_kwargs = dict(username=clean_username, amount=clean_amount, seed=seed_base64, payment_method="ton",
+                          **({"cookies": FRAGMENT_COOKIES, "local_storage": FRAGMENT_LOCAL_STORAGE} if KYC_ACTIVE else {}))
+        t_start = time.time()
+
+        def _buy():
+            # библиотека опрашивает очередь раз в 2 секунды (в среднем +1 с к выдаче) — опрашиваем сами, чаще
+            try:
+                from fragment_api.models import QueueStatus, PurchaseResult
+                queued = fragment_client.buy_stars(wait=False, **buy_kwargs)
+            except ImportError:
+                return fragment_client.buy_stars(**buy_kwargs)
+            delay, deadline = 0.3, time.time() + fragment_client.poll_timeout
+            while time.time() < deadline:
+                st = fragment_client.get_status(queued.request_id)
+                if st.status == QueueStatus.COMPLETED:
+                    return fragment_client._purchase_result_from_dict(st.result or {})
+                if st.status == QueueStatus.FAILED:
+                    return PurchaseResult(success=False, error=st.error or "Unknown error")
+                if st.status == QueueStatus.TIMEOUT:
+                    break
+                time.sleep(delay)
+                delay = min(delay * 1.25, 1.0)
+            raise QueueTimeoutError(f"Polling timed out: {queued.request_id}", 408, "TIMEOUT")
+
+        result = await asyncio.to_thread(_buy)
+        logging.info(f"⏱ fragment: {clean_amount} ⭐ для {clean_username} — {time.time() - t_start:.1f} с")
+        
+        if ctx is not None:
+            ctx["sec"] = time.time() - t_start
+        if not getattr(result, 'success', False):
+            err_msg = getattr(result, 'error', 'неизвестная ошибка fragment')
+            logging.error(f"Fragment вернул ошибку при покупке: {err_msg}")
+            log_fragment_attempt(False, "заказ отклонен fragment", time.time() - t_start, str(err_msg))
+            if ctx is not None:
+                ctx["err_text"] = str(err_msg)
+        else:
+            log_fragment_attempt(True, "ok", time.time() - t_start)
+            if ctx is not None:
+                ctx["tx_hash"] = getattr(result, "transaction_hash", None)
+            asyncio.create_task(record_star_cost(clean_amount, result))
+            
+        return getattr(result, 'success', False)
+        
+    except Exception as e:
+        logging.error(f"Критическая ошибка fragment api: {e}")
+        if KYC_ACTIVE and getattr(e, "error_code", "") in ("INVALID_COOKIES", "INVALID_FRAGMENT_COOKIES", "INVALID_FRAGMENT_LOCAL_STORAGE"):
+            # куки протухли — не стопаем продажи, а покупаем без KYC (комиссия 0.25%) и зовем админа обновить куки
+            KYC_ACTIVE = False
+            await refresh_fragment_price()
+            await log_to_group(
+                f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>куки fragment (KYC) устарели</b>\n\n"
+                f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
+                f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
+            return await issue_stars_via_fragment(username, amount, ctx)
+        if ctx is not None:
+            ctx["err"] = e
+            ctx["err_text"] = str(e)
+        log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
+        kind = fragment_outage_kind(e)
+        if kind:
+            await pause_fragment(kind, str(e))
+        return False
+
+async def send_promo_stars(user_id: int, username: str, amount: int):
+    success = await issue_stars_via_fragment(username, amount)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    if success:
+        try: await bot.send_message(user_id, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {amount} звезд по промокоду успешно доставлены на аккаунт {username}!", reply_markup=kb)
+        except: pass
+        await check_wallet_and_adjust_markup()
+    else:
+        try: await bot.send_message(user_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. промо-звезды не отправлены.", reply_markup=kb)
+        except: pass
+
+# --- серия покупок: 3 дня подряд — спин рулетки, 5 дней подряд — скидка 10% ---
+
+STREAK_SPIN_DAYS, STREAK_DISCOUNT_DAYS, STREAK_DISCOUNT_PCT = 3, 5, 10
+
+def streak_today() -> datetime.date:
+    return datetime.datetime.now(MSK).date()
+
+def current_streak(user_id: int) -> int:
+    """сколько дней подряд (включая сегодня/вчера) юзер покупал звезды; 0 — серия прервана"""
+    row = db_query("SELECT streak_count, streak_last FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    if not row or not row[1]:
+        return 0
+    last = datetime.date.fromisoformat(row[1])
+    return row[0] or 0 if (streak_today() - last).days <= 1 else 0
+
+async def register_purchase_day(user_id: int):
+    """вызывается после успешной покупки звезд: двигает серию и выдает награды"""
+    try:
+        today = streak_today()
+        row = db_query("SELECT streak_count, streak_last FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+        if not row:
+            return
+        count, last = row[0] or 0, row[1]
+        if last == today.isoformat():
+            return  # сегодня уже засчитано
+        if last and (today - datetime.date.fromisoformat(last)).days == 1 and count < STREAK_DISCOUNT_DAYS:
+            count += 1
+        else:
+            count = 1
+        db_query("UPDATE users SET streak_count = ?, streak_last = ? WHERE user_id = ?", (count, today.isoformat(), user_id), commit=True)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        if count == STREAK_SPIN_DAYS:
+            db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
+            await bot.send_message(user_id, f"<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> <b>{count} дня подряд!</b> дарим бонусный спин рулетки — он уже ждет вас в разделе «рулетка». держите серию дальше: за {STREAK_DISCOUNT_DAYS} дней подряд — скидка {STREAK_DISCOUNT_PCT}%.", reply_markup=kb)
+            await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> серия {count} дня: юзеру {user_id} выдан бонусный спин рулетки", TOPIC_MAIN)
+        elif count == STREAK_DISCOUNT_DAYS:
+            grant_discount(user_id, STREAK_DISCOUNT_PCT, "серия покупок")
+            await bot.send_message(user_id, f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>{count} дней подряд!</b> дарим скидку <b>{STREAK_DISCOUNT_PCT}%</b> на следующую покупку{discount_until_text(user_id)} — применится автоматически.", reply_markup=kb)
+            await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> серия {count} дней: юзеру {user_id} выдана скидка {STREAK_DISCOUNT_PCT}%", TOPIC_MAIN)
+    except Exception as e:
+        logging.error(f"register_purchase_day error: {e}")
+
+def humanize_sec(sec: float) -> str:
+    sec = max(0, int(round(sec)))
+    if sec < 60: return f"{max(sec, 1)} сек"
+    if sec < 3600: return f"{sec // 60} мин {sec % 60} сек" if sec % 60 else f"{sec // 60} мин"
+    h, m = sec // 3600, (sec % 3600) // 60
+    return f"{h} ч {m} мин" if m else f"{h} ч"
+
+def delivery_time_line(sec: float, what: str = "звезды пришли") -> str:
+    return f"\n<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> {what} через <b>{humanize_sec(sec)}</b> после оплаты"
+
+def payment_paid_ts(payment):
+    """момент оплаты по данным ЮKassa (captured_at); None — если нет"""
+    cap = getattr(payment, "captured_at", None)
+    if not cap:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(str(cap).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+# --- статус выдачи по шагам: полоска ▰▰▰▱ в одном сообщении, правится на месте ---
+PROG_LEN = 4   # 1 ожидаем оплату → 2 оплата получена → 3 отправляем → 4 доставлено
+
+def progress_bar(step: int) -> str:
+    return "▰" * step + "▱" * (PROG_LEN - step)
+
+PROG_DONE = f"{progress_bar(4)} <b>доставлено</b>"
+
+def order_what(pay_type: str, stars: int, recipient: str) -> str:
+    r = html.escape(str(recipient))
+    if pay_type == "premium":
+        return f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> telegram premium на {PREMIUM_NAMES.get(stars, stars)} для {r}"
+    return f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {stars} ⭐ для {r}"
+
+def progress_text(what: str, step: int, status: str, extra: str = "") -> str:
+    return f"{what}\n\n{progress_bar(step)} <b>{status}</b>" + (f"\n<i>{extra}</i>" if extra else "")
+
+def sending_note(pay_type: str) -> str:
+    return "обычно это занимает 5–15 секунд" if pay_type != "premium" else "обычно это занимает до минуты"
+
+async def _slow_notice(chat_id: int, msg_id: int, what: str, kb, delay: int = 120):
+    """если выдача идет дольше обычного — сообщаем, что заказ не потерян"""
+    await asyncio.sleep(delay)
+    await edit_or_send_screen(chat_id, msg_id, progress_text(what, 3, "отправляем — дольше обычного", "мы в курсе, заказ не потерян. сообщение придет сразу после выдачи."), kb)
+
+FIRST_PURCHASE_LINE = "\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>первая покупка</b> этого пользователя!"
+
+async def process_successful_order(order_tuple, paid_ts: float | None = None):
+    oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = order_tuple
+    
+    if pay_type in ("stars", "premium") and fragment_paused():
+        # оплата останется pending — выдадим автоматически, когда fragment оживет; пользователю говорим об этом один раз
+        n = db_query("SELECT pause_notified FROM orders WHERE id = ?", (oid,), fetchone=True)
+        if n is not None and not n[0]:
+            db_query("UPDATE orders SET pause_notified = 1 WHERE id = ?", (oid,), commit=True)
+            kb_p = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+            await edit_or_send_screen(chat_id or user_id, msg_id, progress_text(order_what(pay_type, stars, recipient), 2, "оплата получена",
+                                      "fragment сейчас недоступен — заказ выдастся автоматически, как только сервис заработает. ничего делать не нужно."), kb_p)
+        return
+    if payment_id in payment_locks:
+        return
+    payment_locks.add(payment_id)
+    
+    try:
+        curr = db_query("SELECT status FROM orders WHERE id = ?", (oid,), fetchone=True)
+        if not curr or curr[0] == 'paid':
+            return
+            
+        paid_ts = paid_ts or time.time()
+        db_query("UPDATE orders SET status = 'paid', unpaid_logged = 1, paid_at = ? WHERE id = ?", (int(paid_ts), oid), commit=True)
+        if pay_type == "stars":
+            track(user_id, "paid", "platega" if str(payment_id).startswith("platega:") else "cryptobot" if str(payment_id).startswith("cryptobot:") else "yookassa")
+        
+        user_before = get_user(user_id)
+        buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        
+        if pay_type == "topup":
+            # реферальный бонус начисляется только с покупки звезд, не с пополнения
+            db_query("UPDATE users SET balance = balance + ?, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, amount_rub, user_id), commit=True)
+                
+            await edit_or_send_screen(chat_id or user_id, msg_id, f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс успешно пополнен на {amount_rub} руб.!", kb)
+            await log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> пользователь {user_id} ({buyer_uname}) пополнил баланс на {amount_rub} руб.", TOPIC_MAIN)
+            
+        elif pay_type == "premium":
+            await process_premium_paid(oid, user_id, amount_rub, int(stars), recipient, chat_id, msg_id, paid_ts, kb)
+
+        elif pay_type == "stars":
+            d0 = db_query("SELECT discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
+            if not (d0 and d0[0] and str(d0[0]).startswith("акция")):  # скидка по акции не «сжигает» личную скидку
+                db_query("UPDATE users SET discount = 0 WHERE user_id = ?", (user_id,), commit=True)
+            # сообщение «оплата получена» и запрос во fragment идут параллельно, а не друг за другом
+            what = order_what("stars", stars, recipient)
+            notice = asyncio.create_task(edit_or_send_screen(chat_id or user_id, msg_id, progress_text(what, 3, "оплата получена — отправляем", sending_note("stars")), kb))
+            slow = asyncio.create_task(_slow_notice(chat_id or user_id, msg_id, what, kb))
+            
+            is_first_purchase = user_before and user_before[3] == 0
+            fctx = {}
+            success = await issue_stars_via_fragment(recipient, stars, fctx)
+            slow.cancel()
+            await notice  # финальное сообщение должно прийти строго после «оплата получена»
+            
+            if success:
+                ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
+                await register_purchase_day(user_id)
+                track(user_id, "delivered")
+                asyncio.create_task(check_surge())
+                deliver_sec = time.time() - paid_ts
+                d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
+                db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
+                db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
+                await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
+                logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
+                log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
+                            + discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None)
+                            + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
+                await log_to_group(log_text, TOPIC_BUY)
+
+                if bonus > 0:
+                    ref_u = get_user(ref_id)
+                    ref_uname = html.escape(str(ref_u[1])) if ref_u and ref_u[1] else "без юзернейма"
+                    await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> начислен реф. бонус: {bonus:.2f} руб. юзеру id: {ref_id} ({ref_uname})\n<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс юзера: {(ref_u[2] if ref_u else 0):.2f} руб.", TOPIC_REF)
+                    try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+                    except: pass
+
+                if is_first_purchase:
+                    await send_telegram_gift(user_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
+                    await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {user_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+                    
+                await check_wallet_and_adjust_markup()
+            else:
+                db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
+                await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
+                await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id} / {buyer_uname}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
+    finally:
+        payment_locks.discard(payment_id)
+
+# --- планировщики ---
+
+async def auto_payment_watcher_scheduler():
+    """фоновая задача: проверяет счета в ЮKassa и автоматически выдает звезды без нажатия кнопки.
+    свежие счета (до 10 минут, юзер как раз платит) — каждые 1.5 с, более старые — реже, чтобы не нагружать api"""
+    global WATCH_WIDE
+    cycle = 0
+    sem = asyncio.Semaphore(4)
+
+    async def check(o):
+        async with sem:
+            try:
+                payment = await check_yookassa_payment(o[1])
+                if payment.status == "succeeded":
+                    cap = getattr(payment, "captured_at", None)
+                    logging.info(f"⏱ заказ #{o[0]}: оплата обнаружена (captured_at={cap})")
+                    asyncio.create_task(process_successful_order(o[:9], payment_paid_ts(payment)))
+            except Exception:
+                pass
+
+    while True:
+        cycle += 1
+        try:
+            now = int(time.time())
+            recent_orders = db_query(
+                "SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id, created_at FROM orders WHERE status = 'pending' AND created_at > ?",
+                (now - (3 * 86400 if WATCH_WIDE else 900),), fetchall=True
+            )
+            todo = []
+            for o in recent_orders:
+                if o[1] in payment_locks:
+                    continue
+                if now - o[9] <= 600 or WATCH_WIDE or cycle % 5 == 0:
+                    todo.append(o)
+            if todo:
+                await asyncio.gather(*(check(o) for o in todo))
+            WATCH_WIDE = False
+        except Exception as e:
+            logging.error(f"Error in auto_payment_watcher: {e}")
+        await asyncio.sleep(1.5)
+
+async def abandoned_invoice_reminder_scheduler():
+    """через 5 минут после выставления счета, если не оплачен, напоминаем юзеру кнопкой «оплатить счет»"""
+    while True:
+        try:
+            now = int(time.time())
+            orders = db_query(
+                "SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id FROM orders "
+                "WHERE status = 'pending' AND reminded = 0 AND created_at <= ? AND created_at > ?",
+                (now - 300, now - 3600), fetchall=True
+            )
+            for o in orders:
+                oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = o
+                if pay_type in ("stars", "premium") and fragment_paused():
+                    continue
+                db_query("UPDATE orders SET reminded = 1 WHERE id = ?", (oid,), commit=True)
+                newer = db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending' AND id > ?", (user_id, oid), fetchone=True)
+                if newer:
+                    continue
+                try:
+                    payment = await check_yookassa_payment(payment_id)
+                except Exception as e:
+                    logging.error(f"reminder: ошибка ЮKassa для заказа #{oid}: {e}")
+                    continue
+                if payment.status == "succeeded":
+                    asyncio.create_task(process_successful_order(o, payment_paid_ts(payment)))
+                    continue
+                if payment.status != "pending" or not getattr(payment, "confirmation", None):
+                    continue
+                what = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {stars} ⭐ для {html.escape(str(recipient))}" if pay_type == "stars"
+                        else f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> telegram premium ({PREMIUM_NAMES.get(stars, stars)}) для {html.escape(str(recipient))}" if pay_type == "premium"
+                        else "<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> пополнение баланса")
+                text = (
+                    "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>вы не завершили оплату</b>\n\n"
+                    f"{what}\n"
+                    f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {amount_rub:.2f} руб.\n\n"
+                    "счет еще активен — завершите оплату по кнопке ниже, и все придет автоматически."
+                )
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="оплатить счет", url=payment.confirmation.confirmation_url, style="success", icon_custom_emoji_id="5323467815699655644")],
+                    [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
+                    [InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
+                ])
+                try:
+                    await bot.send_message(chat_id or user_id, text, reply_markup=kb)
+                except Exception as e:
+                    logging.info(f"reminder: не удалось написать {user_id}: {e}")
+                await asyncio.sleep(0.2)
+        except Exception as e:
+            logging.error(f"Ошибка в abandoned_invoice_reminder_scheduler: {e}")
+        await asyncio.sleep(30)
+
+async def unpaid_orders_scheduler():
+    while True:
+        try:
+            now = int(time.time())
+            ten_mins_ago = now - 600
+            five_mins_ago = now - 300
+            
+            # 1. Проверка неоплаченных счетов ЮKassa (10 минут)
+            orders = db_query(
+                "SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id FROM orders WHERE status = 'pending' AND unpaid_logged = 0 AND created_at <= ?",
+                (ten_mins_ago,), fetchall=True
+            )
+            
+            for o in orders:
+                oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = o
+                
+                is_paid = False
+                try:
+                    payment = await check_yookassa_payment(payment_id)
+                    if payment.status == "succeeded":
+                        is_paid = True
+                        asyncio.create_task(process_successful_order(o, payment_paid_ts(payment)))
+                except Exception as e:
+                    logging.error(f"Ошибка проверки ЮKassa в планировщике для заказа #{oid}: {e}")
+                    
+                if not is_paid:
+                    db_query("UPDATE orders SET unpaid_logged = 1 WHERE id = ?", (oid,), commit=True)
+                    
+                    user = get_user(user_id)
+                    raw_uname = user[1] if user and user[1] else "без юзернейма"
+                    safe_uname = html.escape(str(raw_uname))
+                    safe_recip = html.escape(str(recipient))
+                    
+                    if pay_type in ('stars', 'premium'):
+                        what_t = f"покупка звезд ({stars} ⭐ для {safe_recip})" if pay_type == 'stars' else f"telegram premium ({PREMIUM_NAMES.get(stars, stars)} для {safe_recip})"
+                        msg = (
+                            f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>неоплаченный заказ #{oid}</b> (прошло 10 минут)\n\n"
+                            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>пользователь:</b> <code>{user_id}</code> ({safe_uname})\n"
+                            f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> {what_t}\n\n"
+                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽"
+                        )
+                    else:
+                        msg = (
+                            f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>неоплаченный счет #{oid}</b> (прошло 10 минут)\n\n"
+                            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>пользователь:</b> <code>{user_id}</code> ({safe_uname})\n"
+                            f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> пополнение баланса\n\n"
+                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽"
+                        )
+                    await log_to_group(msg, TOPIC_UNPAID)
+
+            # 2. Проверка отвала на этапе подписки на канал (5 минут)
+            sub_abandons = db_query(
+                "SELECT id, user_id, stars, amount_rub, recipient, pay_type FROM sub_checks WHERE status = 'pending' AND logged = 0 AND created_at <= ?",
+                (five_mins_ago,), fetchall=True
+            )
+            
+            for sa in sub_abandons:
+                sid, user_id, stars, amount_rub, recipient, pay_type = sa
+                db_query("UPDATE sub_checks SET logged = 1 WHERE id = ?", (sid,), commit=True)
+                
+                user = get_user(user_id)
+                raw_uname = user[1] if user and user[1] else "без юзернейма"
+                safe_uname = html.escape(str(raw_uname))
+                safe_recip = html.escape(str(recipient))
+                
+                total_checks = db_query("SELECT COUNT(*) FROM sub_checks", fetchone=True)[0] or 0
+                passed_checks = db_query("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'", fetchone=True)[0] or 0
+                conv_rate = (passed_checks / total_checks * 100) if total_checks > 0 else 0.0
+                
+                type_str = (f"покупка звезд ({stars} ⭐️ для {safe_recip})" if pay_type == 'stars'
+                            else f"telegram premium ({PREMIUM_NAMES.get(stars, stars)} для {safe_recip})" if pay_type == 'premium' else "пополнение баланса")
+                
+                msg = (
+                    f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>остановился на подписке</b> (прошло 5 минут)\n\n"
+                    f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>пользователь:</b> <code>{user_id}</code> ({safe_uname})\n"
+                    f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>хотел оформить:</b> {type_str}\n"
+                    f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>на сумму:</b> {amount_rub:.2f} ₽\n\n"
+                    f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>конверсия подписок:</b> {conv_rate:.1f}% ({passed_checks} из {total_checks})"
+                )
+                await log_to_group(msg, TOPIC_UNPAID)
+                    
+        except Exception as e:
+            logging.error(f"Ошибка в unpaid_orders_scheduler: {e}")
+            
+        await asyncio.sleep(30)
+
+def _delta(cur: float, prev: float) -> str:
+    if not prev:
+        return ""
+    d = (cur - prev) / prev * 100
+    return f" ({'+' if d >= 0 else ''}{d:.0f}% к пред. дню)"
+
+def _rub(x: float) -> str:
+    return f"{x:,.0f}".replace(",", " ") + " ₽"
+
+async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.datetime) -> str:
+    """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
+    q = lambda sql, args=(): db_query(sql, args, fetchone=True)
+    T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
+    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", (start_ts, end_ts))
+    prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
+    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (start_ts, end_ts))[0]
+    prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (start_ts - 86400, start_ts))[0]
+    profit, prev_profit = rev - cost, prev_rev - prev_cost
+    month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
+    m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (month_start, end_ts))[0]
+    prem_rows = db_query("SELECT premium_months, COUNT(*) " + T + " AND premium_months IS NOT NULL GROUP BY premium_months ORDER BY premium_months", (start_ts, end_ts), fetchall=True)
+    avg_check = rev / n_tx if n_tx else 0
+
+    # клиенты
+    users_total = q("SELECT COUNT(*) FROM users WHERE created_at < ?", (end_ts,))[0]
+    users_new = q("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", (start_ts, end_ts))[0]
+    buyers = q("SELECT COUNT(DISTINCT user_id) " + T, (start_ts, end_ts))[0]
+    first_buyers = q("SELECT COUNT(*) FROM (SELECT user_id, MIN(created_at) m FROM transactions GROUP BY user_id) WHERE m >= ? AND m < ?", (start_ts, end_ts))[0]
+    new_bought = q("SELECT COUNT(DISTINCT t.user_id) FROM transactions t JOIN users u ON u.user_id = t.user_id WHERE t.created_at >= ? AND t.created_at < ? AND u.created_at >= ? AND u.created_at < ?", (start_ts, end_ts, start_ts, end_ts))[0]
+    # оплата
+    pays = db_query("SELECT payment_id, pay_type FROM orders WHERE status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (start_ts, end_ts), fetchall=True)
+    n_plat = sum(1 for p, t in pays if t != "topup" and (str(p).startswith("platega:") or str(p).startswith("cryptobot:")))
+    n_yoo = sum(1 for p, t in pays if t != "topup" and not (str(p).startswith("platega:") or str(p).startswith("cryptobot:")))
+    n_bal = max(0, n_tx - n_yoo - n_plat)
+    top_n, top_sum = q("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (start_ts, end_ts))
+    d_n, d_sum = q("SELECT COUNT(*), COALESCE(SUM(amount_rub / (1 - discount_pct / 100.0) - amount_rub), 0) " + T + " AND discount_pct > 0", (start_ts, end_ts))
+    # воронка
+    fun = {st: q("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND ts < ?", (st, start_ts, end_ts))[0] for st in ("start", "buy_open", "invoice", "paid", "delivered")}
+    # выдача и fragment
+    dl = [r[0] for r in db_query("SELECT deliver_sec " + T + " AND deliver_sec IS NOT NULL", (start_ts, end_ts), fetchall=True)]
+    att = db_query("SELECT ok FROM fragment_attempts WHERE ts >= ? AND ts < ?", (start_ts, end_ts), fetchall=True)
+    fails = sum(1 for (ok,) in att if not ok)
+    prob = len(find_problem_orders())
+    # рулетка
+    spins = db_query("SELECT prize_type, COUNT(*) FROM roulette_history WHERE created_at >= ? AND created_at < ? GROUP BY prize_type", (start_ts, end_ts), fetchall=True)
+    spin_n = sum(n for _, n in spins)
+    won = {t: n for t, n in spins}
+
+    L = [f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>отчет за {title_dt.strftime('%d.%m.%Y')}</b>\n"]
+    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}")
+    dp = _delta(profit, prev_profit).strip(" ()")
+    L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>" + (f" ({', '.join(x for x in ([f'маржа {profit / rev * 100:.1f}%'] if rev else []) + ([dp] if dp else []))})" if (rev or dp) else ""))
+    L.append(f"<i>прибыль = выручка − закупка на fragment; комиссии юkassa/platega и реф. бонусы не вычтены</i>")
+    L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
+    L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
+    if prem_rows:
+        L.append(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> premium: <b>{sum(n for _, n in prem_rows)}</b> (" + ", ".join(f"{m} мес. × {n}" for m, n in prem_rows) + ")")
+    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev - m_cost)}")
+
+    L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
+    L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
+    L.append(f"купили: <b>{buyers}</b> (впервые {first_buyers}, повторно {max(0, buyers - first_buyers)})")
+    if users_new:
+        L.append(f"из новых купили в тот же день: {new_bought} ({new_bought / users_new * 100:.0f}%)")
+    L.append(f"оплата: юkassa {n_yoo} · баланс {n_bal}" + (f" · platega/cryptobot {n_plat}" if n_plat else "") + f" · пополнений {top_n} на {_rub(top_sum)}")
+    if d_n:
+        L.append(f"скидок отдано: {_rub(d_sum)} в {d_n} заказах")
+
+    # состояние бота
+    L.append(f"\n<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>сейчас</b>")
+    try: unit = await get_unit_price()
+    except Exception: unit = 0
+    L.append(f"цена {unit:.2f} ₽/⭐ · база {get_base_markup():g}% · курс TON {float(_setting('last_ton_rub', 0) or 0):.1f} ₽")
+    wal = float(_setting("last_wallet_ton", 0) or 0)
+    L.append(f"кошелек: {wal:.2f} TON, запас {runway_text(wal)}")
+    res, err = await tg_api("getMyStarBalance", {})
+    if res is not None and not err:
+        L.append(f"звезды на боте: {int(res.get('amount', 0))} ⭐")
+    now = int(time.time())
+    comp = [(h, a["price"]) for h, a in load_auto_prices().items() if a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC]
+    if comp and unit:
+        h, p = min(comp, key=lambda x: x[1])
+        diff = (unit - p) / p * 100
+        L.append(f"самый дешевый конкурент: {html.escape(h)} {p:.2f} ₽ — мы {'дороже' if diff > 0 else 'дешевле'} на {abs(diff):.1f}%")
+    return "\n".join(L)
+
+async def send_daily_report():
+    if not LOG_GROUP_ID: return
+    now_msk = datetime.datetime.now(MSK)
+    yesterday = now_msk - datetime.timedelta(days=1)
+    start_ts = int(yesterday.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    try:
+        text = await build_daily_report(start_ts, start_ts + 86400, yesterday)
+    except Exception as e:
+        logging.error(f"build_daily_report: {e}")
+        return
+    await log_to_group(text, TOPIC_MAIN)
+
+async def daily_stats_scheduler():
+    while True:
+        now_msk = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
+        next_run = now_msk.replace(hour=0, minute=0, second=0, microsecond=0)
+        if now_msk >= next_run: next_run += datetime.timedelta(days=1)
+        await asyncio.sleep((next_run - now_msk).total_seconds())
+        await send_daily_report()
+
+async def price_update_scheduler():
+    last_logged_price = 0.0
+    while True:
+        try:
+            ton_rub, ton_usd = await get_rates()
+            
+            await refresh_fragment_price()
+            
+            current_star_cost_ton = get_star_cost_ton_db()
+            await check_wallet_and_adjust_markup()
+            await check_bot_star_balance()
+            await check_wallet_runway_alert()
+            await surge_expiry_notice()
+            
+            if ton_rub > 0:
+                markup = get_markup_percent()
+                cost_rub = current_star_cost_ton * ton_rub
+                new_price = round(cost_rub * (1 + (markup / 100.0)), 2)
+                
+                res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
+                old_price = round(float(res[0]), 2) if res and res[0] else 0.0
+                if last_logged_price == 0.0: last_logged_price = old_price
+                
+                if new_price != old_price:
+                    set_star_price(new_price)
+                    if abs(new_price - last_logged_price) >= 0.10:
+                        log_msg = (
+                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>автоматическое обновление цены</b>\n\n"
+                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> новый курс: <b>{new_price:.2f} руб.</b> за 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>\n"
+                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> курс TON: {ton_rub:.2f} руб. (${ton_usd:.2f})\n"
+                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> цена 1 ⭐ на fragment: <b>{fragment_price_text(float(_setting('star_base_ton', current_star_cost_ton)), current_star_cost_ton, float(_setting('star_commission_pct', 0)))}</b>\n"
+                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> себестоимость 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>: {cost_rub:.4f} руб.\n"
+                            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> текущая наценка: {markup}%"
+                        )
+                        await log_to_group(log_msg, TOPIC_MAIN)
+                        last_logged_price = new_price
+        except Exception as e:
+            logging.error(f"Ошибка в планировщике цен: {e}")
+        await asyncio.sleep(300)
+
+# --- обработчики меню ---
+
+def last_purchase_stars(user_id: int):
+    row = db_query("SELECT stars FROM transactions WHERE user_id = ? AND stars > 0 ORDER BY id DESC LIMIT 1", (user_id,), fetchone=True)
+    return int(row[0]) if row and row[0] else None
+
+def last_other_recipient(user_id: int, own_username: str | None):
+    """последний @username, которому юзер покупал звезды (не себе)"""
+    rows = db_query("SELECT recipient FROM transactions WHERE user_id = ? AND recipient IS NOT NULL ORDER BY id DESC LIMIT 20", (user_id,), fetchall=True)
+    own = f"@{own_username}".lower() if own_username else None
+    for (r,) in rows:
+        if r and r.lower() != own:
+            return r
+    return None
+
+def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
+    buttons = [
+        [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
+    ]
+    last_n = last_purchase_stars(user_id) if user_id else None
+    if last_n:
+        buttons.append([InlineKeyboardButton(text=f"купить {last_n}⭐ еще раз", callback_data="repeat_buy", icon_custom_emoji_id="5323528744105716520")])
+    buttons += [
+        [InlineKeyboardButton(text="рулетка", callback_data="roulette_menu", icon_custom_emoji_id="5323561935612980423"),
+         InlineKeyboardButton(text="premium", callback_data="premium_menu", icon_custom_emoji_id="5323623654293023163")],
+        [InlineKeyboardButton(text="профиль", callback_data="profile_menu", icon_custom_emoji_id="5323623654293023163"),
+         InlineKeyboardButton(text="рефералы", callback_data="ref_menu", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657"),
+         InlineKeyboardButton(text="VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
+    ]
+    if is_admin:
+        buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    # /start, присланные пока бот был выключен: каждому юзеру отвечаем один раз
+    if message.date.timestamp() < STARTUP_TS:
+        if message.from_user.id in caught_up_start and not (message.text or "").split()[1:]:
+            return
+        caught_up_start.add(message.from_user.id)
+    await state.clear()
+    args = message.text.split()
+    referrer_id = None
+    promo_msg = ""
+    
+    if len(args) > 1 and args[1].startswith("ref_"):
+        try:
+            ref_id = int(args[1].split("_")[1])
+            if ref_id != message.from_user.id: referrer_id = ref_id
+        except ValueError: pass
+                
+    username = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
+    is_new, ref_id_db = register_user(message.from_user.id, username, referrer_id)
+    src = start_source(args)
+    track(message.from_user.id, "start", src)
+    if is_new:
+        db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, message.from_user.id), commit=True)
+    
+    if is_new and ref_id_db:
+        try: await bot.send_message(ref_id_db, f"<tg-emoji emoji-id='5323794959063625636'>❤️</tg-emoji> по вашей ссылке зарегистрировался новый пользователь: {username}")
+        except: pass
+            
+    if len(args) > 1 and args[1].startswith("promo_"):
+        promo_code = args[1].replace("promo_", "", 1).lower()
+        promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ?", (promo_code,), fetchone=True)
+        if promo and db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, message.from_user.id), fetchone=True):
+            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вы уже активировали этот промокод.\n\n"
+        elif promo and promo[2] > 0:
+            p_type, p_val, p_uses = promo
+            apply_promo = True
+            
+            if p_type == 'balance':
+                db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (p_val, message.from_user.id), commit=True)
+                promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! на баланс зачислено {p_val} руб.\n\n"
+            elif p_type == 'discount':
+                db_query("UPDATE users SET discount = ?, discount_expires = NULL, discount_src = ? WHERE user_id = ?", (p_val, f"промокод {promo_code}", message.from_user.id), commit=True)
+                promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! вы получили скидку {p_val}% на следующую покупку.\n\n"
+            elif p_type == 'stars':
+                if message.from_user.username:
+                    asyncio.create_task(send_promo_stars(message.from_user.id, f"@{message.from_user.username}", int(p_val)))
+                    promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! {int(p_val)} звезд скоро поступят на ваш аккаунт.\n\n"
+                else:
+                    promo_msg = "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для получения звезд по промокоду у вас должен быть установлен @username.\n\n"
+                    apply_promo = False
+            
+            if apply_promo:
+                db_query("UPDATE promocodes SET uses_left = uses_left - 1, used_count = used_count + 1 WHERE code = ?", (promo_code,), commit=True)
+                db_query("INSERT OR IGNORE INTO promo_uses (code, user_id, used_at, is_new) VALUES (?, ?, ?, ?)", (promo_code, message.from_user.id, int(time.time()), int(bool(is_new))), commit=True)
+                await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> пользователь {message.from_user.id} ({username}) применил промокод <b>{html.escape(promo_code)}</b>", TOPIC_PROMO)
+        else:
+            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> неверный или уже истекший промокод.\n\n"
+    
+    if len(args) > 1 and args[1].startswith("buy_"):
+        n = parse_int(args[1][4:], MIN_STARS, MAX_STARS)
+        if n and not await deny_if_paused(message):
+            track(message.from_user.id, "buy_open", "inline"); track(message.from_user.id, "amount", str(n))
+            await state.update_data(amount=n)
+            return await ask_recipient(message, state)
+    await show_home(message, promo_msg)
+
+@dp.callback_query(F.data == "start_menu")
+async def back_to_start(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await show_home(callback)
+
+# --- профиль и пополнение ---
+
+@dp.callback_query(F.data == "profile_menu")
+async def process_profile(callback: types.CallbackQuery):
+    user = get_user(callback.from_user.id)
+    if not user: return await callback.answer("ошибка. нажмите /start", show_alert=True)
+        
+    discount = user[8] if len(user) > 8 and user[8] else 0
+    discount_txt = f"\n<tg-emoji emoji-id='5323539670502518495'>✉️</tg-emoji> <b>активная скидка:</b> {discount}%{discount_until_text(callback.from_user.id)}\n" if discount > 0 else ""
+    fl_ = flash_best(callback.from_user.id)
+    if fl_:
+        discount_txt += f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(fl_[1])}»:</b> скидка {fl_[0]:g}% до {datetime.datetime.fromtimestamp(fl_[2], MSK).strftime('%d.%m %H:%M')} мск\n"
+    
+    fast_buy = user[11] if len(user) > 11 and user[11] else 0
+    fb_mark = "✅" if fast_buy else "❌"
+    
+    text = (
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>профиль пользователя:</b> {html.escape(str(user[1] or 'неизвестно'))}\n\n"
+        f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>баланс:</b> {user[2]:.2f} руб.\n"
+        f"<tg-emoji emoji-id='5323539670502518495'>✉️</tg-emoji> <b>сделано заказов:</b> {user[3]}\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> <b>куплено звезд:</b> {user[4]}\n"
+        f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>приведено друзей:</b> {user[6]}\n{discount_txt}\n"
+        f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>серия покупок:</b> {current_streak(callback.from_user.id)} дн. подряд\n"
+        f"{STREAK_SPIN_DAYS} дня подряд — бонусный спин рулетки, {STREAK_DISCOUNT_DAYS} дней подряд — скидка {STREAK_DISCOUNT_PCT}%\n\n"
+        f"<tg-emoji emoji-id='5323573209902130357'>❤️</tg-emoji> <b>быстрая покупка:</b> функция активирует возможность просто отправлять боту число от 50 в чат — бот сразу пришлет счет СБП на оплату, и после оплаты звезды отправятся автоматически (нажимать «проверить» не нужно)."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{fb_mark} быстрая покупка", callback_data="toggle_fast_buy")],
+        [InlineKeyboardButton(text="пополнить баланс", callback_data="topup_start", icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
+         InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
+        [InlineKeyboardButton(text="оферта", url=OFFER_URL, icon_custom_emoji_id="5323362898238551250"),
+         InlineKeyboardButton(text="политика", url=POLICY_URL, icon_custom_emoji_id="5323362898238551250")],
+        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data == "toggle_fast_buy")
+async def process_toggle_fast_buy(callback: types.CallbackQuery):
+    user = get_user(callback.from_user.id)
+    if not user: return await callback.answer("нажмите /start", show_alert=True)
+    current_fb = user[11] if len(user) > 11 and user[11] else 0
+    new_fb = 0 if current_fb else 1
+    db_query("UPDATE users SET fast_buy = ? WHERE user_id = ?", (new_fb, callback.from_user.id), commit=True)
+    status_str = "включена <tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> " if new_fb else "выключена <tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> "
+    await callback.answer(f"быстрая покупка {status_str}")
+    await process_profile(callback)
+
+@dp.callback_query(F.data == "bc_toggle_fast_buy")
+async def process_bc_toggle_fast_buy(callback: types.CallbackQuery):
+    user = get_user(callback.from_user.id)
+    if not user:
+        username = f"@{callback.from_user.username}" if callback.from_user.username else html.escape(callback.from_user.first_name)
+        register_user(callback.from_user.id, username)
+        user = get_user(callback.from_user.id)
+        
+    current_fb = user[11] if len(user) > 11 and user[11] else 0
+    new_fb = 0 if current_fb else 1
+    db_query("UPDATE users SET fast_buy = ? WHERE user_id = ?", (new_fb, callback.from_user.id), commit=True)
+    status_str = "включена <tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> \nтеперь просто отправьте боту число звезд (от 50)!" if new_fb else "выключена <tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> "
+    await callback.answer(f"быстрая покупка {status_str}", show_alert=True)
+
+@dp.callback_query(F.data == "topup_start")
+async def topup_start(callback: types.CallbackQuery, state: FSMContext):
+    text = "введите сумму пополнения в рублях (минимум 50):"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+    await state.set_state(TopUp.amount)
+
+@dp.message(TopUp.amount)
+async def topup_amount(message: types.Message, state: FSMContext):
+    await message.delete() 
+    amount = parse_int(message.text, MIN_TOPUP, MAX_TOPUP)
+    if amount is None:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, f"сумма должна быть числом от {MIN_TOPUP} до {MAX_TOPUP}.", kb)
+
+    await state.update_data(topup_amount=amount)
+    
+    if not await check_subscription(message.from_user.id):
+        create_sub_check(message.from_user.id, 0, amount, "", "topup")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+            [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_topup", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+        ])
+        text = (
+            "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для пополнения баланса необходимо подписаться на наш новостной канал!</b>\n\n"
+            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+        )
+        return await render_screen(message, text, kb)
+        
+    await execute_topup_creation(message, state, message.from_user.id, amount)
+
+@dp.callback_query(F.data == "check_sub_topup")
+async def check_sub_topup_handler(callback: types.CallbackQuery, state: FSMContext):
+    if not await check_subscription(callback.from_user.id):
+        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+        
+    pass_sub_check(callback.from_user.id)
+    
+    data = await state.get_data()
+    amount = data.get('topup_amount')
+    if not amount:
+        return await callback.answer("время сессии истекло. начните заново.", show_alert=True)
+        
+    await execute_topup_creation(callback, state, callback.from_user.id, amount)
+
+async def execute_topup_creation(event, state: FSMContext, user_id: int, amount: int):
+    payment = await create_yookassa_payment(amount, "", "bank_card", user_id=user_id)
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="оплатить картой РФ", url=payment.confirmation.confirmation_url, icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
+        [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    text = f"счет на пополнение баланса: <b>{amount} руб.</b>\n\n<i>баланс пополнится автоматически сразу после оплаты!</i>"
+    sent_msg = await render_screen(event, text, kb)
+    
+    chat_id = sent_msg.chat.id if sent_msg else user_id
+    msg_id = sent_msg.message_id if sent_msg else 0
+    
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?)",
+             (payment.id, user_id, amount, 0, "", "topup", int(time.time()), chat_id, msg_id), commit=True)
+    await state.clear()
+
+@dp.callback_query(F.data == "ref_menu")
+async def process_referral(callback: types.CallbackQuery):
+    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{callback.from_user.id}"
+    
+    refs = db_query("SELECT username, stars_bought, orders_count, total_spent, user_id FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (callback.from_user.id,), fetchall=True)
+    refs_text = ""
+    if refs:
+        refs_text = "\n\n<tg-emoji emoji-id='5323493177481539076'>❤️</tg-emoji> <b>ваши рефералы (последние 30):</b>\n"
+        for r in refs:
+            uname = html.escape(str(r[0])) if r[0] else f"ID:{r[4]}"
+            stars = r[1]
+            pct = REF_FIRST_PCT if r[2] == 0 else REF_NEXT_PCT
+            refs_text += f"{uname} — {stars} ⭐ (ставка: {pct:g}%)\n"
+    else:
+        refs_text = "\n\n<i>у вас пока нет приглашенных друзей.</i>"
+        
+    text = (
+        "<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>реферальная программа</b>\n\n"
+        f"приглашайте друзей по вашей уникальной ссылке и получайте <b>{REF_FIRST_PCT:g}%</b> от суммы их первой покупки "
+        f"и <b>{REF_NEXT_PCT:g}%</b> со всех последующих прямо на ваш баланс!\n\n"
+        f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>ваша ссылка:</b>\n<code>{ref_link}</code>"
+        f"{refs_text}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+# --- рулетка ---
+
+# --- рулетка: «барабан» из ячеек в rich-сообщении ---
+
+ROULETTE_LABELS = ["3%", "5%", "7%", "10%", "15%", "50⭐", "спин", "vpn", "vpn\u00a0lte", "пусто"]
+ROULETTE_FRAMES = 8
+ROULETTE_DELAYS = [0.35, 0.4, 0.45, 0.55, 0.65, 0.8, 1.0, 1.1]   # пауза перед каждым кадром — барабан замедляется
+
+def roulette_label(prize_type: str, prize_val: int) -> str:
+    if prize_type == 'discount': return f"{prize_val}%"
+    if prize_type == 'stars': return f"{prize_val}⭐"  # без пробела, чтобы ячейка не переносилась на 2 строки
+    if prize_type == 'spin': return "спин"
+    if prize_type == 'vpn_std': return "vpn"
+    if prize_type == 'vpn_bypass': return "vpn\u00a0lte"
+    return "пусто"
+
+# шансы в процентах: скидки 3/5/7 — основные, 10 и 15 — редкие, 50⭐ только тем, кто уже покупал
+ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
+                         ('vpn_std', 1, 5), ('vpn_bypass', 1, 1), ('stars', 50, 2)]
+
+# подписки richvpn: купоны лежат в таблице vpn_coupons (по тарифам), выдаются по одному
+VPN_URL = "https://t.me/richvpn1_bot"
+VPN_TIERS = {"vpn_std": ("std", "стандартный тариф"), "vpn_bypass": ("bypass", "обход глушилок")}
+
+def vpn_stock(tier: str) -> int:
+    return db_query("SELECT COUNT(*) FROM vpn_coupons WHERE tier = ? AND user_id IS NULL", (tier,), fetchone=True)[0]
+
+def take_vpn_coupon(tier: str, user_id: int):
+    """забирает один свободный купон тарифа, возвращает (код, ссылка) или None"""
+    row = db_query("SELECT code FROM vpn_coupons WHERE tier = ? AND user_id IS NULL ORDER BY RANDOM() LIMIT 1", (tier,), fetchone=True)
+    if not row:
+        return None
+    db_query("UPDATE vpn_coupons SET user_id = ?, used_at = ? WHERE code = ? AND user_id IS NULL", (user_id, int(time.time()), row[0]), commit=True)
+    return row[0], f"{VPN_URL}?start=coupon_{row[0]}"
+
+def roulette_prize_line(ptype, val, chance) -> str:
+    if ptype == "discount":
+        return f"• <b>скидка {val:g}%</b> на покупку (шанс {chance:g}%)\n"
+    if ptype in VPN_TIERS:
+        return f"• <b>подписка <a href=\"{VPN_URL}\">richvpn</a></b> {VPN_TIERS[ptype][1]} на месяц (шанс {chance:g}%)\n"
+    return f"• <b>{val} ⭐️</b> на аккаунт (шанс {chance:g}%, после первой покупки; новичкам вместо них — бонусный спин или скидка 7%)\n"
+ROULETTE_ODDS = list(ROULETTE_ODDS_DEFAULT)
+
+def roulette_prizes_text() -> str:
+    """список призов и шансов для экрана рулетки — по текущим настройкам"""
+    lines = []
+    total = 0.0
+    for ptype, val, chance in ROULETTE_ODDS:
+        total += chance
+        lines.append(roulette_prize_line(ptype, val, chance))
+    lines.append(f"• <b>пустой сектор (ничего)</b> (шанс {max(0.0, 100 - total):g}%)\n\n")
+    return "".join(lines)
+
+def roll_roulette_prize(has_purchase: bool):
+    r = random.random() * 100
+    acc = 0.0
+    for ptype, val, chance in ROULETTE_ODDS:
+        acc += chance
+        if r < acc:
+            if ptype == 'stars' and not has_purchase:
+                # новичкам вместо 50⭐ — бонусный спин или скидка 7%
+                return ('spin', 1) if random.random() < 0.5 else ('discount', 7)
+            if ptype in VPN_TIERS and vpn_stock(VPN_TIERS[ptype][0]) <= 0:
+                return 'spin', 1   # купоны закончились — вместо подписки бонусный спин
+            return ptype, val
+    return 'nothing', 0
+
+def build_roulette_sequence(target: str) -> list[str]:
+    """лента ячеек: кадр i показывает seq[i:i+5], центральная (i+2) — «выпавшая». на последнем кадре в центре target"""
+    n = ROULETTE_FRAMES + 5
+    seq: list[str] = []
+    for _ in range(n):
+        choices = [l for l in ROULETTE_LABELS if not seq or l != seq[-1]]
+        seq.append(random.choice(choices))
+    win = ROULETTE_FRAMES + 2
+    seq[win] = target
+    for j in (win - 1, win + 1):  # соседи не должны совпадать с призом
+        if seq[j] == target:
+            seq[j] = random.choice([l for l in ROULETTE_LABELS if l != target])
+    return seq
+
+def photo_block_html() -> str:
+    return f'<img src="tg://photo?id={HOME_PHOTO_ID}"/>' if _home_photo["file_id"] else ""
+
+def roulette_frame_html(cells: list[str], note: str = "крутим…") -> str:
+    tds = "".join(
+        f'<td align="center"><mark><b>{c}</b></mark></td>' if j == 2 else f'<td align="center">{c}</td>'
+        for j, c in enumerate(cells)
+    )
+    return (
+        f"{photo_block_html()}"
+        "<h1><tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка</h1>"
+        f"<table bordered compact><tr>{tds}</tr></table>"
+        f"<footer>{note}</footer>"
+    )
+
+def plain_to_rich_html(text: str) -> str:
+    """обычный html-текст экрана -> rich html (картинка сверху, абзацы, переносы строк)"""
+    paras = [p for p in re.split(r"\n{2,}", text.strip().replace("\r", "")) if p.strip()]
+    return photo_block_html() + "".join(f"<p>{p.strip().replace(chr(10), '<br>')}</p>" for p in paras)
+
+def roulette_discount_lock(user_id: int) -> str | None:
+    """пока действует скидка из рулетки/серии (с таймером), крутить нельзя — иначе можно перекручивать до большой скидки"""
+    user = get_user(user_id)
+    cur = user[8] if user and len(user) > 8 and user[8] else 0
+    if cur and discount_expires_at(user_id):
+        return f"у вас уже есть скидка {cur:g}%{discount_until_text(user_id)}. используйте ее при покупке — после этого рулетка снова будет доступна."
+    return None
+
+async def roulette_need_sub(callback: types.CallbackQuery) -> bool:
+    """True — юзер не подписан на канал, показан экран с подпиской"""
+    if await check_subscription(callback.from_user.id):
+        return False
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+        [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_roulette", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    text = (
+        "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для участия в рулетке необходимо подписаться на наш новостной канал!</b>\n\n"
+        "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+    )
+    await render_screen(callback, text, kb)
+    return True
+
+@dp.callback_query(F.data == "check_sub_roulette")
+async def check_sub_roulette_handler(callback: types.CallbackQuery):
+    if not await check_subscription(callback.from_user.id):
+        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+    await process_roulette_menu(callback)
+
+@dp.callback_query(F.data == "roulette_menu")
+async def process_roulette_menu(callback: types.CallbackQuery):
+    if await roulette_need_sub(callback):
+        return
+    lock = roulette_discount_lock(callback.from_user.id)
+    if lock:
+        return await callback.answer(lock, show_alert=True)
+    user_id = callback.from_user.id
+    res = db_query("SELECT last_roulette_spin FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    last_spin = res[0] if res and res[0] else 0
+    now = int(time.time())
+    time_passed = now - last_spin
+    cooldown = 24 * 3600
+    
+    bonus_row = db_query("SELECT bonus_spins FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    bonus_spins = bonus_row[0] if bonus_row and bonus_row[0] else 0
+    if time_passed < cooldown and bonus_spins <= 0:
+        remaining = cooldown - time_passed
+        hours = remaining // 3600
+        minutes = (remaining % 3600) // 60
+        return await callback.answer(f"рулетка будет доступна через {hours} ч. {minutes} мин.", show_alert=True)
+    
+    text = (
+        "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>ежедневная рулетка</b>\n\n"
+        "испытай удачу и получи один из призов:\n"
+        + roulette_prizes_text() +
+        f"<i>скидка действует {DISCOUNT_TTL_DAYS} дня, потом сгорает. пока она действует, крутить нельзя — сначала используйте ее. крутить можно 1 раз в 24 часа. звезды придут моментально!</i>"
+        + (f"\n\n<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> бонусных спинов за серию покупок: <b>{bonus_spins}</b>" if bonus_spins > 0 else "")
+    )
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="крутить рулетку", callback_data="roulette_spin", icon_custom_emoji_id="5323561935612980423")],
+        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, text, kb, anim=True)
+
+@dp.callback_query(F.data == "roulette_spin")
+async def process_roulette_spin(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    username = callback.from_user.username
+    if not username: return await callback.answer("для получения призов в рулетке у вас должен быть установлен @username", show_alert=True)
+    if await roulette_need_sub(callback):
+        return
+    lock = roulette_discount_lock(user_id)
+    if lock:
+        return await callback.answer(lock, show_alert=True)
+        
+    res = db_query("SELECT last_roulette_spin, bonus_spins FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    on_cooldown = int(time.time()) - (res[0] if res and res[0] else 0) < 24 * 3600
+    bonus_spins = (res[1] if res and res[1] else 0)
+    if on_cooldown and bonus_spins <= 0:
+        return await callback.answer("вы уже крутили рулетку сегодня!", show_alert=True)
+    if on_cooldown:
+        # обычный спин на кулдауне — тратим бонусный (кулдаун не трогаем)
+        db_query("UPDATE users SET bonus_spins = bonus_spins - 1 WHERE user_id = ?", (user_id,), commit=True)
+    else:
+        db_query("UPDATE users SET last_roulette_spin = ? WHERE user_id = ?", (int(time.time()), user_id), commit=True)
+    chat_id = callback.message.chat.id
+    old_msg = callback.message
+    live_home.pop(chat_id, None)
+
+    # приз определяем заранее — анимация только показывает результат
+    u_row = get_user(user_id)
+    prize_type, prize_val = roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
+    target = roulette_label(prize_type, prize_val)
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+
+    # --- анимация: rich-сообщение с «барабаном», который правится кадр за кадром ---
+    await get_home_photo_id()
+    seq = build_roulette_sequence(target)
+    rich_id = None
+    classic_msg = None
+
+    res, err = await tg_api("sendRichMessage", {"chat_id": chat_id, "rich_message": home_rich_message(roulette_frame_html(seq[0:5]))})
+    if res:
+        rich_id = res["message_id"]
+        try: await old_msg.delete()
+        except Exception: pass
+        for i in range(1, ROULETTE_FRAMES + 1):
+            await asyncio.sleep(ROULETTE_DELAYS[min(i - 1, len(ROULETTE_DELAYS) - 1)])
+            note = f"выпало: {target}" if i == ROULETTE_FRAMES else "крутим…"
+            _, ferr = await tg_api("editMessageText", {
+                "chat_id": chat_id, "message_id": rich_id,
+                "rich_message": home_rich_message(roulette_frame_html(seq[i:i + 5], note)),
+            })
+            if ferr and "too many requests" not in ferr.lower() and "not modified" not in ferr.lower():
+                logging.warning(f"кадр рулетки {i} не обновился: {ferr}")
+        await asyncio.sleep(0.8)
+    else:
+        # запасной вариант: нативная рулетка-кубик
+        logging.warning(f"rich-рулетка не запустилась ({err}), использую 🎰")
+        try: await old_msg.delete()
+        except Exception: pass
+        await bot.send_dice(chat_id, emoji="<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> ")
+        await asyncio.sleep(4)
+
+    async def show(text: str):
+        nonlocal rich_id, classic_msg
+        if rich_id:
+            _, eerr = await tg_api("editMessageText", {
+                "chat_id": chat_id, "message_id": rich_id,
+                "rich_message": home_rich_message(plain_to_rich_html(text)), "reply_markup": kb_to_json(kb),
+            })
+            if not eerr or "not modified" in eerr.lower():
+                return
+            rich_id = None
+        if classic_msg:
+            try: await classic_msg.edit_caption(caption=text, reply_markup=kb)
+            except Exception: pass
+            return
+        classic_msg = await bot.send_photo(chat_id, FSInputFile("stars.jpg"), caption=text, reply_markup=kb)
+
+    db_query("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (user_id, prize_type, prize_val, int(time.time())), commit=True)
+    prize_log = f"подписка richvpn ({VPN_TIERS[prize_type][1]})" if prize_type in VPN_TIERS else f"{prize_val} {prize_type}"
+    await log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {user_id} (@{username}) выиграл в рулетке: {prize_log}", TOPIC_ROULETTE)
+
+    if prize_type == 'spin':
+        db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
+        await show("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпал <b>бонусный спин</b> — крутите рулетку еще раз прямо сейчас!")
+    elif prize_type == 'discount':
+        final_pct, granted = grant_discount(user_id, prize_val)
+        if not granted:
+            await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вам выпала скидка <b>{prize_val}%</b>, но у вас уже действует скидка <b>{final_pct:g}%</b>{discount_until_text(user_id)} — она больше, поэтому оставляем ее.")
+            return
+        await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли <b>скидку {prize_val}%</b> на следующую покупку звезд!\nона применится автоматически и действует {DISCOUNT_TTL_DAYS} дня{discount_until_text(user_id)}, потом сгорит.")
+    elif prize_type in VPN_TIERS:
+        tier, tier_name = VPN_TIERS[prize_type]
+        got = take_vpn_coupon(tier, user_id)
+        if not got:   # на всякий случай: купон мог кончиться между броском и выдачей
+            db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
+            return await show("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпал <b>бонусный спин</b> — крутите рулетку еще раз прямо сейчас!")
+        code, link = got
+        await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли подписку <a href=\"{VPN_URL}\">richvpn</a> — <b>{tier_name} на месяц</b>!\nссылка с купоном отправлена вам следующим сообщением.")
+        try:
+            await bot.send_message(chat_id, f"<tg-emoji emoji-id='5443000311780255693'>🎲</tg-emoji> <b>ваш купон на подписку richvpn</b> ({tier_name} на месяц):\n\n<a href=\"{link}\">активировать подписку</a>\n\nнажмите на ссылку — откроется бот richvpn и подписка активируется. купон одноразовый, ссылка действует только для вас.", disable_web_page_preview=True)
+        except Exception as e:
+            logging.error(f"не удалось отправить купон {code} пользователю {user_id}: {e}")
+            await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось отправить купон richvpn пользователю {user_id}: <code>{html.escape(link)}</code>", TOPIC_ROULETTE)
+        left = vpn_stock(tier)
+        if left in (10, 5, 0):
+            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left}</b>" + (" — приз заменён на бонусный спин, добавьте купоны" if left == 0 else ""), TOPIC_MAIN)
+    elif prize_type == 'stars':
+        await show(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> вы выиграли <b>{prize_val} ⭐️</b>!\nидет моментальная отправка на @{username}...")
+        success = await issue_stars_via_fragment(f"@{username}", prize_val)
+        if success:
+            text_final = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли <b>{prize_val} ⭐</b>! они успешно доставлены на ваш аккаунт @{username}."
+            await check_wallet_and_adjust_markup()
+        else:
+            text_final = f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> вы выиграли <b>{prize_val} ⭐</b>, но произошла ошибка при отправке (fragment). пожалуйста, обратитесь в поддержку."
+        await show(text_final)
+    else:
+        await show("<tg-emoji emoji-id='5323766320221694221'>❤️</tg-emoji> <b>увы!</b>\n\nв этот раз вам ничего не выпало. возвращайтесь завтра!")
+
+# --- покупка звезд ---
+
+async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, recipient: str, discount: float = None):
+    """сразу выставляем счет СБП (с проверкой подписки) — для быстрой покупки и кнопок «еще раз»"""
+    if await deny_if_paused(event):
+        return
+    for st_ in ("buy_open", "amount", "recipient", "pay_method"):  # быстрый путь «проходит» все шаги разом
+        track(user_id, st_, "fast")
+    if discount is None:
+        discount = current_discount_info(user_id)[0]
+    price_rub = amount * (get_star_cost_ton_db() * (await get_rates())[0]) * (1 + (get_markup_percent(user_id) / 100.0))
+    if price_rub <= 0:
+        price_rub = amount * await get_dynamic_star_price()
+    if discount > 0:
+        price_rub *= (1 - discount / 100.0)
+    order_data = {'amount': amount, 'recipient': recipient, 'final_price': price_rub, 'pay_method': 'sbp'}
+    await state.update_data(**order_data)
+
+    if not await check_subscription(user_id):
+        create_sub_check(user_id, amount, price_rub, recipient, "stars")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+            [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_yoo", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+        ])
+        text = (
+            "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для быстрой покупки необходимо подписаться на наш новостной канал!</b>\n\n"
+            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+        )
+        return await render_screen(event, text, kb)
+    await execute_yoo_payment_creation(event, state, order_data, "sbp", user_id=user_id)
+
+@dp.callback_query(F.data == "repeat_buy")
+async def process_repeat_buy(callback: types.CallbackQuery, state: FSMContext):
+    n = last_purchase_stars(callback.from_user.id)
+    if not n:
+        return await callback.answer("нет прошлых покупок", show_alert=True)
+    if not callback.from_user.username:
+        return await callback.answer("для покупки в один клик нужен @username в настройках Telegram. выберите «купить звезды».", show_alert=True)
+    await callback.answer()
+    await start_fast_order(callback, state, callback.from_user.id, n, f"@{callback.from_user.username}")
+
+@dp.callback_query(F.data == "repeat_other")
+async def process_repeat_other(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    recipient = last_other_recipient(callback.from_user.id, callback.from_user.username)
+    if 'amount' not in data or not recipient:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    await callback.answer()
+    await state.update_data(recipient=recipient)
+    await choose_payment_method(callback, state, callback.from_user.id)
+
+@dp.callback_query(F.data == "buy_menu")
+async def process_buy_menu(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    track(callback.from_user.id, "buy_open")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="50 ⭐", callback_data="amount_50"), InlineKeyboardButton(text="100 ⭐️", callback_data="amount_100")],
+        [InlineKeyboardButton(text="200 ⭐", callback_data="amount_200"), InlineKeyboardButton(text="300 ⭐️", callback_data="amount_300")],
+        [InlineKeyboardButton(text="500 ⭐️", callback_data="amount_500"), InlineKeyboardButton(text="1000 ⭐", callback_data="amount_1000")],
+        [InlineKeyboardButton(text="ввести свое количество", callback_data="amount_custom", icon_custom_emoji_id="5323700903574808437")],
+        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, "выберите количество звезд (минимум 50):", kb)
+
+@dp.callback_query(F.data.startswith("amount_"))
+async def process_amount_selection(callback: types.CallbackQuery, state: FSMContext):
+    action = callback.data.split("_")[1]
+    if action == "custom":
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(callback, "введите количество звезд числом (от 50):", kb)
+        await state.set_state(Order.amount)
+    else:
+        amount = parse_int(action, MIN_STARS, MAX_STARS)
+        if amount is None:
+            return await callback.answer("неверное количество", show_alert=True)
+        track(callback.from_user.id, "amount", str(amount))
+        await state.update_data(amount=amount)
+        await ask_recipient(callback, state)
+
+@dp.message(Order.amount)
+async def process_custom_amount(message: types.Message, state: FSMContext):
+    await message.delete()
+    amount = parse_int(message.text, MIN_STARS, MAX_STARS)
+    if amount is None:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, f"пожалуйста, введите корректное число от {MIN_STARS} до {MAX_STARS}.", kb)
+    track(message.from_user.id, "amount", str(amount))
+    await state.update_data(amount=amount)
+    await ask_recipient(message, state)
+
+async def ask_recipient(event, state: FSMContext):
+    other = last_other_recipient(event.from_user.id, event.from_user.username)
+    rows = [
+        [InlineKeyboardButton(text="мне (на этот аккаунт)", callback_data="recipient_self", icon_custom_emoji_id="5323623654293023163")],
+        [InlineKeyboardButton(text="другому пользователю (@username)", callback_data="recipient_other", icon_custom_emoji_id="5323449209901326661")],
+    ]
+    if other:
+        rows.append([InlineKeyboardButton(text=f"другому {other} еще раз", callback_data="repeat_other", icon_custom_emoji_id="5323449209901326661")])
+    rows.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    await render_screen(event, "кому отправим звезды?", kb)
+
+@dp.callback_query(F.data.startswith("recipient_"))
+async def process_recipient(callback: types.CallbackQuery, state: FSMContext):
+    action = callback.data.split("_")[1]
+    if action == "self":
+        username = callback.from_user.username
+        if not username:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="другому пользователю (@username)", callback_data="recipient_other", icon_custom_emoji_id="5323449209901326661")],
+                [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+            ])
+            return await render_screen(callback, "у вас не установлен @username. выберите 'другому' и введите ссылку.", kb)
+        await state.update_data(recipient=f"@{username}")
+        await choose_payment_method(callback, state, callback.from_user.id)
+    else:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(callback, "введите @username получателя (например: @durov):", kb)
+        await state.set_state(Order.recipient)
+
+@dp.message(Order.recipient)
+async def process_custom_recipient(message: types.Message, state: FSMContext):
+    await message.delete()
+    if not USERNAME_RE.match((message.text or "").strip()):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "введите корректный @username (5–32 символа: латиница, цифры, _), например @durov", kb)
+    await state.update_data(recipient=message.text.strip())
+    await choose_payment_method(message, state, message.from_user.id)
+
+async def choose_payment_method(event, state: FSMContext, user_id: int):
+    track(user_id, "recipient")
+    data = await state.get_data()
+    amount = data.get('amount')
+    user = get_user(user_id)
+    balance = user[2] if user else 0
+    discount, discount_src_label = current_discount_info(user_id)
+    
+    current_star_cost_ton = get_star_cost_ton_db()
+    ton_rub_rate, _ = await get_rates()
+    price_rub = amount * (current_star_cost_ton * ton_rub_rate) * (1 + (get_markup_percent(user_id) / 100.0)) if ton_rub_rate > 0 else amount * await get_dynamic_star_price()
+    
+    discount_txt = ""
+    if discount > 0: 
+        price_rub *= (1 - discount / 100.0)
+        discount_txt = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: {discount:g}%{(' (' + str(discount_src_label) + ')') if discount_src_label else ''}\n"
+
+    await state.update_data(final_price=price_rub)
+    
+    kb_buttons = []
+    if balance >= price_rub:
+        kb_buttons.append([InlineKeyboardButton(text=f"списать с баланса ({balance:.2f} руб.)", callback_data="pay_internal", icon_custom_emoji_id="5323467815699655644")])
+    
+    kb_buttons.append([InlineKeyboardButton(text="оплатить через СБП", callback_data="pay_yoo_sbp", style="success", icon_custom_emoji_id="5323467815699655644")])
+    kb_buttons.append([InlineKeyboardButton(text="оплатить картой РФ", callback_data="pay_yoo_bank_card", icon_custom_emoji_id="5323799404354776679")])
+    if PLATEGA_ENABLED:
+        kb_buttons.append([InlineKeyboardButton(text="оплатить криптой", callback_data="pay_yoo_platega_crypto", icon_custom_emoji_id="5323467815699655644"),
+                           InlineKeyboardButton(text="иностранной картой", callback_data="pay_yoo_platega_card", icon_custom_emoji_id="5323799404354776679")])
+    if CRYPTOBOT_ENABLED:
+        kb_buttons.append([InlineKeyboardButton(text="оплатить через cryptobot", callback_data="pay_yoo_cryptobot", icon_custom_emoji_id="5323467815699655644")])
+    kb_buttons.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    
+    text = (
+        f"<b>подтверждение заказа</b>\n\n"
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['recipient'])}\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> количество: {amount} ⭐\n"
+        f"{discount_txt}"
+        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price_rub:.2f} руб.\n\n"
+        "выберите способ оплаты:"
+    )
+    await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=kb_buttons))
+
+@dp.callback_query(F.data == "pay_internal")
+async def process_pay_internal(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    track(callback.from_user.id, "pay_method", "balance")
+    data = await state.get_data()
+    if 'final_price' not in data or 'amount' not in data or 'recipient' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+        
+    if not await check_subscription(callback.from_user.id):
+        create_sub_check(callback.from_user.id, data['amount'], data['final_price'], data['recipient'], "stars")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+            [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_internal", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+        ])
+        text = (
+            "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для покупки звезд необходимо подписаться на наш новостной канал!</b>\n\n"
+            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+        )
+        return await render_screen(callback, text, kb)
+
+    await execute_internal_payment(callback, state, data)
+
+@dp.callback_query(F.data == "check_sub_internal")
+async def check_sub_internal_handler(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    if not await check_subscription(callback.from_user.id):
+        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+        
+    pass_sub_check(callback.from_user.id)
+    
+    data = await state.get_data()
+    if 'final_price' not in data or 'amount' not in data or 'recipient' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+        
+    await execute_internal_payment(callback, state, data)
+
+async def execute_internal_payment(callback: types.CallbackQuery, state: FSMContext, data: dict):
+    user = get_user(callback.from_user.id)
+    if not user or user[2] < data['final_price']: 
+        return await callback.answer("недостаточно средств на балансе!", show_alert=True)
+        
+    prev_discount = user[8] if len(user) > 8 and user[8] else 0
+    prev_discount_exp = discount_expires_at(callback.from_user.id)
+    pay_click_ts = time.time()
+    eff_pct, eff_src = current_discount_info(callback.from_user.id)
+    flash_wins = bool(eff_src and str(eff_src).startswith("акция"))  # скидка по акции не «сжигает» личную скидку
+    track(callback.from_user.id, "invoice", "balance"); track(callback.from_user.id, "paid", "balance")
+    if flash_wins:
+        db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (data['final_price'], callback.from_user.id), commit=True)
+    else:
+        db_query("UPDATE users SET balance = balance - ?, discount = 0 WHERE user_id = ?", (data['final_price'], callback.from_user.id), commit=True)
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    notice = asyncio.create_task(render_screen(callback, progress_text(order_what("stars", data['amount'], data['recipient']), 3, "оплата с баланса получена — отправляем", sending_note("stars")), kb))
+    await execute_star_delivery(callback, data, callback.from_user.id, data['final_price'], refund_discount=prev_discount, refund_discount_exp=prev_discount_exp, notice=notice, discount_src=eff_src, paid_ts=pay_click_ts, applied_pct=eff_pct, applied_src=eff_src)
+    await state.clear()
+
+@dp.callback_query(F.data.startswith("pay_yoo_"))
+async def process_pay_yookassa(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    track(callback.from_user.id, "pay_method", callback.data.replace("pay_yoo_", ""))
+    data = await state.get_data()
+    if 'final_price' not in data or 'amount' not in data or 'recipient' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+        
+    pay_method = callback.data.replace("pay_yoo_", "") 
+    if not pay_method_ok(pay_method):
+        return await callback.answer("этот способ оплаты недоступен", show_alert=True)
+    await state.update_data(pay_method=pay_method)
+    
+    if not await check_subscription(callback.from_user.id):
+        create_sub_check(callback.from_user.id, data['amount'], data['final_price'], data['recipient'], "stars")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+            [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_yoo", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+        ])
+        text = (
+            "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для перехода к оплате необходимо подписаться на наш новостной канал!</b>\n\n"
+            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+        )
+        return await render_screen(callback, text, kb)
+        
+    await execute_yoo_payment_creation(callback, state, data, pay_method)
+
+@dp.callback_query(F.data == "check_sub_yoo")
+async def check_sub_yoo_handler(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    if not await check_subscription(callback.from_user.id):
+        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+        
+    pass_sub_check(callback.from_user.id)
+    
+    data = await state.get_data()
+    if 'final_price' not in data or 'amount' not in data or 'recipient' not in data or 'pay_method' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+        
+    await execute_yoo_payment_creation(callback, state, data, data['pay_method'])
+
+async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay_method: str, user_id: int = None):
+    if user_id is None:
+        user_id = event.from_user.id
+    price_rub = data['final_price']
+    
+    try:
+        payment = await create_yookassa_payment(price_rub, "", pay_method, user_id=user_id)
+    except Exception as e:
+        logging.error(f"не удалось создать счет ({pay_method}): {e}")
+        kb_err = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось создать счет. попробуйте другой способ оплаты или повторите позже.", kb_err, anim=False)
+        return
+    
+    btn_text = {"bank_card": "оплатить картой", "platega_crypto": "оплатить криптой", "platega_card": "оплатить иностранной картой", "cryptobot": "оплатить через cryptobot"}.get(pay_method, "оплатить через СБП")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=btn_text, url=payment.confirmation.confirmation_url, **({"style": "success"} if pay_method == "sbp" else {}), icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
+        [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    text = (
+        f"<b>счет сформирован</b>\n{progress_bar(1)} <b>ожидаем оплату</b>\n\n"
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['recipient'])}\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> количество: {data['amount']} ⭐\n"
+        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price_rub:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <i>звезды отправятся автоматически сразу после оплаты!</i>"
+    )
+    sent_msg = await render_screen(event, text, kb)
+    
+    chat_id = sent_msg.chat.id if sent_msg else user_id
+    msg_id = sent_msg.message_id if sent_msg else 0
+    
+    track(user_id, "invoice", pay_method)
+    d_pct, d_src = current_discount_info(user_id)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?)",
+             (payment.id, user_id, price_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src), commit=True)
+    await state.clear()
+
+@dp.callback_query(F.data == "check_payment")
+async def process_check_payment(callback: types.CallbackQuery):
+    pending = db_query("SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id FROM orders WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1", (callback.from_user.id,), fetchone=True)
+    if not pending: return await callback.answer("активных неоплаченных счетов не найдено (возможно, заказ уже автоматически обработан).", show_alert=True)
+        
+    payment = await check_yookassa_payment(pending[1])
+    if payment.status == "succeeded":
+        await process_successful_order(pending, payment_paid_ts(payment))
+    else:
+        await callback.answer("оплата еще не поступила. как только вы оплатите, бот автоматически выдаст звезды!", show_alert=True)
+
+async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: float, refund_discount: float | None = None, refund_discount_exp: int | None = None, notice=None, discount_src: str | None = None, paid_ts: float | None = None, applied_pct=None, applied_src=None):
+    """refund_discount не None — заказ оплачен с баланса: при сбое fragment деньги (и скидка) возвращаются"""
+    user_before = get_user(buyer_id)
+    buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
+    is_first_purchase = user_before and user_before[3] == 0
+    paid_ts = paid_ts or time.time()
+    log_pct = applied_pct if applied_pct is not None else refund_discount
+    log_src = applied_src if applied_pct is not None else discount_src
+    
+    ctx = {}
+    success = await issue_stars_via_fragment(data['recipient'], data['amount'], ctx)
+    if notice is not None:
+        await notice  # «оплата успешна» должна отрисоваться раньше итогового экрана
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    
+    if success:
+        ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
+        await register_purchase_day(buyer_id)
+        track(buyer_id, "delivered")
+        asyncio.create_task(check_surge())
+        deliver_sec = time.time() - paid_ts
+        db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
+        await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
+        
+        log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
+                    + discount_log_line(price_rub, log_pct, log_src)
+                    + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
+        await log_to_group(log_text, TOPIC_BUY)
+
+        if bonus > 0:
+            ref_u = get_user(ref_id)
+            ref_uname = html.escape(str(ref_u[1])) if ref_u and ref_u[1] else "без юзернейма"
+            await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> начислен реф. бонус: {bonus:.2f} руб. юзеру id: {ref_id} ({ref_uname})\n<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс юзера: {(ref_u[2] if ref_u else 0):.2f} руб.", TOPIC_REF)
+            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+            except: pass
+
+        if is_first_purchase:
+            await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
+            await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {buyer_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+            
+        await check_wallet_and_adjust_markup()
+        return True
+
+    fail_info = f"{data['amount']} звезд для {html.escape(data['recipient'])} (покупатель id: {buyer_id} / {buyer_uname})"
+    err_txt = html.escape(str(ctx.get("err", "fragment вернул неуспех"))[:200])
+    if refund_discount is None:
+        await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {fail_info}. требуется ручной возврат!", TOPIC_MAIN)
+    elif isinstance(ctx.get("err"), QueueTimeoutError):
+        # таймаут очереди: звезды могли дойти — автоматически не возвращаем, чтобы не отдать деньги дважды
+        await render_screen(event, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды, и вернем деньги, если нет. напишите в поддержку, если вопрос не решится.", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при оплате с баланса: {fail_info}. деньги списаны и НЕ возвращены — проверьте, дошли ли звезды, и верните вручную.", TOPIC_MAIN)
+    else:
+        db_query("UPDATE users SET balance = balance + ?, discount = ?, discount_expires = ? WHERE user_id = ?", (price_rub, refund_discount, refund_discount_exp, buyer_id), commit=True)
+        await render_screen(event, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены, но деньги ({price_rub:.2f} руб.) уже вернулись на ваш баланс — попробуйте позже.", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment при оплате с баланса: {fail_info}.\nпричина: <code>{err_txt}</code>\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {price_rub:.2f} руб. автоматически возвращены на баланс.", TOPIC_MAIN)
+    return False
+
+# --- telegram premium (3 / 6 / 12 месяцев): цена = fragment * курс * (1 + PREMIUM_MARKUP); скидки и реферальный бонус не применяются ---
+
+PREMIUM_MONTHS = (3, 6, 12)
+PREMIUM_MARKUP = 10.0   # наценка на premium, % (меняется в «настройках»)
+PREMIUM_NAMES = {3: "3 месяца", 6: "6 месяцев", 12: "12 месяцев"}
+
+def premium_ton(months: int) -> float:
+    return float(_setting(f"premium_ton_{months}", 0) or 0)
+
+async def premium_price_rub(months: int):
+    """цена premium для клиента в рублях (целые, округление вверх); None — цена fragment еще неизвестна"""
+    ton = premium_ton(months)
+    if ton <= 0:
+        await refresh_fragment_price()
+        ton = premium_ton(months)
+    ton_rub = (await get_rates())[0]
+    if ton <= 0 or ton_rub <= 0:
+        return None
+    fee = await get_network_fee_ton()
+    return float(math.ceil((ton + fee) * ton_rub * (1 + PREMIUM_MARKUP / 100.0)))
+
+async def premium_eligible(username: str):
+    """(можно ли подарить premium этому @username, причина). при сбое проверки не блокируем покупку"""
+    try:
+        clean = username.replace("https://t.me/", "").replace("t.me/", "").strip().lstrip("@")
+        r = await asyncio.to_thread(fragment_client.check_premium_eligibility, clean)
+        if r.get("eligible"):
+            return True, ""
+        return False, str(r.get("reason") or "")
+    except Exception as e:
+        logging.warning(f"проверка premium для {username}: {e}")
+        return True, ""
+
+async def record_premium_cost(months: int, result=None):
+    try:
+        est_ton = premium_ton(months)
+        actual_ton = est_ton
+        if result is not None and est_ton > 0:
+            try:
+                cost = float(getattr(result, "cost_ton", None) or 0)
+                comm = float(getattr(result, "commission_ton", None) or 0)
+            except (TypeError, ValueError):
+                cost = comm = 0.0
+            for cand in (cost, cost + comm):
+                if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
+                    actual_ton = cand
+                    break
+        cost_rub = (actual_ton + await get_network_fee_ton()) * await get_ton_rub()
+        db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (0, ?, ?)", (cost_rub, int(time.time())), commit=True)
+        logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {cost_rub:.2f} руб.")
+    except Exception as e:
+        logging.error(f"record_premium_cost error: {e}")
+
+async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None):
+    global KYC_ACTIVE
+    t_call = time.time()
+    try:
+        clean = username.replace("https://t.me/", "").replace("t.me/", "").strip()
+        if not clean.startswith("@"):
+            clean = f"@{clean}"
+        raw_seed = FRAGMENT_SEED.strip().strip("'").strip('"')
+        seed_base64 = base64.b64encode(raw_seed.encode("utf-8")).decode("utf-8")
+        logging.info(f"Отправка во Fragment premium: username='{clean}', months={months}")
+        kw = dict(username=clean, duration=int(months), seed=seed_base64, payment_method="ton",
+                  **({"cookies": FRAGMENT_COOKIES, "local_storage": FRAGMENT_LOCAL_STORAGE} if KYC_ACTIVE else {}))
+        t_start = time.time()
+        result = await asyncio.to_thread(lambda: fragment_client.buy_premium(**kw))
+        if ctx is not None:
+            ctx["sec"] = time.time() - t_start
+        if not getattr(result, "success", False):
+            err_msg = getattr(result, "error", None) or "неизвестная ошибка fragment"
+            logging.error(f"Fragment вернул ошибку при покупке premium: {err_msg}")
+            log_fragment_attempt(False, "заказ отклонен fragment", time.time() - t_start, str(err_msg))
+            if ctx is not None:
+                ctx["err_text"] = str(err_msg)
+            return False
+        log_fragment_attempt(True, "ok", time.time() - t_start)
+        if ctx is not None:
+            ctx["tx_hash"] = getattr(result, "transaction_hash", None)
+        asyncio.create_task(record_premium_cost(months, result))
+        return True
+    except Exception as e:
+        logging.error(f"Критическая ошибка fragment api (premium): {e}")
+        if KYC_ACTIVE and getattr(e, "error_code", "") in ("INVALID_COOKIES", "INVALID_FRAGMENT_COOKIES", "INVALID_FRAGMENT_LOCAL_STORAGE"):
+            KYC_ACTIVE = False
+            await refresh_fragment_price()
+            await log_to_group(
+                f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>куки fragment (KYC) устарели</b>\n\n"
+                f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
+                f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
+            return await issue_premium_via_fragment(username, months, ctx)
+        if ctx is not None:
+            ctx["err"] = e
+            ctx["err_text"] = str(e)
+        log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
+        kind = fragment_outage_kind(e)
+        if kind:
+            await pause_fragment(kind, str(e))
+        return False
+
+def update_user_stats_premium(user_id: int, amount_rub: float):
+    """покупка premium считается покупкой, но без реферального бонуса и без звезд"""
+    db_query("UPDATE users SET orders_count = orders_count + 1, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
+
+async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str):
+    """запись продажи premium: статистика, транзакция, лог, подарок за первую покупку. возвращает секунды от оплаты до выдачи"""
+    user_before = get_user(buyer_id)
+    buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
+    is_first = bool(user_before and user_before[3] == 0)
+    update_user_stats_premium(buyer_id, price)
+    track(buyer_id, "premium_delivered")
+    deliver_sec = time.time() - paid_ts
+    db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+             (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
+    await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> успешная продажа: telegram premium на {PREMIUM_NAMES[months]} для {html.escape(recipient)}.\n"
+                       f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + (FIRST_PURCHASE_LINE if is_first else ""), TOPIC_BUY)
+    if is_first:
+        await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
+        await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {buyer_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+    await check_wallet_and_adjust_markup()
+    return deliver_sec
+
+def premium_done_text(months: int, recipient: str, deliver_sec: float) -> str:
+    return (f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> telegram premium на {PREMIUM_NAMES[months]} активирован для {html.escape(recipient)}!"
+            + delivery_time_line(deliver_sec, "premium активирован"))
+
+async def execute_premium_delivery(event, data: dict, buyer_id: int, price: float, paid_ts: float, notice=None):
+    """оплата premium с баланса: при сбое fragment деньги возвращаются на баланс"""
+    months, recipient = data["prem_months"], data["prem_recipient"]
+    fctx = {}
+    ok = await issue_premium_via_fragment(recipient, months, fctx)
+    if notice is not None:
+        await notice
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    if ok:
+        sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса")
+        return await render_screen(event, premium_done_text(months, recipient, sec), kb)
+    u = get_user(buyer_id)
+    who = f"id: {buyer_id} / {html.escape(str(u[1])) if u and u[1] else 'без юзернейма'}"
+    err = html.escape(str(fctx.get("err_text", "fragment вернул неуспех"))[:200])
+    ambiguous = isinstance(fctx.get("err"), (QueueTimeoutError, requests.exceptions.Timeout))
+    if ambiguous:
+        await render_screen(event, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, активировался ли premium, и вернем деньги, если нет. напишите в поддержку, если вопрос не решится.", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при оплате premium с баланса: {PREMIUM_NAMES[months]} для {html.escape(recipient)} ({who}). деньги {price:.2f} руб. списаны и НЕ возвращены — проверьте и верните вручную.", TOPIC_MAIN)
+        return
+    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (price, buyer_id), commit=True)
+    await render_screen(event, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. premium не активирован, но деньги ({price:.2f} руб.) уже вернулись на ваш баланс — попробуйте позже.", kb)
+    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи premium при оплате с баланса: {PREMIUM_NAMES[months]} для {html.escape(recipient)} ({who}).\nпричина: <code>{err}</code>\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {price:.2f} руб. автоматически возвращены на баланс.", TOPIC_MAIN)
+
+async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months: int, recipient: str, chat_id: int, msg_id: int, paid_ts: float, kb):
+    """счет за premium оплачен через платежную систему — активируем"""
+    what = order_what("premium", months, recipient)
+    notice = asyncio.create_task(edit_or_send_screen(chat_id or user_id, msg_id, progress_text(what, 3, "оплата получена — подключаем premium", sending_note("premium")), kb))
+    slow = asyncio.create_task(_slow_notice(chat_id or user_id, msg_id, what, kb))
+    fctx = {}
+    ok = await issue_premium_via_fragment(recipient, months, fctx)
+    slow.cancel()
+    await notice
+    if ok:
+        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему")
+        db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
+        await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
+        logging.info(f"⏱ заказ premium #{oid}: от оплаты до выдачи {sec:.1f} с")
+    else:
+        u = get_user(user_id)
+        db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
+        await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. premium не активирован. обратитесь в поддержку.", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи premium: {PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id} / {html.escape(str(u[1])) if u and u[1] else 'без юзернейма'}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
+
+# --- экраны premium ---
+
+def _back_kb(cb: str = "start_menu", text: str = "назад") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=cb, icon_custom_emoji_id="5323458882167676451")]])
+
+@dp.callback_query(F.data == "premium_menu")
+async def premium_menu(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    await state.clear()
+    track(callback.from_user.id, "premium_open")
+    prices = {m: await premium_price_rub(m) for m in PREMIUM_MONTHS}
+    if not all(prices.values()):
+        return await render_screen(callback, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> цены на premium сейчас обновляются. попробуйте через минуту.", _back_kb(), anim=False)
+    lines = "".join(f"• <b>{PREMIUM_NAMES[m]}</b> — {prices[m]:.0f} ₽\n" for m in PREMIUM_MONTHS)
+    text = ("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>telegram premium</b>\n\n"
+            "подписка активируется на аккаунт по @username — входить в аккаунт и сообщать пароль не нужно. "
+            "подключение происходит автоматически сразу после оплаты.\n\n"
+            f"{lines}\n"
+            "<i>скидки из рулетки и акций на premium не действуют.</i>")
+    rows = [[InlineKeyboardButton(text=f"{PREMIUM_NAMES[m]} · {prices[m]:.0f} ₽", callback_data=f"prem_{m}", icon_custom_emoji_id="5323623654293023163")] for m in PREMIUM_MONTHS]
+    rows.append([InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^prem_(3|6|12)$"))
+async def premium_pick(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    months = int(callback.data.split("_")[1])
+    await state.update_data(prem_months=months)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="мне (на этот аккаунт)", callback_data="premr_self", icon_custom_emoji_id="5323623654293023163")],
+        [InlineKeyboardButton(text="другому пользователю (@username)", callback_data="premr_other", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="назад", callback_data="premium_menu", icon_custom_emoji_id="5323458882167676451")],
+    ])
+    await render_screen(callback, f"кому подключим premium на {PREMIUM_NAMES[months]}?", kb)
+
+@dp.callback_query(F.data == "premr_self")
+async def premium_recipient_self(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if "prem_months" not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    username = callback.from_user.username
+    if not username:
+        return await callback.answer("у вас не установлен @username. выберите «другому пользователю» и введите его вручную.", show_alert=True)
+    await callback.answer()
+    await premium_check_and_choose(callback, state, f"@{username}")
+
+@dp.callback_query(F.data == "premr_other")
+async def premium_recipient_other(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if "prem_months" not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    await state.set_state(Order.prem_recipient)
+    await render_screen(callback, "введите @username получателя (например: @durov):", _back_kb("premium_menu", "отмена"))
+
+@dp.message(Order.prem_recipient)
+async def premium_recipient_text(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    name = (message.text or "").strip()
+    if not USERNAME_RE.match(name):
+        return await render_screen(message, "введите корректный @username (5–32 символа: латиница, цифры, _), например @durov", _back_kb("premium_menu", "отмена"))
+    await premium_check_and_choose(message, state, name)
+
+async def premium_check_and_choose(event, state: FSMContext, recipient: str):
+    ok, reason = await premium_eligible(recipient)
+    if not ok:
+        low = reason.lower()
+        logging.info(f"premium: {recipient} не подходит: {reason}")
+        if "not found" in low:
+            why = f"аккаунт {html.escape(recipient)} не найден в telegram — проверьте написание @username."
+        elif "already" in low:
+            why = f"у аккаунта {html.escape(recipient)} уже есть активная подписка telegram premium — подключить еще одну нельзя."
+        else:
+            why = f"premium сейчас нельзя подключить на {html.escape(recipient)}: аккаунт не принимает подписку в подарок."
+        text = f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {why} выберите другого получателя."
+        return await render_screen(event, text, _back_kb("premium_menu", "назад"), anim=False)
+    await state.update_data(prem_recipient=recipient)
+    await state.set_state(None)
+    await premium_choose_payment(event, state, event.from_user.id)
+
+async def premium_choose_payment(event, state: FSMContext, user_id: int):
+    data = await state.get_data()
+    months = data["prem_months"]
+    price = await premium_price_rub(months)
+    if not price:
+        return await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> цена premium сейчас обновляется. попробуйте через минуту.", _back_kb("premium_menu"), anim=False)
+    await state.update_data(prem_price=price)
+    user = get_user(user_id)
+    balance = user[2] if user else 0
+    rows = []
+    if balance >= price:
+        rows.append([InlineKeyboardButton(text=f"списать с баланса ({balance:.2f} руб.)", callback_data="pprem_internal", icon_custom_emoji_id="5323467815699655644")])
+    rows.append([InlineKeyboardButton(text="оплатить через СБП", callback_data="pprem_sbp", style="success", icon_custom_emoji_id="5323467815699655644")])
+    rows.append([InlineKeyboardButton(text="оплатить картой РФ", callback_data="pprem_bank_card", icon_custom_emoji_id="5323799404354776679")])
+    if PLATEGA_ENABLED:
+        rows.append([InlineKeyboardButton(text="оплатить криптой", callback_data="pprem_platega_crypto", icon_custom_emoji_id="5323467815699655644"),
+                     InlineKeyboardButton(text="иностранной картой", callback_data="pprem_platega_card", icon_custom_emoji_id="5323799404354776679")])
+    if CRYPTOBOT_ENABLED:
+        rows.append([InlineKeyboardButton(text="оплатить через cryptobot", callback_data="pprem_cryptobot", icon_custom_emoji_id="5323467815699655644")])
+    rows.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    text = (f"<b>подтверждение заказа</b>\n\n"
+            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['prem_recipient'])}\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> telegram premium: {PREMIUM_NAMES[months]}\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price:.2f} руб.\n\n"
+            "выберите способ оплаты:")
+    await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+def _prem_data_ok(data: dict) -> bool:
+    return all(k in data for k in ("prem_months", "prem_recipient", "prem_price"))
+
+@dp.callback_query(F.data.startswith("pprem_"))
+async def premium_pay(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    method = callback.data[len("pprem_"):]
+    data = await state.get_data()
+    if not _prem_data_ok(data):
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    if method != "internal" and not pay_method_ok(method):
+        return await callback.answer("этот способ оплаты недоступен", show_alert=True)
+    track(callback.from_user.id, "premium_pay", method)
+    await state.update_data(prem_method=method)
+    if not await check_subscription(callback.from_user.id):
+        create_sub_check(callback.from_user.id, data["prem_months"], data["prem_price"], data["prem_recipient"], "premium")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
+            [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_prem", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
+        ])
+        return await render_screen(callback, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для покупки premium необходимо подписаться на наш новостной канал!</b>\n\nподпишитесь по кнопке ниже и нажмите «проверить подписку».", kb)
+    await premium_dispatch(callback, state, data, method)
+
+@dp.callback_query(F.data == "check_sub_prem")
+async def check_sub_prem(callback: types.CallbackQuery, state: FSMContext):
+    if await deny_if_paused(callback):
+        return
+    if not await check_subscription(callback.from_user.id):
+        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+    pass_sub_check(callback.from_user.id)
+    data = await state.get_data()
+    if not _prem_data_ok(data) or "prem_method" not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    await premium_dispatch(callback, state, data, data["prem_method"])
+
+async def premium_dispatch(callback: types.CallbackQuery, state: FSMContext, data: dict, method: str):
+    if method == "internal":
+        await premium_pay_balance(callback, state, data)
+    else:
+        await premium_create_invoice(callback, state, data, method)
+
+async def premium_pay_balance(callback: types.CallbackQuery, state: FSMContext, data: dict):
+    uid = callback.from_user.id
+    price = data["prem_price"]
+    user = get_user(uid)
+    if not user or user[2] < price:
+        return await callback.answer("недостаточно средств на балансе!", show_alert=True)
+    paid_ts = time.time()
+    track(uid, "premium_paid", "balance")
+    db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid), commit=True)
+    kb = _back_kb("start_menu", "в меню")
+    notice = asyncio.create_task(render_screen(callback, progress_text(order_what("premium", data['prem_months'], data['prem_recipient']), 3, "оплата с баланса получена — подключаем premium", sending_note("premium")), kb))
+    await state.clear()
+    await execute_premium_delivery(callback, data, uid, price, paid_ts, notice)
+
+async def premium_create_invoice(event, state: FSMContext, data: dict, pay_method: str):
+    user_id = event.from_user.id
+    price, months, recipient = data["prem_price"], data["prem_months"], data["prem_recipient"]
+    try:
+        payment = await create_yookassa_payment(price, "", pay_method, user_id=user_id)
+    except Exception as e:
+        logging.error(f"не удалось создать счет premium ({pay_method}): {e}")
+        return await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось создать счет. попробуйте другой способ оплаты или повторите позже.", _back_kb("start_menu", "в меню"), anim=False)
+    btn_text = {"bank_card": "оплатить картой", "platega_crypto": "оплатить криптой", "platega_card": "оплатить иностранной картой", "cryptobot": "оплатить через cryptobot"}.get(pay_method, "оплатить через СБП")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=btn_text, url=payment.confirmation.confirmation_url, **({"style": "success"} if pay_method == "sbp" else {}), icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
+        [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
+    ])
+    text = (f"<b>счет сформирован</b>\n{progress_bar(1)} <b>ожидаем оплату</b>\n\n"
+            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(recipient)}\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> telegram premium: {PREMIUM_NAMES[months]}\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
+            "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <i>premium подключится автоматически сразу после оплаты!</i>")
+    sent = await render_screen(event, text, kb)
+    chat_id = sent.chat.id if sent else user_id
+    msg_id = sent.message_id if sent else 0
+    track(user_id, "premium_invoice", pay_method)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?)",
+             (payment.id, user_id, price, months, recipient, int(time.time()), chat_id, msg_id), commit=True)
+    await state.clear()
+
+# --- умные напоминания: по частоте покупок конкретного юзера ---
+
+REMIND_HOURS = range(11, 22)   # шлем только днем по москве
+DEFAULT_REMIND_DAYS = 14       # для тех, кто купил один раз
+MAX_REMIND_LATE_DAYS = 14      # не будим давно ушедших
+
+def purchase_interval_days(timestamps: list[int]) -> float:
+    """типичный интервал между покупками: медиана по датам (в днях), 2..45; один заказ — DEFAULT_REMIND_DAYS"""
+    days = sorted({datetime.datetime.fromtimestamp(t, MSK).date() for t in timestamps})
+    if len(days) < 2:
+        return DEFAULT_REMIND_DAYS
+    gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
+    med = gaps[len(gaps) // 2]
+    return float(min(45, max(2, med)))
+
+async def purchase_reminder_scheduler():
+    while True:
+        await asyncio.sleep(900)
+        try:
+            now = int(time.time())
+            if datetime.datetime.now(MSK).hour not in REMIND_HOURS:
+                continue
+            rows = db_query("SELECT user_id, created_at, stars FROM transactions WHERE stars > 0 ORDER BY created_at", fetchall=True)
+            by_user: dict[int, list] = {}
+            for uid, ts, stars in rows:
+                by_user.setdefault(uid, []).append((ts, stars))
+            sent = 0
+            for uid, items in by_user.items():
+                if sent >= 20:
+                    break
+                last_ts, last_stars = items[-1]
+                interval = purchase_interval_days([t for t, _ in items])
+                due = last_ts + interval * 86400
+                if now < due or now - due > MAX_REMIND_LATE_DAYS * 86400:
+                    continue
+                if db_query("SELECT 1 FROM reminders WHERE user_id = ? AND for_purchase_ts = ?", (uid, last_ts), fetchone=True):
+                    continue
+                if db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending'", (uid,), fetchone=True):
+                    continue
+                if block_reason(uid) is not None:
+                    continue
+                db_query("INSERT OR REPLACE INTO reminders (user_id, for_purchase_ts, sent_at) VALUES (?, ?, ?)", (uid, last_ts, now), commit=True)
+                user = get_user(uid)
+                rows_kb = []
+                if user and user[1] and str(user[1]).startswith("@"):
+                    rows_kb.append([InlineKeyboardButton(text=f"купить {last_stars}⭐ еще раз", callback_data="repeat_buy", icon_custom_emoji_id="5323490746530050167")])
+                rows_kb.append([InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")])
+                n = int(interval)
+                text = (f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> <b>пора пополнить звезды?</b>\n\n"
+                        + (f"вы обычно покупаете примерно раз в {n} дн." if len(items) > 1 else "вы покупали звезды у нас пару недель назад")
+                        + f" — последняя покупка была {(now - last_ts) // 86400} дн. назад ({last_stars} ⭐).\n"
+                        "цены обновляются каждые несколько секунд, актуальные — в главном меню.")
+                try:
+                    await bot.send_message(uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb))
+                    sent += 1
+                except Exception as e:
+                    logging.info(f"напоминание {uid} не доставлено: {e}")
+                await asyncio.sleep(0.1)
+            if sent:
+                logging.info(f"отправлено напоминаний о покупке: {sent}")
+        except Exception as e:
+            logging.error(f"purchase_reminder_scheduler error: {e}")
+
+# --- статистика по промокодам ---
+
+async def promo_stats(code: str) -> dict:
+    rows = db_query("SELECT user_id, COALESCE(used_at, 0), COALESCE(is_new, 0) FROM promo_uses WHERE code = ?", (code,), fetchall=True)
+    revenue = stars = orders = 0
+    buyers = 0
+    for uid, ts, _ in rows:
+        r = db_query("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE user_id = ? AND created_at >= ?", (uid, ts), fetchone=True)
+        revenue += r[0]; stars += r[1]; orders += r[2]
+        buyers += 1 if r[2] else 0
+    unit_cost = await current_star_cost_rub()
+    profit = revenue - stars * unit_cost
+    promo = db_query("SELECT type, value, used_count FROM promocodes WHERE code = ?", (code,), fetchone=True)
+    ptype, val, used = promo if promo else ("", 0, 0)
+    if ptype == "balance":
+        spent = val * used
+    elif ptype == "stars":
+        spent = val * used * unit_cost
+    else:
+        spent = 0.0  # скидка: расход зависит от покупки, не считаем
+    return {"users": len(rows), "new_users": sum(r[2] for r in rows), "buyers": buyers, "orders": orders,
+            "revenue": revenue, "profit": profit, "spent": spent, "type": ptype, "net": profit - spent}
+
+async def promo_stats_text(code: str) -> str:
+    st = await promo_stats(code)
+    note = " (скидка — расход не считается)" if st["type"] == "discount" else ""
+    return (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> привел людей: <b>{st['users']}</b> (новых в боте: {st['new_users']}, купили: {st['buyers']})\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> принесли денег: <b>{st['revenue']:.2f} руб.</b> ({st['orders']} заказов)\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> прибыль с них (оценка): <b>{st['profit']:.2f} руб.</b>\n"
+            f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> раздали по промокоду: <b>{st['spent']:.2f} руб.</b>{note}\n"
+            f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> итого: <b>{st['net']:+.2f} руб.</b>")
+
+@dp.callback_query(F.data == "admin_promo_stats")
+async def admin_promo_stats(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    codes = [r[0] for r in db_query("SELECT code FROM promocodes", fetchall=True)]
+    lines = []
+    for c in codes:
+        st = await promo_stats(c)
+        lines.append((st["net"], f"<b>{html.escape(c)}</b>: людей {st['users']} (новых {st['new_users']}), купили {st['buyers']}, оборот {st['revenue']:.0f} ₽, раздали {st['spent']:.0f} ₽ → <b>{st['net']:+.0f} ₽</b>"))
+    lines.sort(key=lambda x: -x[0])
+    text = ("<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>статистика по промокодам</b>\n\n"
+            + ("\n".join(l for _, l in lines) if lines else "промокодов пока нет.")
+            + "\n\n<i>прибыль — оценка по текущей себестоимости звезд; итого = прибыль с привлеченных минус то, что раздали.</i>")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+# --- подозрительные аккаунты ---
+
+SUSP_SCORE = 4  # спин = 1 балл, промокод = 2, выигранные звезды = +3
+
+def find_suspicious() -> list[dict]:
+    """аккаунты, которые только забирают рулетку/промокоды и ничего не покупают"""
+    out = []
+    now = int(time.time())
+    for uid, uname, created in db_query("SELECT user_id, username, created_at FROM users WHERE orders_count = 0 AND total_spent = 0 AND balance <= 0", fetchall=True):
+        if uid in ADMIN_IDS or now - (created or now) < 2 * 86400:
+            continue
+        spins = db_query("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,), fetchone=True)[0]
+        promos = db_query("SELECT COUNT(*) FROM promo_uses WHERE user_id = ?", (uid,), fetchone=True)[0]
+        won = db_query("SELECT COALESCE(SUM(prize_val), 0) FROM roulette_history WHERE user_id = ? AND prize_type = 'stars'", (uid,), fetchone=True)[0]
+        score = spins + 2 * promos + (3 if won > 0 else 0)
+        if score >= SUSP_SCORE:
+            out.append({"id": uid, "name": uname, "spins": spins, "promos": promos, "won": won, "score": score, "age": (now - (created or now)) // 86400})
+    out.sort(key=lambda x: -x["score"])
+    return out
+
+async def suspicious_scheduler():
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            for u in find_suspicious():
+                if db_query("SELECT 1 FROM suspicious_seen WHERE user_id = ?", (u["id"],), fetchone=True):
+                    continue
+                db_query("INSERT INTO suspicious_seen (user_id, flagged_at) VALUES (?, ?)", (u["id"], int(time.time())), commit=True)
+                await log_to_group(
+                    f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> <b>подозрительный аккаунт</b>\n\n"
+                    f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> id: <code>{u['id']}</code> ({html.escape(str(u['name'] or 'без юзернейма'))})\n"
+                    f"только забирает бонусы: спинов {u['spins']}, промокодов {u['promos']}, выиграно {u['won']} ⭐, покупок 0, возраст {u['age']} дн.", TOPIC_MAIN)
+        except Exception as e:
+            logging.error(f"suspicious_scheduler error: {e}")
+
+@dp.callback_query(F.data == "admin_suspicious")
+async def admin_suspicious(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    items = find_suspicious()[:25]
+    lines = [f"<code>{u['id']}</code> {html.escape(str(u['name'] or '—'))}: спинов {u['spins']}, промо {u['promos']}, выиграно {u['won']} ⭐, {u['age']} дн." for u in items]
+    text = ("<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> <b>подозрительные аккаунты</b>\n"
+            "<i>берут рулетку и промокоды, но ничего не покупают</i>\n\n"
+            + ("\n".join(lines) if lines else "таких аккаунтов нет."))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+# --- конкуренты (цены: автоматически из scraper-контейнера, запасной вариант — вручную) ---
+
+COMPETITORS = ["@lamestarsbot", "@coltmarketbot", "@stars901_bot", "@npmpy_bot", "@FishStarsBot", "@starsovbot"]
+COMP_AUTO_FILE = "/comp_prices/prices.json"
+COMP_AUTO_FRESH_SEC = 12 * 3600
+
+def load_auto_prices() -> dict:
+    try:
+        with open(COMP_AUTO_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _ago(sec: int) -> str:
+    sec = max(0, int(sec))
+    return f"{sec // 60} мин" if sec < 3600 else f"{sec // 3600} ч"
+
+async def competitors_text() -> str:
+    ours = await get_unit_price()
+    rows = {h: (p, t) for h, p, t in db_query("SELECT handle, price, updated_at FROM competitors", fetchall=True)}
+    autos = load_auto_prices()
+    now = int(time.time())
+    lines = []
+    for h in COMPETITORS:
+        a = autos.get(h) or {}
+        price = ts = None
+        src = ""
+        if a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC:
+            price, ts, src = a["price"], a["ts"], "авто"
+        elif h in rows and rows[h][0]:
+            price, ts, src = rows[h][0], rows[h][1] or 0, "вручную"
+        if price:
+            diff = (ours - price) / price * 100
+            mark = "дороже" if diff > 0.05 else ("дешевле" if diff < -0.05 else "так же")
+            lines.append(f"{html.escape(h)}: <b>{price:.2f} ₽</b> — мы {mark} на {abs(diff):.1f}% ({src}, {_ago(now - ts)} назад)")
+        else:
+            lines.append(f"{html.escape(h)}: цена не получена")
+        if a.get("err") and a.get("err_ts", 0) > a.get("ts", 0):
+            lines.append(f"   <i>парсер: не вышло обновить ({_ago(now - a['err_ts'])} назад)</i>")
+    return ("<tg-emoji emoji-id='5323466703303126713'>✉️</tg-emoji> <b>цены конкурентов (за 1 ⭐)</b>\n\n"
+            f"наша цена сейчас: <b>{ours:.2f} ₽</b>\n\n" + "\n".join(lines)
+            + "\n\n<i>цены берутся с последнего экрана перед оплатой на 500 ⭐ (по сбп), обновляются сами примерно раз в 3 часа. кнопками ниже можно ввести цену вручную.</i>")
+
+async def competitor_watch_scheduler():
+    """алерт в инфо, если парсер конкурента не обновлялся >9 ч (не чаще раза в сутки на бота)."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            autos = load_auto_prices()
+            now = int(time.time())
+            for h, a in autos.items():
+                if h not in COMPETITORS or not a.get("err"):
+                    continue
+                if now - a.get("ts", 0) < 9 * 3600:
+                    continue
+                key = f"comp_alert_{h}"
+                if now - int(_setting(key, 0) or 0) < 86400:
+                    continue
+                _set_setting(key, now)
+                await log_to_group(
+                    f"<tg-emoji emoji-id='5323466703303126713'>✉️</tg-emoji> парсер цен {html.escape(h)} не обновляется "
+                    f"{_ago(now - a.get('ts', 0)) if a.get('ts') else 'совсем'}: <code>{html.escape(str(a['err']))}</code>\n"
+                    "вероятно, бот конкурента поменял кнопки — нужно поправить сценарий.", TOPIC_MAIN)
+        except Exception as e:
+            logging.warning(f"competitor_watch: {e}")
+        await asyncio.sleep(600)
+
+@dp.callback_query(F.data == "admin_competitors")
+async def admin_competitors(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    rows = [[InlineKeyboardButton(text=f"цена {h}", callback_data=f"comp_set_{i}", icon_custom_emoji_id="5323467815699655644")] for i, h in enumerate(COMPETITORS)]
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, await competitors_text(), InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.startswith("comp_set_"))
+async def admin_comp_set(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    idx = int(callback.data.split("_")[2])
+    if idx >= len(COMPETITORS):
+        return await callback.answer()
+    await state.update_data(comp_handle=COMPETITORS[idx])
+    await state.set_state(AdminStates.comp_price)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_competitors", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"введите цену 1 ⭐ у {html.escape(COMPETITORS[idx])} в рублях (например 1.45):", kb)
+
+@dp.message(AdminStates.comp_price)
+async def admin_comp_price(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    try:
+        price = float((message.text or "").replace(",", "."))
+        if not 0.1 <= price <= 100: raise ValueError
+    except ValueError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_competitors", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "введите число, например 1.45", kb)
+    data = await state.get_data()
+    db_query("INSERT OR REPLACE INTO competitors (handle, price, updated_at) VALUES (?, ?, ?)", (data["comp_handle"], price, int(time.time())), commit=True)
+    await state.clear()
+    rows = [[InlineKeyboardButton(text=f"цена {h}", callback_data=f"comp_set_{i}", icon_custom_emoji_id="5323467815699655644")] for i, h in enumerate(COMPETITORS)]
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(message, await competitors_text(), InlineKeyboardMarkup(inline_keyboard=rows))
+
+# --- оповещение о цене (профиль) ---
+
+PRICE_ALERT_COOLDOWN = 6 * 3600  # не чаще раза в 6 часов
+
+def get_price_alert(user_id: int):
+    return db_query("SELECT threshold, armed, last_sent FROM price_alerts WHERE user_id = ?", (user_id,), fetchone=True)
+
+async def effective_user_price(user_id: int) -> float:
+    return await get_unit_price(user_id) * (1 - get_user_discount(user_id) / 100.0)
+
+async def price_alert_screen(event, user_id: int):
+    cur = await effective_user_price(user_id)
+    al = get_price_alert(user_id)
+    status = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> сообщу, когда 1 ⭐ станет дешевле <b>{al[0]:.2f} ₽</b>" if al
+              else "оповещение не настроено")
+    text = ("<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> <b>оповещение о цене</b>\n\n"
+            f"сейчас: <b>{cur:.2f} ₽</b> за 1 ⭐{' (с вашей скидкой)' if get_user_discount(user_id) > 0 else ''}\n"
+            f"{status}\n\n"
+            "цена меняется в течение суток и вместе с курсом TON — ночью обычно дешевле. укажите цену за 1 ⭐, и бот напишет, когда она опустится до нее.")
+    rows = [[InlineKeyboardButton(text="изменить цену" if al else "установить цену", callback_data="price_alert_set", icon_custom_emoji_id="5323467815699655644")]]
+    if al:
+        rows.append([InlineKeyboardButton(text="выключить", callback_data="price_alert_off", icon_custom_emoji_id="5323780888750763308")])
+    rows.append([InlineKeyboardButton(text="назад", callback_data="profile_menu", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data == "price_alert")
+async def price_alert_menu(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await price_alert_screen(callback, callback.from_user.id)
+
+@dp.callback_query(F.data == "price_alert_set")
+async def price_alert_set(callback: types.CallbackQuery, state: FSMContext):
+    cur = await effective_user_price(callback.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="price_alert", icon_custom_emoji_id="5323458882167676451")]])
+    await state.set_state(PriceAlert.threshold)
+    await render_screen(callback, f"введите цену за 1 ⭐ в рублях, при которой прислать оповещение (ниже текущей {cur:.2f} ₽), например {cur * 0.97:.2f}:", kb)
+
+@dp.message(PriceAlert.threshold)
+async def price_alert_threshold(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    cur = await effective_user_price(message.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="price_alert", icon_custom_emoji_id="5323458882167676451")]])
+    try:
+        thr = round(float((message.text or "").replace(",", ".")), 2)
+    except ValueError:
+        return await render_screen(message, f"введите число, например {cur * 0.97:.2f}", kb)
+    if thr <= 0.5:
+        return await render_screen(message, "слишком низкая цена — такой цены не будет. введите другое число:", kb)
+    if thr >= cur:
+        return await render_screen(message, f"сейчас цена уже {cur:.2f} ₽ — введите значение ниже текущей, например {cur * 0.97:.2f}:", kb)
+    db_query("INSERT OR REPLACE INTO price_alerts (user_id, threshold, armed, last_sent) VALUES (?, ?, 1, 0)", (message.from_user.id, thr), commit=True)
+    await state.clear()
+    await price_alert_screen(message, message.from_user.id)
+
+@dp.callback_query(F.data == "price_alert_off")
+async def price_alert_off(callback: types.CallbackQuery):
+    db_query("DELETE FROM price_alerts WHERE user_id = ?", (callback.from_user.id,), commit=True)
+    await callback.answer("оповещение выключено")
+    await price_alert_screen(callback, callback.from_user.id)
+
+async def price_alert_scheduler():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            rows = db_query("SELECT user_id, threshold, armed, last_sent FROM price_alerts", fetchall=True)
+            if not rows:
+                continue
+            now = int(time.time())
+            for uid, thr, armed, last_sent in rows:
+                if block_reason(uid) is not None:
+                    continue
+                eff = await effective_user_price(uid)
+                if not armed:
+                    if eff > thr * 1.005:  # цена вышла выше порога — снова ждем падения
+                        db_query("UPDATE price_alerts SET armed = 1 WHERE user_id = ?", (uid,), commit=True)
+                    continue
+                if eff <= thr and now - (last_sent or 0) >= PRICE_ALERT_COOLDOWN and not fragment_paused():
+                    db_query("UPDATE price_alerts SET armed = 0, last_sent = ? WHERE user_id = ?", (now, uid), commit=True)
+                    kb = InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
+                        [InlineKeyboardButton(text="изменить оповещение", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")]])
+                    try:
+                        await bot.send_message(uid, f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> <b>цена упала!</b>\n\n1 ⭐ сейчас стоит <b>{eff:.2f} ₽</b> (ваш порог — {thr:.2f} ₽).", reply_markup=kb)
+                    except Exception as e:
+                        logging.info(f"оповещение о цене не доставлено {uid}: {e}")
+                        db_query("DELETE FROM price_alerts WHERE user_id = ?", (uid,), commit=True)
+                    await asyncio.sleep(0.1)
+        except Exception as e:
+            logging.error(f"price_alert_scheduler error: {e}")
+
+# --- inline-режим: «@бот 500» -> карточка с ценой и кнопкой «купить» ---
+
+INLINE_PACKS = (50, 100, 200, 300, 500, 1000)
+
+def _inline_card(n: int, unit: float) -> types.InlineQueryResultArticle:
+    price = n * unit
+    return types.InlineQueryResultArticle(
+        id=f"p{n}",
+        title=f"{n} ⭐ — {price:.2f} ₽",
+        description="нажмите, чтобы отправить карточку в чат",
+        input_message_content=types.InputTextMessageContent(
+            message_text=f"<b>{n} ⭐</b> за <b>{price:.2f} ₽</b>\nзвезды по низкой цене — выдаем за секунды\n<i>цена на момент отправки</i>",
+            parse_mode=ParseMode.HTML),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить", url=f"https://t.me/{BOT_USERNAME}?start=buy_{n}")]]),
+    )
+
+@dp.inline_query()
+async def inline_prices(q: types.InlineQuery):
+    if block_reason(q.from_user.id) is not None:
+        return await q.answer([], cache_time=5)
+    unit = await get_unit_price()
+    text = (q.query or "").strip().lower().replace(" ", "")
+    m = re.fullmatch(r"(\d{1,6})(р|₽|руб\w*|rub|r)?", text)
+    results = []
+    if m:
+        val = int(m.group(1))
+        if m.group(2):  # сумма в рублях -> сколько звезд влезает
+            n = int(val // unit)
+        else:
+            n = val
+        if MIN_STARS <= n <= MAX_STARS:
+            results.append(_inline_card(n, unit))
+    if not results:
+        results = [_inline_card(n, unit) for n in INLINE_PACKS]
+    await q.answer(results, cache_time=5)
+
+# --- мои заказы (профиль) ---
+
+ORDERS_PER_PAGE = 5
+
+def _fmt_dt(ts: int) -> str:
+    return datetime.datetime.fromtimestamp(ts, MSK).strftime("%d.%m.%Y %H:%M")
+
+def build_order_history(user_id: int) -> list[dict]:
+    """единая история: выдачи звезд (из transactions) + пополнения + неоплаченные/зависшие счета (из orders)"""
+    txs = db_query("SELECT id, amount_rub, stars, created_at, recipient, tx_hash, COALESCE(premium_months, 0) FROM transactions WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
+    orders = db_query("SELECT id, payment_id, amount_rub, stars, recipient, pay_type, status, created_at FROM orders WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
+    used_tx: set[int] = set()
+    items: list[dict] = []
+    now = int(time.time())
+    for oid, pid, amt, stars, recip, ptype, status, ts in orders:
+        provider = "platega (крипта / иностранная карта)" if str(pid).startswith("platega:") else "cryptobot (крипта)" if str(pid).startswith("cryptobot:") else "юkassa (СБП / карта)"
+        if ptype == "topup":
+            st = "оплачено, баланс пополнен" if status == "paid" else ("ожидает оплаты" if now - ts < 3600 else "не оплачен")
+            items.append({"ts": ts, "kind": "topup", "id": oid, "amount": amt, "status": st, "provider": provider})
+            continue
+        kind = "premium" if ptype == "premium" else "stars"
+        if status != "paid":
+            items.append({"ts": ts, "kind": kind, "id": oid, "stars": stars, "recipient": recip, "amount": amt,
+                          "status": "ожидает оплаты" if now - ts < 3600 else "не оплачен", "provider": provider, "tx": None})
+            continue
+        match = next((t for t in txs if t[0] not in used_tx and ((t[6] == stars) if kind == "premium" else (t[2] == stars and not t[6])) and t[3] >= ts - 5 and t[3] - ts < 3 * 3600), None)
+        if match:
+            used_tx.add(match[0])
+            items.append({"ts": ts, "kind": kind, "id": oid, "stars": stars, "recipient": recip, "amount": amt,
+                          "status": "выдано ✓", "provider": provider, "tx": match[5], "done_ts": match[3]})
+        else:
+            items.append({"ts": ts, "kind": kind, "id": oid, "stars": stars, "recipient": recip, "amount": amt,
+                          "status": "оплачено, выдача не завершена — напишите в поддержку", "provider": provider, "tx": None})
+    for tid, amt, stars, ts, recip, h, pm in txs:
+        if tid not in used_tx:  # покупка без счета юkassa — оплата с баланса
+            items.append({"ts": ts, "kind": "premium" if pm else "stars", "id": None, "tid": tid, "stars": pm or stars, "recipient": recip or "—", "amount": amt,
+                          "status": "выдано ✓", "provider": "баланс бота", "tx": h, "done_ts": ts})
+    items.sort(key=lambda x: -x["ts"])
+    return items
+
+def _order_text(it: dict) -> str:
+    num = f"#{it['id']}" if it.get("id") else f"#T{it['tid']}"
+    if it["kind"] == "topup":
+        return (f"<b>пополнение {num}</b> · {_fmt_dt(it['ts'])}\n"
+                f"сумма: {it['amount']:.2f} ₽ · оплата: {it['provider']}\nстатус: {it['status']}")
+    what = f"premium на {PREMIUM_NAMES.get(it['stars'], it['stars'])}" if it["kind"] == "premium" else f"{it['stars']} ⭐"
+    lines = [f"<b>покупка {num}</b> · {_fmt_dt(it['ts'])}",
+             f"{what} для {html.escape(str(it['recipient']))} · {it['amount']:.2f} ₽",
+             f"оплата: {it['provider']}", f"статус: {it['status']}"]
+    if it.get("done_ts"):
+        lines.append(f"выдано: {_fmt_dt(it['done_ts'])}")
+    if it.get("tx"):
+        lines.append(f"транзакция в сети TON: <a href=\"https://tonviewer.com/transaction/{html.escape(str(it['tx']))}\">посмотреть</a>")
+    elif it["status"].startswith("выдано"):
+        lines.append("транзакция в сети TON: нет данных (старый заказ)")
+    return "\n".join(lines)
+
+@dp.callback_query(F.data.startswith("my_orders_"))
+async def my_orders(callback: types.CallbackQuery):
+    page = max(0, int(callback.data.rsplit("_", 1)[1]))
+    items = build_order_history(callback.from_user.id)
+    total = len(items)
+    pages = max(1, -(-total // ORDERS_PER_PAGE))
+    page = min(page, pages - 1)
+    chunk = items[page * ORDERS_PER_PAGE:(page + 1) * ORDERS_PER_PAGE]
+    spent = sum(i["amount"] for i in items if i["kind"] == "stars" and i["status"].startswith("выдано"))
+    stars = sum(i["stars"] for i in items if i["kind"] == "stars" and i["status"].startswith("выдано"))
+    head = (f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> <b>мои заказы</b> (стр. {page + 1} из {pages})\n"
+            f"всего заказов: {total} · куплено {stars} ⭐ на {spent:.2f} ₽\n\n")
+    body = "\n\n".join(_order_text(i) for i in chunk) if chunk else "заказов пока нет."
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="назад", callback_data=f"my_orders_{page - 1}", icon_custom_emoji_id="5323458882167676451"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton(text="вперед", callback_data=f"my_orders_{page + 1}", icon_custom_emoji_id="5323458882167676451"))
+    rows = ([nav] if nav else []) + [[InlineKeyboardButton(text="в профиль", callback_data="profile_menu", icon_custom_emoji_id="5323458882167676451")]]
+    await render_screen(callback, head + body, InlineKeyboardMarkup(inline_keyboard=rows))
+
+# --- прогноз запаса кошелька ---
+
+def sales_rate_stars_per_day(days: int = 7) -> float:
+    """среднее число проданных звезд в день за последние days дней (по фактическим выдачам)"""
+    now = int(time.time())
+    first = db_query("SELECT MIN(created_at) FROM star_costs", fetchone=True)[0] or now
+    window = max(1.0, min(days, (now - first) / 86400.0))
+    total = db_query("SELECT COALESCE(SUM(stars), 0) FROM star_costs WHERE created_at >= ?", (now - days * 86400,), fetchone=True)[0]
+    return total / window
+
+def wallet_runway(balance_ton: float) -> tuple[float | None, float]:
+    """(дней запаса, звезд/день); None — продаж нет, прогноз невозможен"""
+    rate = sales_rate_stars_per_day()
+    need_per_day = rate * get_star_cost_ton_db()
+    if need_per_day <= 0:
+        return None, rate
+    return max(0.0, balance_ton - 0.05) / need_per_day, rate
+
+def runway_text(balance_ton: float) -> str:
+    days, rate = wallet_runway(balance_ton)
+    if days is None:
+        return "нет продаж за последнюю неделю — прогноз недоступен"
+    d = f"{days:.1f}" if days < 10 else f"{days:.0f}"
+    return f"~{d} дн. (продается ~{rate:.0f} ⭐/день за 7 дн.)"
+
+RUNWAY_ALERT_DAYS = 3
+
+async def check_wallet_runway_alert():
+    """раз в сутки предупреждаем в инфо, если запаса кошелька меньше RUNWAY_ALERT_DAYS дней"""
+    if not WALLET_ADDRESS:
+        return
+    bal = await get_ton_balance_raw(WALLET_ADDRESS)
+    if bal is None or bal <= 0:
+        return
+    days, rate = wallet_runway(bal)
+    if days is None or days >= RUNWAY_ALERT_DAYS:
+        return
+    if time.time() - float(_setting("runway_alert_ts", 0)) < 86400:
+        return
+    _set_setting("runway_alert_ts", time.time())
+    await log_to_group(
+        f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>запас кошелька заканчивается</b>\n\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс: {bal:.2f} TON\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> при текущих продажах (~{rate:.0f} ⭐/день) хватит на: <b>{runway_text(bal)}</b>\n"
+        "пополните кошелек заранее.", TOPIC_MAIN)
+
+# --- воронка продаж: аналитика + автоматические напоминания по шагам ---
+
+FUNNEL_STEPS = [
+    ("start", "запустили бота"),
+    ("buy_open", "открыли «купить звезды»"),
+    ("amount", "выбрали количество"),
+    ("recipient", "выбрали получателя"),
+    ("pay_method", "выбрали способ оплаты"),
+    ("invoice", "создали счет"),
+    ("paid", "оплатили"),
+    ("delivered", "получили звезды"),
+]
+FUNNEL_BAR = 10
+
+def period_start(p: str) -> int:
+    now = datetime.datetime.now(MSK)
+    if p == "t":
+        return int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    if p == "7":
+        return int(time.time()) - 7 * 86400
+    if p == "30":
+        return int(time.time()) - 30 * 86400
+    return 0
+
+PERIOD_NAMES = {"t": "сегодня", "7": "7 дней", "30": "30 дней", "a": "все время"}
+
+def backfill_events():
+    """разово: восстанавливаем из истории шаги, которые раньше нигде не записывались (запуск, подписка, счета, оплата, выдача)"""
+    if db_query("SELECT value FROM settings WHERE key = 'events_backfilled'", fetchone=True):
+        return
+    ins = lambda uid, st, ts, meta="история": db_query("INSERT INTO events (user_id, step, ts, meta) VALUES (?, ?, ?, ?)", (uid, st, ts, meta), commit=True)
+    for uid, created in db_query("SELECT user_id, COALESCE(created_at, 0) FROM users", fetchall=True):
+        ins(uid, "start", created)
+    for uid, st, ts in db_query("SELECT user_id, status, created_at FROM sub_checks", fetchall=True):
+        ins(uid, "sub_gate", ts)
+        if st == "passed": ins(uid, "sub_pass", ts)
+    for uid, st, ts in db_query("SELECT user_id, status, created_at FROM orders WHERE pay_type = 'stars'", fetchall=True):
+        ins(uid, "invoice", ts)
+        if st == "paid": ins(uid, "paid", ts)
+    for uid, ts in db_query("SELECT user_id, created_at FROM transactions", fetchall=True):
+        ins(uid, "delivered", ts)
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('events_backfilled', '1')", commit=True)
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('events_since', ?)", (str(int(time.time())),), commit=True)
+
+def funnel_counts(since: int) -> dict:
+    out = {}
+    for step, _ in FUNNEL_STEPS:
+        out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (step, since), fetchone=True)[0]
+    return out
+
+def _pct(a, b) -> str:
+    return f"{a / b * 100:.0f}%" if b else "—"
+
+def nudge_stats(since: int) -> dict:
+    res = {}
+    for kind in ("cart", "invoice", "idle"):
+        rows = db_query("SELECT user_id, ts FROM funnel_nudges WHERE kind = ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (kind, since), fetchall=True)
+        paid = sum(1 for uid, ts in rows if db_query("SELECT 1 FROM events WHERE user_id = ? AND step = 'paid' AND ts > ? AND ts <= ?", (uid, ts, ts + 48 * 3600), fetchone=True))
+        res[kind] = (len(rows), paid)
+    return res
+
+def funnel_text(p: str) -> str:
+    since = period_start(p)
+    c = funnel_counts(since)
+    top = max(c["start"], 1)
+    since_ev = int(_setting("events_since", 0) or 0)
+    lines = []
+    prev = None
+    worst = None
+    for step, name in FUNNEL_STEPS:
+        n = c[step]
+        if since < since_ev and step in _FUNNEL_MID and n == 0:  # шаг начали записывать позже, чем начинается период
+            lines.append(f"{name}: <i>нет данных</i>")
+            prev = None
+            continue
+        filled = min(FUNNEL_BAR, max(1 if n else 0, round(n / top * FUNNEL_BAR)))
+        bar = "▰" * filled + "▱" * (FUNNEL_BAR - filled)  # обычный текст, не <code> (в нём блоки рисуются тёмными плашками)
+        extra = f" ({_pct(n, prev)} от прошлого шага)" if prev is not None else ""
+        lines.append(f"{name}: <b>{n}</b>{extra}\n{bar}")
+        if prev is not None and prev >= 5 and n > 0:
+            conv = n / prev if prev else 1
+            if worst is None or conv < worst[0]:
+                worst = (conv, FUNNEL_STEPS[FUNNEL_STEPS.index((step, name)) - 1][1], name, prev - n)
+        prev = n
+    sg = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'sub_gate' AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (since,), fetchone=True)[0]
+    sp = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'sub_pass' AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (since,), fetchone=True)[0]
+    repeat = db_query("SELECT COUNT(*) FROM (SELECT user_id FROM transactions WHERE user_id NOT IN " + NOT_ADMIN + " GROUP BY user_id HAVING COUNT(*) >= 2 AND MAX(created_at) >= ?)", (since,), fetchone=True)[0]
+    ns = nudge_stats(since)
+    on = _setting("funnel_nudges", "1") == "1"
+    text = (f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>воронка продаж — {PERIOD_NAMES[p]}</b>\n\n" + "\n".join(lines) + "\n\n"
+            f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> старт → оплата: <b>{_pct(c['paid'], c['start'])}</b> · купили повторно: <b>{repeat}</b>\n"
+            f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> подписка на канал: дошли {sg}, прошли {sp} ({_pct(sp, sg)})\n")
+    if worst:
+        text += f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> больше всего теряем: «{worst[1]}» → «{worst[2]}» (ушли {worst[3]}, конверсия {worst[0] * 100:.0f}%)\n"
+    text += (f"\n<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> авто-напоминания: <b>{'включены' if on else 'выключены'}</b>\n"
+             f"брошенная покупка: {ns['cart'][0]} → оплатили {ns['cart'][1]} · истекший счет: {ns['invoice'][0]} → {ns['invoice'][1]} · не открывшим бота: {ns['idle'][0]} → {ns['idle'][1]}")
+    if since < since_ev:
+        text += f"\n\n<i>шаги «открыли купить» … «способ оплаты» записываются с {_fmt_dt(since_ev)[:10]}, раньше их не фиксировали — за более ранний период они занижены.</i>"
+    return text
+
+def funnel_kb(p: str) -> InlineKeyboardMarkup:
+    per = [InlineKeyboardButton(text=("• " if p == k else "") + name, callback_data=f"admin_funnel_{k}") for k, name in PERIOD_NAMES.items()]
+    on = _setting("funnel_nudges", "1") == "1"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        per[:2], per[2:],
+        [InlineKeyboardButton(text="по источникам", callback_data=f"admin_funnel_src_{p}", icon_custom_emoji_id="5323449209901326661"),
+         InlineKeyboardButton(text="авто-напоминания: " + ("выкл" if on else "вкл"), callback_data=f"admin_funnel_nudge_{p}", icon_custom_emoji_id="5323617336396130060")],
+        [InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+
+@dp.callback_query(F.data.regexp(r"^admin_funnel_(t|7|30|a)$"))
+async def admin_funnel(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    p = callback.data.rsplit("_", 1)[1]
+    await render_screen(callback, funnel_text(p), funnel_kb(p))
+
+@dp.callback_query(F.data.regexp(r"^admin_funnel_nudge_(t|7|30|a)$"))
+async def admin_funnel_nudge_toggle(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    p = callback.data.rsplit("_", 1)[1]
+    _set_setting("funnel_nudges", "0" if _setting("funnel_nudges", "1") == "1" else "1")
+    await callback.answer("авто-напоминания " + ("включены" if _setting("funnel_nudges") == "1" else "выключены"))
+    await render_screen(callback, funnel_text(p), funnel_kb(p))
+
+@dp.callback_query(F.data.regexp(r"^admin_funnel_src_(t|7|30|a)$"))
+async def admin_funnel_sources(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    p = callback.data.rsplit("_", 1)[1]
+    since = period_start(p)
+    rows = db_query("SELECT COALESCE(source, 'не определен'), COUNT(*) FROM users WHERE COALESCE(created_at, 0) >= ? AND user_id NOT IN " + NOT_ADMIN + " GROUP BY 1 ORDER BY 2 DESC", (since,), fetchall=True)
+    lines = []
+    for src, n in rows[:20]:
+        if src == "не определен":
+            cond, args = "u.source IS NULL", (since,)
+        else:
+            cond, args = "u.source = ?", (src, since)
+        buyers, rev = db_query(f"SELECT COUNT(DISTINCT t.user_id), COALESCE(SUM(t.amount_rub), 0) FROM users u JOIN transactions t ON t.user_id = u.user_id WHERE {cond} AND COALESCE(u.created_at, 0) >= ? AND u.user_id NOT IN {NOT_ADMIN}", args, fetchone=True)
+        lines.append(f"<b>{html.escape(src)}</b>: пришло {n}, купили {buyers} ({_pct(buyers, n)}), принесли {rev:.0f} ₽")
+    text = (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>источники трафика — {PERIOD_NAMES[p]}</b>\n"
+            "<i>новые пользователи по тому, откуда пришли (ссылка /start)</i>\n\n" + ("\n".join(lines) if lines else "новых пользователей за период нет.")
+            + "\n\n<i>рекламные ссылки вида t.me/бот?start=src_название попадут сюда как «реклама название».</i>")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к воронке", callback_data=f"admin_funnel_{p}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+# --- авто-напоминания по шагам воронки ---
+
+NUDGE_HOURS = range(11, 22)
+NUDGE_COOLDOWN = 48 * 3600
+NUDGE_PER_RUN = 15
+_FUNNEL_MID = ("buy_open", "amount", "recipient", "pay_method")
+
+def _nudge_ok(uid: int, now: int) -> bool:
+    if uid in ADMIN_IDS or block_reason(uid) is not None or not get_user(uid):
+        return False
+    if db_query("SELECT 1 FROM funnel_nudges WHERE user_id = ? AND ts >= ?", (uid, now - NUDGE_COOLDOWN), fetchone=True):
+        return False
+    return not db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending' AND created_at >= ?", (uid, now - 3600), fetchone=True)
+
+async def _send_nudge(uid: int, kind: str, text: str, kb: InlineKeyboardMarkup):
+    db_query("INSERT INTO funnel_nudges (user_id, kind, ts) VALUES (?, ?, ?)", (uid, kind, int(time.time())), commit=True)
+    try:
+        await bot.send_message(uid, text, reply_markup=kb)
+    except Exception as e:
+        logging.info(f"напоминание воронки {kind} не доставлено {uid}: {e}")
+    await asyncio.sleep(0.1)
+
+def _buy_kb(n: int | None) -> InlineKeyboardMarkup:
+    if n:
+        btn = InlineKeyboardButton(text=f"купить {n}⭐", url=f"https://t.me/{BOT_USERNAME}?start=buy_{n}", style="success", icon_custom_emoji_id="5323490746530050167")
+    else:
+        btn = InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+
+async def run_funnel_nudges() -> int:
+    """один проход: возвращает число отправленных; вынесено из планировщика, чтобы тестировать"""
+    now = int(time.time())
+    sent = 0
+    # 1) открыл «купить», но счет не создал (прошло 24–48 часов с последнего шага)
+    mid = ",".join(f"'{x}'" for x in _FUNNEL_MID)
+    for uid, last in db_query(f"SELECT user_id, MAX(ts) FROM events WHERE step IN ({mid}) AND ts >= ? AND user_id NOT IN {NOT_ADMIN} GROUP BY user_id HAVING MAX(ts) <= ?", (now - 48 * 3600, now - 24 * 3600), fetchall=True):
+        if sent >= NUDGE_PER_RUN: return sent
+        if db_query("SELECT 1 FROM events WHERE user_id = ? AND step IN ('invoice', 'paid') AND ts >= ?", (uid, last - 5), fetchone=True) or not _nudge_ok(uid, now):
+            continue
+        am = db_query("SELECT meta FROM events WHERE user_id = ? AND step = 'amount' AND ts <= ? AND meta GLOB '[0-9]*' ORDER BY ts DESC LIMIT 1", (uid, last + 5), fetchone=True)
+        n = int(am[0]) if am and am[0].isdigit() and MIN_STARS <= int(am[0]) <= MAX_STARS else None
+        price = await get_unit_price(uid)
+        txt = ("<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> <b>вы не закончили покупку</b>\n\n"
+               + (f"вы выбирали <b>{n} ⭐</b> — сейчас это <b>{n * price:.2f} ₽</b>.\n" if n else f"сейчас 1 ⭐ стоит <b>{price:.2f} ₽</b>.\n")
+               + "завершите заказ за минуту — звезды придут сразу после оплаты.")
+        await _send_nudge(uid, "cart", txt, _buy_kb(n)); sent += 1
+    # 2) счет выставлен, но не оплачен и уже истек (24–48 часов)
+    for oid, uid, stars, created in db_query("SELECT id, user_id, stars, created_at FROM orders WHERE pay_type = 'stars' AND status = 'pending' AND created_at >= ? AND created_at <= ?", (now - 48 * 3600, now - 24 * 3600), fetchall=True):
+        if sent >= NUDGE_PER_RUN: return sent
+        if not _nudge_ok(uid, now) or db_query("SELECT 1 FROM transactions WHERE user_id = ? AND created_at >= ?", (uid, created), fetchone=True):
+            continue
+        txt = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>ваш счет на {stars} ⭐ устарел</b>\n\n"
+               "оплата не поступила, а ссылка на оплату действует недолго. создайте новый счет — это одно нажатие.")
+        await _send_nudge(uid, "invoice", txt, _buy_kb(stars if MIN_STARS <= stars <= MAX_STARS else None)); sent += 1
+    # 3) запустил бота 2–24 часа назад и ничего не открыл
+    ev_since = int(_setting("events_since", 0) or 0)  # до запуска журнала действия людей не записывались — по ним «ничего не открыл» утверждать нельзя
+    for uid, st_ts in db_query("SELECT user_id, MIN(ts) FROM events WHERE step = 'start' AND ts >= ? AND ts <= ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN + " GROUP BY user_id", (now - 24 * 3600, now - 2 * 3600, ev_since), fetchall=True):
+        if sent >= NUDGE_PER_RUN: return sent
+        u = get_user(uid)
+        if not u or (u[3] or 0) > 0 or not _nudge_ok(uid, now):
+            continue
+        if db_query("SELECT 1 FROM events WHERE user_id = ? AND ts > ? AND step NOT IN ('start')", (uid, st_ts + 5), fetchone=True):
+            continue
+        price = await get_unit_price(uid)
+        txt = ("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>рады, что вы с нами!</b>\n\n"
+               f"сейчас 1 ⭐ стоит <b>{price:.2f} ₽</b>, звезды приходят сразу после оплаты. загляните в рулетку — там скидки на первую покупку.")
+        await _send_nudge(uid, "idle", txt, _buy_kb(None)); sent += 1
+    return sent
+
+async def funnel_nudge_scheduler():
+    while True:
+        await asyncio.sleep(1200)
+        try:
+            if _setting("funnel_nudges", "1") != "1" or datetime.datetime.now(MSK).hour not in NUDGE_HOURS:
+                continue
+            n = await run_funnel_nudges()
+            if n:
+                logging.info(f"авто-напоминания воронки отправлено: {n}")
+        except Exception as e:
+            logging.error(f"funnel_nudge_scheduler error: {e}")
+
+# --- проблемные заказы: оплачено, но звезды не выданы ---
+
+PROBLEM_GRACE_SEC = 600   # заказ, оплаченный меньше 10 минут назад, еще может выдаваться
+PB_PER_PAGE = 5
+
+def find_problem_orders() -> list[dict]:
+    """оплаченные заказы на звезды, которым не нашлось выдачи (transactions) и которые не закрыты вручную"""
+    now = int(time.time())
+    paid = db_query("SELECT id, user_id, amount_rub, stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type "
+                    "FROM orders WHERE pay_type IN ('stars', 'premium') AND status = 'paid' ORDER BY COALESCE(paid_at, created_at)", fetchall=True)
+    txs = db_query("SELECT id, user_id, stars, created_at, COALESCE(premium_months, 0) FROM transactions ORDER BY created_at", fetchall=True)
+    used: set[int] = set()
+    out = []
+    for oid, uid, amt, stars, recip, created, paid_at, dstatus, freason, resolved, resolution, pid, ptype in paid:
+        prem = ptype == "premium"
+        match = next((t for t in txs if t[0] not in used and t[1] == uid and ((t[4] == stars) if prem else (t[2] == stars and not t[4])) and paid_at - 5 <= t[3] <= paid_at + 12 * 3600), None)
+        if match:
+            used.add(match[0])
+            continue
+        if resolved:
+            continue
+        if dstatus == "failed" or now - paid_at > PROBLEM_GRACE_SEC:
+            out.append({"id": oid, "user_id": uid, "amount": amt, "stars": stars, "recipient": recip, "created": created, "paid_at": paid_at,
+                        "status": dstatus, "reason": freason, "provider": "platega" if str(pid).startswith("platega:") else "cryptobot" if str(pid).startswith("cryptobot:") else "юkassa", "premium": prem})
+    return out
+
+def _problem_card_text(o: dict) -> str:
+    u = get_user(o["user_id"])
+    uname = html.escape(_uname(u[1] if u else None))
+    why = o["reason"] or ("выдача не завершилась (бот перезапускался или не получил ответ)" if o["status"] != "failed" else "fragment отказал")
+    item = f"telegram premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+    return (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>заказ #{o['id']}: оплачен, {'premium не активирован' if o.get('premium') else 'звезды не выданы'}</b>\n\n"
+            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {uname} (<code>{o['user_id']}</code>)\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {item} для {html.escape(str(o['recipient']))} · {o['amount']:.2f} руб. ({o['provider']})\n"
+            f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> оплачен: {_fmt_dt(o['paid_at'])} ({humanize_sec(time.time() - o['paid_at'])} назад)\n"
+            f"причина: {html.escape(str(why))}\n\n"
+            "<i>перед повторной выдачей убедитесь, что звезды действительно не дошли (спросите получателя): иначе он получит их дважды.</i>")
+
+@dp.callback_query(F.data.regexp(r"^admin_problems_\d+$"))
+async def admin_problems(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    page = int(callback.data.rsplit("_", 1)[1])
+    items = find_problem_orders()
+    pages = max(1, -(-len(items) // PB_PER_PAGE))
+    page = min(page, pages - 1)
+    chunk = items[page * PB_PER_PAGE:(page + 1) * PB_PER_PAGE]
+    rows = [[InlineKeyboardButton(text=f"#{o['id']} · {_uname((get_user(o['user_id']) or [0, None])[1])[:16]} · {('premium ' + str(o['stars']) + ' мес.') if o.get('premium') else str(o['stars']) + ' ⭐'} · {o['amount']:.0f} ₽", callback_data=f"pb_{o['id']}")] for o in chunk]
+    nav = []
+    if page > 0: nav.append(InlineKeyboardButton(text="назад", callback_data=f"admin_problems_{page - 1}", icon_custom_emoji_id="5323458882167676451"))
+    if page < pages - 1: nav.append(InlineKeyboardButton(text="вперед", callback_data=f"admin_problems_{page + 1}", icon_custom_emoji_id="5323458882167676451"))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    text = ("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>проблемные заказы</b>\n"
+            "<i>оплачены, но звезды не выданы</i>\n\n"
+            + (f"всего: <b>{len(items)}</b>. нажмите на заказ, чтобы выдать звезды повторно, вернуть деньги на баланс или закрыть." if items else "таких заказов нет — все оплаченные заказы выданы."))
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+def _find_problem(oid: int):
+    return next((o for o in find_problem_orders() if o["id"] == oid), None)
+
+@dp.callback_query(F.data.regexp(r"^pb_\d+$"))
+async def pb_open(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[1])
+    o = _find_problem(oid)
+    if not o:
+        await callback.answer("заказ уже обработан или выдан", show_alert=True)
+        return await admin_problems_refresh(callback)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="выдать повторно", callback_data=f"pb_re_{oid}", style="success", icon_custom_emoji_id="5323425394307671313"),
+         InlineKeyboardButton(text="вернуть на баланс", callback_data=f"pb_rf_{oid}", icon_custom_emoji_id="5323785381286554819")],
+        [InlineKeyboardButton(text="пометить решенным", callback_data=f"pb_ok_{oid}", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="карточка покупателя", callback_data=f"ucard_{o['user_id']}", icon_custom_emoji_id="5323623654293023163")],
+        [InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, _problem_card_text(o), kb)
+
+async def admin_problems_refresh(callback):
+    items = find_problem_orders()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"проблемных заказов: {len(items)}", kb)
+
+def _confirm_kb(yes_cb: str, oid: int, yes_text: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=yes_text, callback_data=yes_cb, style="danger", icon_custom_emoji_id="5323780888750763308")],
+        [InlineKeyboardButton(text="отмена", callback_data=f"pb_{oid}", icon_custom_emoji_id="5323458882167676451")]])
+
+@dp.callback_query(F.data.regexp(r"^pb_re_\d+$"))
+async def pb_redeliver_ask(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    what = f"premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+    await render_screen(callback, f"<b>выдать повторно {what} на {html.escape(str(o['recipient']))}?</b>\n\nfragment спишет TON с кошелька. если заказ уже дошел, получатель получит его дважды.", _confirm_kb(f"pb_reyes_{oid}", oid, "да, выдать"))
+
+@dp.callback_query(F.data.regexp(r"^pb_reyes_\d+$"))
+async def pb_redeliver_do(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    lock = f"redeliver:{oid}"
+    if lock in payment_locks:
+        return await callback.answer("уже выполняется", show_alert=True)
+    payment_locks.add(lock)
+    try:
+        await callback.answer("отправляю во fragment…")
+        fctx = {}
+        ok = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+        back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+        if not ok:
+            err = html.escape(str(fctx.get("err_text", "неизвестная ошибка"))[:200])
+            return await render_screen(callback, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> fragment не выдал заказ: <code>{err}</code>\n\nзаказ остался в списке.", back)
+        if o.get("premium"):
+            ref_id, bonus = None, 0
+            update_user_stats_premium(o["user_id"], o["amount"])
+            db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                     (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]), commit=True)
+        else:
+            ref_id, bonus = update_user_stats(o["user_id"], o["amount"], o["stars"])
+            db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None), commit=True)
+        db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"выдано повторно админом {callback.from_user.id}", oid), commit=True)
+        track(o["user_id"], "delivered", "повторно")
+        try: await bot.send_message(o["user_id"], (f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])} активирован для {html.escape(str(o['recipient']))}! приносим извинения за задержку." if o.get("premium")
+                                                       else f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {o['stars']} звезд отправлены на аккаунт {html.escape(str(o['recipient']))}! приносим извинения за задержку."))
+        except Exception: pass
+        if bonus > 0:
+            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+            except Exception: pass
+        what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+        await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {callback.from_user.id} повторно выдал заказ #{oid}: {what} для {html.escape(str(o['recipient']))}", TOPIC_MAIN)
+        await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> заказ #{oid} выдан: {what} для {html.escape(str(o['recipient']))}. покупатель уведомлен.", back)
+    finally:
+        payment_locks.discard(lock)
+
+@dp.callback_query(F.data.regexp(r"^pb_rf_\d+$"))
+async def pb_refund_ask(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    await render_screen(callback, f"<b>вернуть {o['amount']:.2f} руб. на баланс бота</b> пользователя <code>{o['user_id']}</code>?\n\nзаказ закроется, звезды выдаваться не будут. деньги пользователь потратит на любую покупку в боте.", _confirm_kb(f"pb_rfyes_{oid}", oid, "да, вернуть на баланс"))
+
+@dp.callback_query(F.data.regexp(r"^pb_rfyes_\d+$"))
+async def pb_refund_do(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (o["amount"], o["user_id"]), commit=True)
+    db_query("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"возврат на баланс админом {callback.from_user.id}", oid), commit=True)
+    try: await bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} звезды выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
+    except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> админ {callback.from_user.id} вернул {o['amount']:.2f} руб. на баланс пользователя {o['user_id']} по заказу #{oid}", TOPIC_MAIN)
+    back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> заказ #{oid} закрыт: {o['amount']:.2f} руб. возвращены на баланс, пользователь уведомлен.", back)
+
+@dp.callback_query(F.data.regexp(r"^pb_ok_\d+$"))
+async def pb_mark_ok(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2])
+    db_query("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"закрыт вручную админом {callback.from_user.id}", oid), commit=True)
+    await callback.answer("заказ помечен решенным")
+    items = find_problem_orders()
+    back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"заказ #{oid} закрыт. проблемных заказов осталось: {len(items)}", back)
+
+# --- скорость выдачи и доля неудач fragment ---
+
+DELIVERY_PERIODS = {"24": ("24 часа", 86400), "7": ("7 дней", 7 * 86400), "30": ("30 дней", 30 * 86400)}
+
+def _percentile(vals: list[float], p: float) -> float:
+    if not vals: return 0.0
+    vals = sorted(vals); k = min(len(vals) - 1, int(round((len(vals) - 1) * p)))
+    return vals[k]
+
+def delivery_stats_text(per: str) -> str:
+    name, span = DELIVERY_PERIODS[per]
+    since = int(time.time()) - span
+    att = db_query("SELECT ok, kind, sec FROM fragment_attempts WHERE ts >= ?", (since,), fetchall=True)
+    total = len(att); oks = sum(1 for a in att if a[0]); fails = total - oks
+    kinds: dict[str, int] = {}
+    for ok, kind, _ in att:
+        if not ok: kinds[kind] = kinds.get(kind, 0) + 1
+    fsecs = [a[2] for a in att if a[0] and a[2] is not None]
+    dl = [r[0] for r in db_query("SELECT deliver_sec FROM transactions WHERE created_at >= ? AND deliver_sec IS NOT NULL", (since,), fetchall=True)]
+    fast = sum(1 for d in dl if d <= 30); mid = sum(1 for d in dl if 30 < d <= 120); slow = sum(1 for d in dl if d > 120)
+    lines = [f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скорость выдачи — {name}</b>\n"]
+    if dl:
+        lines.append(f"от оплаты до выдачи ({len(dl)} заказов): среднее <b>{humanize_sec(sum(dl) / len(dl))}</b>, медиана {humanize_sec(_percentile(dl, 0.5))}, 95% быстрее {humanize_sec(_percentile(dl, 0.95))}, самая долгая {humanize_sec(max(dl))}")
+        lines.append(f"до 30 сек: {fast} ({_pct(fast, len(dl))}) · 30 сек – 2 мин: {mid} ({_pct(mid, len(dl))}) · дольше 2 мин: {slow} ({_pct(slow, len(dl))})")
+    else:
+        lines.append("выдач с замером времени за период нет.")
+    lines.append("")
+    lines.append(f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>fragment</b>: попыток {total}, успешно {oks} ({_pct(oks, total)}), неудач {fails} ({_pct(fails, total)})")
+    if fsecs:
+        lines.append(f"время ответа fragment: среднее {sum(fsecs) / len(fsecs):.1f} с, медиана {_percentile(fsecs, 0.5):.1f} с, 95% быстрее {_percentile(fsecs, 0.95):.1f} с")
+    if kinds:
+        lines.append("причины неудач: " + ", ".join(f"{k} — {n}" for k, n in sorted(kinds.items(), key=lambda x: -x[1])))
+    prob = len(find_problem_orders())
+    if prob:
+        lines.append(f"\n<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> проблемных заказов сейчас: <b>{prob}</b>")
+    return "\n".join(lines)
+
+@dp.callback_query(F.data.regexp(r"^admin_delivery_(24|7|30)$"))
+async def admin_delivery(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    per = callback.data.rsplit("_", 1)[1]
+    row = [InlineKeyboardButton(text=("• " if per == k else "") + v[0], callback_data=f"admin_delivery_{k}") for k, v in DELIVERY_PERIODS.items()]
+    kb = InlineKeyboardMarkup(inline_keyboard=[row, [InlineKeyboardButton(text="проблемные заказы", callback_data="admin_problems_0", icon_custom_emoji_id="5323780888750763308")],
+                                               [InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, delivery_stats_text(per), kb)
+
+# --- редактор настроек (значения хранятся в базе и применяются сразу, без пересборки) ---
+
+# имя глобальной переменной: (название, тип, мин, макс, множитель ui→значение, единица, группа)
+CFG_FIELDS = {
+    "NEWBIE_MARKUP": ("наценка новичков (0 заказов)", float, 1, 60, 1, "%", "markup"),
+    "SURGE_MIN_ORDERS": ("всплеск спроса: заказов за окно", int, 2, 200, 1, "шт", "markup"),
+    "SURGE_WINDOW": ("всплеск спроса: размер окна", int, 5, 240, 60, "мин", "markup"),
+    "SURGE_HOLD": ("всплеск спроса: сколько держится надбавка", int, 10, 720, 60, "мин", "markup"),
+    "SURGE_PCT": ("всплеск спроса: размер надбавки", float, 0.5, 20, 1, "п.п.", "markup"),
+    "REF_FIRST_PCT": ("реферал: % с первой покупки друга", float, 0, 50, 1, "%", "ref"),
+    "REF_NEXT_PCT": ("реферал: % с остальных покупок", float, 0, 50, 1, "%", "ref"),
+    "DISCOUNT_TTL_DAYS": ("срок жизни скидки из рулетки и серии", int, 1, 30, 1, "дн", "streak"),
+    "STREAK_SPIN_DAYS": ("серия: дней подряд до бонусного спина", int, 2, 14, 1, "дн", "streak"),
+    "STREAK_DISCOUNT_DAYS": ("серия: дней подряд до скидки", int, 3, 30, 1, "дн", "streak"),
+    "STREAK_DISCOUNT_PCT": ("серия: размер скидки", int, 1, 50, 1, "%", "streak"),
+    "MIN_STARS": ("минимум звезд в заказе", int, 50, 1000, 1, "⭐", "limits"),
+    "MAX_STARS": ("максимум звезд в заказе", int, 100, 1000000, 1, "⭐", "limits"),
+    "MIN_TOPUP": ("минимум пополнения баланса", int, 10, 100000, 1, "руб", "limits"),
+    "MAX_TOPUP": ("максимум пополнения баланса", int, 100, 1000000, 1, "руб", "limits"),
+    "LOW_STARS_LIMIT": ("алерт, если звезд на балансе бота меньше", int, 0, 10000, 1, "⭐", "limits"),
+    "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька меньше", int, 1, 60, 1, "дн", "limits"),
+    "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
+    "COMP_ADJ_ON": ("подстройка под конкурентов (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
+    "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
+    "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
+    "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
+}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги"}
+
+def _cfg_key(name: str) -> str:
+    return "cfg_" + name
+
+def cfg_apply_all():
+    """читает сохраненные настройки и применяет их к глобальным переменным (на старте и после каждого изменения)"""
+    for name, (_, kind, *_r) in CFG_FIELDS.items():
+        raw = _setting(_cfg_key(name))
+        if raw is not None:
+            try: globals()[name] = kind(float(raw)) if kind is int else float(raw)
+            except Exception: logging.error(f"cfg: не удалось применить {name}={raw}")
+    raw = _setting(_cfg_key("HOUR_MARKUP_ADJ"))
+    if raw:
+        try:
+            d = {int(k): int(v) for k, v in json.loads(raw).items()}
+            HOUR_MARKUP_ADJ.clear(); HOUR_MARKUP_ADJ.update({h: v for h, v in d.items() if v != 0})
+        except Exception: logging.error("cfg: не удалось применить HOUR_MARKUP_ADJ")
+    raw = _setting(_cfg_key("ROULETTE_ODDS"))
+    if raw:
+        try: ROULETTE_ODDS[:] = [(t, float(v) if t == "discount" else int(v), float(c)) for t, v, c in json.loads(raw)]
+        except Exception: logging.error("cfg: не удалось применить ROULETTE_ODDS")
+    _unit_price_cache["ts"] = 0.0
+
+def _fmtn(x) -> str:
+    return str(int(x)) if float(x) == int(x) else f"{x:g}"
+
+def cfg_ui_value(name: str):
+    _, kind, lo, hi, scale, unit, _g = CFG_FIELDS[name]
+    v = globals()[name] / scale
+    return f"{v:g} {unit}"
+
+def cfg_validate(name: str, text: str):
+    """возвращает (значение для глобальной переменной, None) или (None, текст ошибки)"""
+    title, kind, lo, hi, scale, unit, _g = CFG_FIELDS[name]
+    try:
+        v = float((text or "").replace(",", ".").strip())
+    except ValueError:
+        return None, "нужно число"
+    if kind is int and v != int(v):
+        return None, "нужно целое число"
+    if not (lo <= v <= hi):
+        return None, f"допустимо от {_fmtn(lo)} до {_fmtn(hi)} {unit}"
+    val = int(round(v * scale)) if kind is int else v * scale
+    # согласованность связанных значений
+    cur = {n: globals()[n] for n in CFG_FIELDS}; cur[name] = val
+    if cur["MAX_STARS"] <= cur["MIN_STARS"]: return None, "максимум звезд должен быть больше минимума"
+    if cur["MAX_TOPUP"] <= cur["MIN_TOPUP"]: return None, "максимум пополнения должен быть больше минимума"
+    if cur["STREAK_DISCOUNT_DAYS"] <= cur["STREAK_SPIN_DAYS"]: return None, "дней до скидки должно быть больше, чем до спина"
+    return val, None
+
+def cfg_save(name: str, val):
+    _set_setting(_cfg_key(name), val)
+    cfg_apply_all()
+
+def hours_text() -> str:
+    """расписание поправок наценки по часам (мск), склеенное в диапазоны"""
+    rows, start = [], 0
+    vals = [HOUR_MARKUP_ADJ.get(h, 0) for h in range(24)]
+    for h in range(1, 25):
+        if h == 24 or vals[h] != vals[start]:
+            rows.append(f"{start:02d}:00–{h % 24:02d}:00 — {vals[start]:+d} п.п." if vals[start] else f"{start:02d}:00–{h % 24:02d}:00 — без поправки")
+            start = h
+    return "\n".join(rows)
+
+def _cfg_back(cb: str = "admin_cfg") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=cb, icon_custom_emoji_id="5323458882167676451")]])
+
+@dp.callback_query(F.data == "admin_cfg")
+async def admin_cfg(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    rows = [[InlineKeyboardButton(text=name, callback_data=f"admin_cfg_g_{g}", icon_custom_emoji_id="5323479888852727676")] for g, name in CFG_GROUPS.items()]
+    rows.insert(1, [InlineKeyboardButton(text="расписание наценки по часам", callback_data="admin_cfg_hours", icon_custom_emoji_id="5323524165670578490")])
+    rows.insert(3, [InlineKeyboardButton(text="шансы призов рулетки", callback_data="admin_cfg_roul", icon_custom_emoji_id="5323561935612980423")])
+    rows.insert(0, [InlineKeyboardButton(text=f"базовая наценка ({get_base_markup():g}%)", callback_data="admin_change_markup", icon_custom_emoji_id="5323300187421059466")])
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    text = ("<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>настройки</b>\n\n"
+            "здесь можно менять пороги, проценты и лимиты бота. изменения применяются сразу, перезапуск не нужен.\n"
+            f"<i>базовая наценка — первая кнопка (сейчас {get_base_markup():g}%).</i>")
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^admin_cfg_g_(markup|ref|streak|limits)$"))
+async def admin_cfg_group(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    g = callback.data.rsplit("_", 1)[1]
+    names = [n for n, f in CFG_FIELDS.items() if f[6] == g]
+    rows = [[InlineKeyboardButton(text=f"{CFG_FIELDS[n][0]}: {cfg_ui_value(n)}", callback_data=f"cfg_edit_{n}")] for n in names]
+    rows.append([InlineKeyboardButton(text="назад", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>{CFG_GROUPS[g]}</b>\n\nнажмите на параметр, чтобы изменить его значение.", InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^cfg_edit_[A-Z_]+$"))
+async def cfg_edit_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    name = callback.data[len("cfg_edit_"):]
+    if name not in CFG_FIELDS:
+        return await callback.answer("неизвестный параметр", show_alert=True)
+    title, kind, lo, hi, scale, unit, g = CFG_FIELDS[name]
+    await state.update_data(cfg_name=name)
+    await state.set_state(AdminStates.cfg_value)
+    await render_screen(callback, f"<b>{title}</b>\nсейчас: <b>{cfg_ui_value(name)}</b>\n\nвведите новое значение ({_fmtn(lo)}–{_fmtn(hi)} {unit}):", _cfg_back(f"admin_cfg_g_{g}"))
+
+@dp.message(AdminStates.cfg_value)
+async def cfg_edit_value(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    data = await state.get_data()
+    name = data.get("cfg_name")
+    g = CFG_FIELDS[name][6]
+    val, err = cfg_validate(name, message.text)
+    if err:
+        return await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {err}. введите значение еще раз:", _cfg_back(f"admin_cfg_g_{g}"))
+    old = cfg_ui_value(name)
+    cfg_save(name, val)
+    await state.clear()
+    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {message.from_user.id} изменил настройку «{CFG_FIELDS[name][0]}»: {old} → {cfg_ui_value(name)}", TOPIC_MAIN)
+    rows = [[InlineKeyboardButton(text=f"{CFG_FIELDS[n][0]}: {cfg_ui_value(n)}", callback_data=f"cfg_edit_{n}")] for n, f in CFG_FIELDS.items() if f[6] == g]
+    rows.append([InlineKeyboardButton(text="назад", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> сохранено: {CFG_FIELDS[name][0]} = <b>{cfg_ui_value(name)}</b>", InlineKeyboardMarkup(inline_keyboard=rows))
+
+# расписание наценки по часам
+@dp.callback_query(F.data == "admin_cfg_hours")
+async def admin_cfg_hours(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="изменить часы", callback_data="cfg_hours_edit", icon_custom_emoji_id="5323524165670578490")],
+        [InlineKeyboardButton(text="сбросить к стандартному", callback_data="cfg_hours_reset", icon_custom_emoji_id="5323780888750763308")],
+        [InlineKeyboardButton(text="назад", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>расписание наценки по часам (мск)</b>\n<i>поправка к базовой наценке; у новичков с 0 заказов не применяется</i>\n\n" + hours_text(), kb)
+
+@dp.callback_query(F.data == "cfg_hours_edit")
+async def cfg_hours_edit(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.set_state(AdminStates.cfg_hours)
+    await render_screen(callback, "введите час (или диапазон) и поправку в п.п. (от −10 до 10), например:\n<code>20 2</code> — в 20:00 +2\n<code>18-23 2</code> — с 18:00 до 23:59 +2\n<code>0-6 -2</code> — ночью −2\n<code>12-17 0</code> — убрать поправку", _cfg_back("admin_cfg_hours"))
+
+@dp.message(AdminStates.cfg_hours)
+async def cfg_hours_value(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    m = re.fullmatch(r"\s*(\d{1,2})(?:\s*-\s*(\d{1,2}))?\s+(-?\d{1,2})\s*", message.text or "")
+    if not m or int(m.group(1)) > 23 or (m.group(2) and int(m.group(2)) > 23) or abs(int(m.group(3))) > 10:
+        return await render_screen(message, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> формат: «час поправка» или «час-час поправка», час 0–23, поправка от −10 до 10. еще раз:", _cfg_back("admin_cfg_hours"))
+    a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else a; v = int(m.group(3))
+    hrs = range(a, b + 1) if a <= b else list(range(a, 24)) + list(range(0, b + 1))  # «22-3» — через полночь
+    for h in hrs:
+        if v: HOUR_MARKUP_ADJ[h] = v
+        else: HOUR_MARKUP_ADJ.pop(h, None)
+    _set_setting(_cfg_key("HOUR_MARKUP_ADJ"), json.dumps({str(h): x for h, x in HOUR_MARKUP_ADJ.items()}))
+    _unit_price_cache["ts"] = 0.0
+    await state.clear()
+    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {message.from_user.id} изменил расписание наценки по часам", TOPIC_MAIN)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к расписанию", callback_data="admin_cfg_hours", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(message, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> расписание обновлено:\n\n" + hours_text(), kb)
+
+@dp.callback_query(F.data == "cfg_hours_reset")
+async def cfg_hours_reset(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    HOUR_MARKUP_ADJ.clear(); HOUR_MARKUP_ADJ.update(HOUR_MARKUP_ADJ_DEFAULT)
+    _set_setting(_cfg_key("HOUR_MARKUP_ADJ"), json.dumps({str(h): x for h, x in HOUR_MARKUP_ADJ.items()}))
+    _unit_price_cache["ts"] = 0.0
+    await callback.answer("сброшено к стандартному")
+    await admin_cfg_hours(callback, state)
+
+# шансы рулетки
+def _odds_name(t, v) -> str:
+    if t == 'discount': return f"скидка {v:g}%"
+    if t in VPN_TIERS: return f"подписка richvpn ({VPN_TIERS[t][1]}) — купонов: {vpn_stock(VPN_TIERS[t][0])}"
+    return f"{v:g} ⭐ (после первой покупки)"
+
+def roulette_cfg_text() -> str:
+    total = sum(c for _, _, c in ROULETTE_ODDS)
+    lines = [f"{i + 1}. {_odds_name(t, v)} — шанс <b>{c:g}%</b>" for i, (t, v, c) in enumerate(ROULETTE_ODDS)]
+    return ("<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>шансы призов рулетки</b>\n\n" + "\n".join(lines)
+            + f"\n\nпустой сектор — <b>{max(0.0, 100 - total):g}%</b> (остаток). сумма шансов не должна превышать 100%.")
+
+def roulette_cfg_kb() -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=f"{i + 1}. изменить шанс", callback_data=f"cfg_rl_{i}")] for i in range(len(ROULETTE_ODDS))]
+    rows.append([InlineKeyboardButton(text="добавить скидку", callback_data="cfg_rl_add", icon_custom_emoji_id="5323615283401763691"),
+                 InlineKeyboardButton(text="сбросить", callback_data="cfg_rl_reset", icon_custom_emoji_id="5323780888750763308")])
+    rows.append([InlineKeyboardButton(text="назад", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def _save_odds():
+    _set_setting(_cfg_key("ROULETTE_ODDS"), json.dumps([[t, v, c] for t, v, c in ROULETTE_ODDS]))
+
+@dp.callback_query(F.data == "admin_cfg_roul")
+async def admin_cfg_roul(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    await render_screen(callback, roulette_cfg_text(), roulette_cfg_kb())
+
+@dp.callback_query(F.data.regexp(r"^cfg_rl_\d+$"))
+async def cfg_rl_edit(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    i = int(callback.data.rsplit("_", 1)[1])
+    if i >= len(ROULETTE_ODDS): return await callback.answer("нет такого приза", show_alert=True)
+    await state.update_data(rl_idx=i)
+    await state.set_state(AdminStates.cfg_roul_chance)
+    t, v, c = ROULETTE_ODDS[i]
+    await render_screen(callback, f"приз {i + 1}: {_odds_name(t, v)}, сейчас шанс <b>{c:g}%</b>.\n\nвведите новый шанс в процентах (0 — убрать приз):", _cfg_back("admin_cfg_roul"))
+
+@dp.message(AdminStates.cfg_roul_chance)
+async def cfg_rl_chance(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    i = (await state.get_data()).get("rl_idx", 0)
+    try: c = float((message.text or "").replace(",", "."))
+    except ValueError: c = -1
+    others = sum(x[2] for j, x in enumerate(ROULETTE_ODDS) if j != i)
+    if c < 0 or c > 100 or others + c > 100.0001:
+        return await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> число от 0 до {max(0.0, 100 - others):g} (сумма всех шансов не больше 100%). еще раз:", _cfg_back("admin_cfg_roul"))
+    t, v, _ = ROULETTE_ODDS[i]
+    if c == 0 and t == "discount":
+        ROULETTE_ODDS.pop(i)
+    else:
+        ROULETTE_ODDS[i] = (t, v, c)
+    _save_odds(); await state.clear()
+    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {message.from_user.id} изменил шансы рулетки", TOPIC_MAIN)
+    await render_screen(message, roulette_cfg_text(), roulette_cfg_kb())
+
+@dp.callback_query(F.data == "cfg_rl_add")
+async def cfg_rl_add(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.set_state(AdminStates.cfg_roul_add)
+    await render_screen(callback, "введите размер скидки и шанс через пробел, например <code>20 2</code> — скидка 20% с шансом 2%:", _cfg_back("admin_cfg_roul"))
+
+@dp.message(AdminStates.cfg_roul_add)
+async def cfg_rl_add_value(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    m = re.fullmatch(r"\s*(\d{1,2}(?:[.,]\d+)?)\s+(\d{1,3}(?:[.,]\d+)?)\s*", message.text or "")
+    total = sum(x[2] for x in ROULETTE_ODDS)
+    if not m: ok = False
+    else:
+        pct, ch = float(m.group(1).replace(",", ".")), float(m.group(2).replace(",", "."))
+        ok = 0 < pct <= 90 and 0 < ch and total + ch <= 100.0001
+    if not ok:
+        return await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> формат «скидка% шанс%», скидка 1–90, шанс до {max(0.0, 100 - total):g}. еще раз:", _cfg_back("admin_cfg_roul"))
+    ROULETTE_ODDS.append(("discount", pct, ch)); ROULETTE_ODDS.sort(key=lambda x: (x[0] != "discount", x[1]))
+    _save_odds(); await state.clear()
+    await render_screen(message, roulette_cfg_text(), roulette_cfg_kb())
+
+@dp.callback_query(F.data == "cfg_rl_reset")
+async def cfg_rl_reset(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    ROULETTE_ODDS[:] = list(ROULETTE_ODDS_DEFAULT); _save_odds()
+    await callback.answer("сброшено к стандартным")
+    await render_screen(callback, roulette_cfg_text(), roulette_cfg_kb())
+
+# --- акции (flash sale): админка ---
+
+def flash_stats(sale: tuple) -> dict:
+    sid, title, pct, seg, starts, ends, active = sale[:7]
+    src = f"акция «{title}»"
+    n, rev, cost = db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0), COALESCE(SUM(amount_rub / (1 - discount_pct / 100.0) - amount_rub), 0) FROM transactions WHERE discount_src = ? AND created_at >= ? AND created_at <= ?",
+                            (src, starts, ends + 3600), fetchone=True)
+    return {"orders": n, "revenue": rev, "discount_given": cost}
+
+def flash_card_text(sid: int) -> str:
+    row = db_query("SELECT id, title, pct, segment, starts_at, ends_at, active, notified FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
+    if not row:
+        return "акция не найдена"
+    _, title, pct, seg, starts, ends, active, notified = row
+    st = flash_stats(row)
+    left = ends - time.time()
+    state = (f"идет, осталось {humanize_sec(left)}" if active and left > 0 else "завершена")
+    return (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»</b>\n\n"
+            f"скидка: <b>{pct:g}%</b> · для: {FLASH_SEGMENTS.get(seg, seg)}\n"
+            f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> с {_fmt_dt(starts)} до {_fmt_dt(ends)} мск — <b>{state}</b>\n"
+            f"уведомлено пользователей: {notified}\n\n"
+            f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> заказов по акции: <b>{st['orders']}</b> · выручка: {st['revenue']:.2f} руб.\n"
+            f"скидок отдано: {st['discount_given']:.2f} руб.")
+
+@dp.callback_query(F.data == "admin_flash")
+async def admin_flash(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    now = int(time.time())
+    act = db_query("SELECT id, title, pct, ends_at FROM flash_sales WHERE active = 1 AND ends_at > ? ORDER BY ends_at", (now,), fetchall=True)
+    old = db_query("SELECT id, title, pct FROM flash_sales WHERE NOT (active = 1 AND ends_at > ?) ORDER BY id DESC LIMIT 5", (now,), fetchall=True)
+    rows = [[InlineKeyboardButton(text="создать акцию", callback_data="fl_new", style="success", icon_custom_emoji_id="5323617336396130060")]]
+    rows += [[InlineKeyboardButton(text=f"идет: {t[:24]} · −{p:g}% · ещё {humanize_sec(e - now)}", callback_data=f"fl_{i}")] for i, t, p, e in act]
+    rows += [[InlineKeyboardButton(text=f"завершена: {t[:24]} · −{p:g}%", callback_data=f"fl_{i}")] for i, t, p in old]
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    text = ("<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акции</b>\n\n"
+            "временная скидка для всех или для сегмента: действует автоматически, на главном экране показывается таймер. "
+            "скидка по акции не сжигает личные скидки пользователей (берется большая из двух).\n\n"
+            + (f"сейчас идет акций: <b>{len(act)}</b>" if act else "сейчас акций нет."))
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^fl_\d+$"))
+async def fl_open(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    sid = int(callback.data[3:])
+    row = db_query("SELECT active, ends_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
+    rows = []
+    if row and row[0] and row[1] > time.time():
+        rows.append([InlineKeyboardButton(text="завершить сейчас", callback_data=f"fl_end_{sid}", style="danger", icon_custom_emoji_id="5323780888750763308")])
+    rows.append([InlineKeyboardButton(text="к акциям", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, flash_card_text(sid), InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^fl_end_\d+$"))
+async def fl_end(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    sid = int(callback.data.rsplit("_", 1)[1])
+    await close_flash_sale(sid, by=callback.from_user.id)
+    await callback.answer("акция завершена")
+    rows = [[InlineKeyboardButton(text="к акциям", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")]]
+    await render_screen(callback, flash_card_text(sid), InlineKeyboardMarkup(inline_keyboard=rows))
+
+async def close_flash_sale(sid: int, by: int | None = None):
+    row = db_query("SELECT id, title, pct, segment, starts_at, ends_at, active FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
+    if not row or not row[6]:
+        return
+    now = int(time.time())
+    db_query("UPDATE flash_sales SET active = 0, closed_at = ?, ends_at = MIN(ends_at, ?) WHERE id = ?", (now, now, sid), commit=True)
+    _unit_price_cache["ts"] = 0.0
+    st = flash_stats(row[:6] + (0,))
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(row[1])}» завершена</b>" + (f" (админом {by})" if by else "") +
+                       f"\nзаказов по акции: {st['orders']}, выручка {st['revenue']:.2f} руб., скидок отдано {st['discount_given']:.2f} руб.", TOPIC_MAIN)
+
+@dp.callback_query(F.data == "fl_new")
+async def fl_new(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear(); await state.set_state(AdminStates.flash_title)
+    await render_screen(callback, "<b>новая акция</b>\n\nвведите название акции (его увидят пользователи), например «ночная распродажа»:", _cfg_back("admin_flash"))
+
+@dp.message(AdminStates.flash_title)
+async def fl_title(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    title = (message.text or "").strip()
+    if not (2 <= len(title) <= 40):
+        return await render_screen(message, "название от 2 до 40 символов. еще раз:", _cfg_back("admin_flash"))
+    if db_query("SELECT 1 FROM flash_sales WHERE title = ? AND active = 1 AND ends_at > ?", (title, int(time.time())), fetchone=True):
+        return await render_screen(message, "акция с таким названием уже идет. введите другое:", _cfg_back("admin_flash"))
+    await state.update_data(fl_title=title); await state.set_state(AdminStates.flash_pct)
+    await render_screen(message, f"акция «{html.escape(title)}»\n\nразмер скидки в процентах (1–60):", _cfg_back("admin_flash"))
+
+@dp.message(AdminStates.flash_pct)
+async def fl_pct(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    try: pct = float((message.text or "").replace(",", "."))
+    except ValueError: pct = 0
+    if not (1 <= pct <= 60):
+        return await render_screen(message, "скидка от 1 до 60%. еще раз:", _cfg_back("admin_flash"))
+    await state.update_data(fl_pct=pct)
+    rows = [[InlineKeyboardButton(text=name, callback_data=f"fl_seg_{k}")] for k, name in FLASH_SEGMENTS.items()]
+    rows.append([InlineKeyboardButton(text="отмена", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(message, f"скидка {pct:g}%. для кого действует?", InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^fl_seg_(all|new|buyers|lapsed)$"))
+async def fl_seg(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    seg = callback.data.rsplit("_", 1)[1]
+    await state.update_data(fl_seg=seg); await state.set_state(AdminStates.flash_hours)
+    await render_screen(callback, f"для: {FLASH_SEGMENTS[seg]}\n\nсколько часов будет действовать акция (1–168; можно дробно, например 1.5)?", _cfg_back("admin_flash"))
+
+@dp.message(AdminStates.flash_hours)
+async def fl_hours(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    try: h = float((message.text or "").replace(",", "."))
+    except ValueError: h = 0
+    if not (0.1 <= h <= 168):
+        return await render_screen(message, "от 0.1 до 168 часов. еще раз:", _cfg_back("admin_flash"))
+    await state.update_data(fl_hours=h)
+    d = await state.get_data()
+    rows = [[InlineKeyboardButton(text="запустить и уведомить пользователей", callback_data="fl_go_1", style="success", icon_custom_emoji_id="5323617336396130060")],
+            [InlineKeyboardButton(text="запустить без уведомления", callback_data="fl_go_0", icon_custom_emoji_id="5323615283401763691")],
+            [InlineKeyboardButton(text="отмена", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")]]
+    n = sum(1 for (uid,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if user_in_segment(uid, d["fl_seg"]))
+    await render_screen(message, (f"<b>проверьте акцию</b>\n\n«{html.escape(d['fl_title'])}» · скидка {d['fl_pct']:g}% · {FLASH_SEGMENTS[d['fl_seg']]} · {h:g} ч\n"
+                                  f"под условия подходит пользователей: <b>{n}</b>\n\nуведомление уйдет только им, одним сообщением с кнопкой «купить звезды»."), InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^fl_go_(0|1)$"))
+async def fl_go(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    d = await state.get_data()
+    if not all(k in d for k in ("fl_title", "fl_pct", "fl_seg", "fl_hours")):
+        return await callback.answer("сессия истекла, создайте акцию заново", show_alert=True)
+    notify = callback.data.endswith("1")
+    now = int(time.time()); ends = now + int(d["fl_hours"] * 3600)
+    db_query("INSERT INTO flash_sales (title, pct, segment, starts_at, ends_at, active, created_by) VALUES (?, ?, ?, ?, ?, 1, ?)",
+             (d["fl_title"], d["fl_pct"], d["fl_seg"], now, ends, callback.from_user.id), commit=True)
+    sid = db_query("SELECT MAX(id) FROM flash_sales", fetchone=True)[0]
+    _unit_price_cache["ts"] = 0.0
+    await state.clear()
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>запущена акция «{html.escape(d['fl_title'])}»</b>: скидка {d['fl_pct']:g}% для «{FLASH_SEGMENTS[d['fl_seg']]}» до {_fmt_dt(ends)} мск (админ {callback.from_user.id})", TOPIC_MAIN)
+    if notify:
+        asyncio.create_task(broadcast_flash(sid))
+    await callback.answer("акция запущена")
+    rows = [[InlineKeyboardButton(text="к акциям", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")]]
+    await render_screen(callback, flash_card_text(sid) + ("\n\n<i>уведомления рассылаются…</i>" if notify else ""), InlineKeyboardMarkup(inline_keyboard=rows))
+
+async def broadcast_flash(sid: int):
+    row = db_query("SELECT title, pct, segment, ends_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
+    if not row:
+        return
+    title, pct, seg, ends = row
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")]])
+    text = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»: скидка {pct:g}%</b>\n\n"
+            f"действует до {datetime.datetime.fromtimestamp(ends, MSK).strftime('%d.%m %H:%M')} по москве. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
+    sent = 0
+    for (uid,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True):
+        if uid in ADMIN_IDS or not user_in_segment(uid, seg):
+            continue
+        try:
+            await bot.send_message(uid, text, reply_markup=kb); sent += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+    db_query("UPDATE flash_sales SET notified = ? WHERE id = ?", (sent, sid), commit=True)
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> акция «{html.escape(title)}»: уведомление доставлено {sent} пользователям", TOPIC_MAIN)
+
+async def flash_sale_scheduler():
+    """закрывает истекшие акции и сбрасывает кэш цен"""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            for (sid,) in db_query("SELECT id FROM flash_sales WHERE active = 1 AND ends_at <= ?", (int(time.time()),), fetchall=True):
+                await close_flash_sale(sid)
+        except Exception as e:
+            logging.error(f"flash_sale_scheduler error: {e}")
+
+# --- админ панель ---
+
+@dp.callback_query(F.data == "admin_panel")
+async def process_admin_panel(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+        
+    users = db_query("SELECT COUNT(*), SUM(balance), SUM(stars_bought), SUM(orders_count), SUM(total_spent) FROM users", fetchone=True)
+    total_users = users[0] or 0
+    total_balance = users[1] or 0
+    total_stars = users[2] or 0
+    total_orders = users[3] or 0
+    total_spent = users[4] or 0
+    
+    total_sub_checks = db_query("SELECT COUNT(*) FROM sub_checks", fetchone=True)[0] or 0
+    passed_sub_checks = db_query("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'", fetchone=True)[0] or 0
+    sub_conv_rate = (passed_sub_checks / total_sub_checks * 100) if total_sub_checks > 0 else 0.0
+    
+    current_price = await get_unit_price()  # та же цена, что видит клиент в таблице
+    current_markup = get_markup_percent()
+    current_star_cost_ton = get_star_cost_ton_db()
+    
+    wallet_balance = await get_ton_balance(WALLET_ADDRESS) if WALLET_ADDRESS else 0.0
+    ton_rub_rate, usd_rub_rate = await get_rates()
+    
+    star_cost_rub = ton_rub_rate * current_star_cost_ton if ton_rub_rate > 0 else 0.0
+    base_ton = float(_setting('star_base_ton', current_star_cost_ton))
+    comm_pct = float(_setting('star_commission_pct', 0))
+    
+    approx_stars = 0
+    if current_star_cost_ton > 0 and ton_rub_rate > 0:
+        safe_balance = max(0, wallet_balance - 0.05)
+        approx_stars = int(safe_balance / current_star_cost_ton)
+    
+    day_start = int(datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    _, _, profit_all = net_profit()
+    _, _, profit_today = net_profit(day_start)
+    
+    text = (
+        "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>админ-панель</b>\n\n"
+        f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> всего пользователей: <b>{total_users}</b>\n"
+        f"<tg-emoji emoji-id='5323751189051910600'>💍</tg-emoji> денег на балансах юзеров: <b>{total_balance:.2f} руб.</b>\n"
+        f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> продано звезд: <b>{total_stars}</b>\n"
+        f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> всего заказов: <b>{total_orders}</b>\n"
+        f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> общий оборот: <b>{total_spent:.2f} руб.</b>\n"
+        f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{profit_all:.2f} руб.</b> (сегодня: {profit_today:.2f} руб.)\n"
+        f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> конверсия подписки: <b>{sub_conv_rate:.1f}% ({passed_sub_checks} из {total_sub_checks})</b>\n\n"
+        f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> текущий курс продажи: <b>{current_price:.4f} руб. / 1 ⭐</b>\n"
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> текущая наценка: <b>{current_markup:g}%</b> (базовая {get_base_markup():g}%, по времени суток {markup_adjust_now():+d} п.п.{(', всплеск спроса +' + str(surge_adjust_now()) + ' п.п.') if surge_adjust_now() else ''}{(', по конкурентам ' + format(comp_adjust_now(max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())), '+g') + ' п.п.') if comp_adjust_now(max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())) else ''}); у пользователей с 0 заказов всегда фиксированная {NEWBIE_MARKUP:g}%\n"
+        f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость 1 ⭐ (fragment): <b>{star_cost_rub:.4f} руб.</b>\n"
+        f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> цена на fragment: <b>{fragment_price_text(base_ton, current_star_cost_ton, comm_pct)}</b>\n"
+        f"<tg-emoji emoji-id='5323458882167676451'>🏳</tg-emoji> курс TON: <b>{ton_rub_rate:.2f} руб.</b>\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс кошелька: <b>{wallet_balance:.2f} TON</b>\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> хватит примерно на: <b>{approx_stars} ⭐️</b>\n"
+        f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> прогноз запаса: <b>{runway_text(wallet_balance)}</b>\n\n"
+        "<i>логи транзакций отправляются в подключенную группу.</i>"
+    )
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="заказы", callback_data="admin_orders_0", icon_custom_emoji_id="5323539670502518495"),
+         InlineKeyboardButton(text="история рулетки", callback_data="admin_roulette_history_0", icon_custom_emoji_id="5323561935612980423")],
+        [InlineKeyboardButton(text="пополнить баланс бота (⭐)", callback_data="admin_fund_bot", icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="рассылка", callback_data="admin_broadcast", icon_custom_emoji_id="5323617336396130060"),
+         InlineKeyboardButton(text="промокоды", callback_data="admin_promos", icon_custom_emoji_id="5323439980016610880")],
+        [InlineKeyboardButton(text="воронка продаж", callback_data="admin_funnel_7", icon_custom_emoji_id="5323616932669203686"),
+         InlineKeyboardButton(text="скорость выдачи", callback_data="admin_delivery_24", icon_custom_emoji_id="5323524165670578490")],
+        [InlineKeyboardButton(text=f"проблемные заказы ({len(find_problem_orders())})", callback_data="admin_problems_0", icon_custom_emoji_id="5323780888750763308"),
+         InlineKeyboardButton(text="настройки", callback_data="admin_cfg", icon_custom_emoji_id="5323479888852727676")],
+        [InlineKeyboardButton(text="акции", callback_data="admin_flash", icon_custom_emoji_id="5323617336396130060")],
+        [InlineKeyboardButton(text="конкуренты", callback_data="admin_competitors", icon_custom_emoji_id="5323466703303126713"),
+         InlineKeyboardButton(text="подозрительные", callback_data="admin_suspicious", icon_custom_emoji_id="5323495732987078635")],
+        [InlineKeyboardButton(text="пользователи", callback_data="admin_users_n_0", icon_custom_emoji_id="5323439980016610880"),
+         InlineKeyboardButton(text="сброс рулетки", callback_data="admin_reset_roulette", icon_custom_emoji_id="5323561935612980423")],
+        [InlineKeyboardButton(text="выход", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.startswith("admin_orders_"))
+async def process_admin_orders(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+        
+    page = int(callback.data.split("_")[2])
+    limit = 5
+    offset = page * limit
+    
+    count_res = db_query("SELECT COUNT(*) FROM orders", fetchone=True)
+    total_orders = count_res[0] if count_res else 0
+    
+    orders = db_query("SELECT id, user_id, amount_rub, stars, recipient, pay_type, status, created_at FROM orders ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset), fetchall=True)
+    
+    if not orders and page > 0:
+        return await callback.answer("больше заказов нет.", show_alert=True)
+        
+    text = f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>история всех заказов юкассы (стр. {page + 1})</b>\nвсего счетов: {total_orders}\n\n"
+    
+    for o in orders:
+        oid, uid, amt, strs, recip, ptype, status, ts = o
+        dt = datetime.datetime.fromtimestamp(ts).strftime('%d.%m %H:%M')
+        
+        st_icon = "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> оплачен" if status == "paid" else "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> ожидает"
+        type_str = (f"покупка звезд ({strs} ⭐ для {html.escape(str(recip))})" if ptype == "stars"
+                    else f"telegram premium ({PREMIUM_NAMES.get(strs, strs)} для {html.escape(str(recip))})" if ptype == "premium" else "пополнение баланса")
+        
+        text += (
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> <b>заказ #{oid}</b> | {dt}\n"
+            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> id пользователя: <code>{uid}</code>\n"
+            f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> тип: {type_str}\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: {amt:.2f} ₽\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> статус: {st_icon}\n\n"
+        )
+        
+    kb_buttons = []
+    nav_row = []
+    if page > 0:
+        nav_row.append(InlineKeyboardButton(text="назад", callback_data=f"admin_orders_{page-1}", icon_custom_emoji_id="5323458882167676451"))
+    if offset + limit < total_orders:
+        nav_row.append(InlineKeyboardButton(text="вперед", callback_data=f"admin_orders_{page+1}", icon_custom_emoji_id="5323458882167676451"))
+    
+    if nav_row:
+        kb_buttons.append(nav_row)
+    kb_buttons.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_buttons)
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.startswith("admin_roulette_history_"))
+async def process_admin_roulette_history(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return
+    
+    page = int(callback.data.split("_")[3])
+    limit = 10
+    offset = page * limit
+    
+    history = db_query("SELECT id, user_id, prize_type, prize_val, created_at FROM roulette_history ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset), fetchall=True)
+    
+    text = f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>история рулетки (стр. {page + 1})</b>\n\n"
+    for h in history: 
+        dt = datetime.datetime.fromtimestamp(h[4]).strftime('%d.%m %H:%M')
+        prize_name = " ⭐️" if h[2] == 'stars' else ("% скидка" if h[2] == 'discount' else "")
+        if h[2] in VPN_TIERS:
+            win_text = f"<b>подписка richvpn ({VPN_TIERS[h[2]][1]})</b>"
+        else:
+            win_text = f"<b>{h[3]}{prize_name}</b>" if h[3] > 0 else "<b>ничего</b>"
+        text += f"▪ {dt} | id: <code>{h[1]}</code> | выиграл: {win_text}\n"
+        
+    kb_buttons = []
+    nav_row = []
+    if page > 0:
+        nav_row.append(InlineKeyboardButton(text="назад", callback_data=f"admin_roulette_history_{page-1}", icon_custom_emoji_id="5323458882167676451"))
+    if len(history) == limit:
+        nav_row.append(InlineKeyboardButton(text="вперед", callback_data=f"admin_roulette_history_{page+1}", icon_custom_emoji_id="5323458882167676451"))
+    
+    if nav_row: kb_buttons.append(nav_row)
+    kb_buttons.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=kb_buttons))
+
+@dp.callback_query(F.data == "admin_send_gift")
+async def admin_send_gift_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "введите id пользователя, которому нужно отправить подарок <tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> :", kb)
+    await state.set_state(AdminStates.gift_user_id)
+
+@dp.message(AdminStates.gift_user_id)
+async def admin_send_gift_user_id(message: types.Message, state: FSMContext):
+    await message.delete()
+    if not message.text.isdigit(): 
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "пожалуйста, введите корректный числовой id пользователя.", kb)
+    
+    await state.update_data(gift_user_id=int(message.text))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(message, "введите текст, который будет прикреплен к подарку:", kb)
+    await state.set_state(AdminStates.gift_text)
+
+@dp.message(AdminStates.gift_text)
+async def admin_send_gift_text(message: types.Message, state: FSMContext):
+    await message.delete()
+    data = await state.get_data()
+    target_id = data['gift_user_id']
+    gift_text = message.text
+    
+    success = await send_telegram_gift(target_id, GIFT_BEAR_ID, gift_text)
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{target_id}", icon_custom_emoji_id="5323458882167676451")]])
+    if success:
+        admin_uname = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
+        target_u = get_user(target_id)
+        target_uname = html.escape(str(target_u[1])) if target_u and target_u[1] else "без юзернейма"
+        await render_screen(message, f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> подарок успешно отправлен пользователю <code>{target_id}</code>!", kb)
+        await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {message.from_user.id} ({admin_uname}) вручную отправил подарок пользователю {target_id} ({target_uname}). текст: {html.escape(gift_text)}", TOPIC_GIFT)
+    else:
+        await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка отправки подарка пользователю <code>{target_id}</code>. проверьте баланс звезд бота или id пользователя.", kb)
+        
+    await state.clear()
+
+@dp.callback_query(F.data == "admin_add_balance")
+async def admin_add_balance_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "введите id пользователя или его @username для выдачи баланса:", kb)
+    await state.set_state(AdminStates.add_balance_user)
+
+@dp.message(AdminStates.add_balance_user)
+async def admin_add_balance_user_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    target = message.text.strip()
+    
+    if target.isdigit():
+        user = get_user(int(target))
+    else:
+        uname = target if target.startswith('@') else f"@{target}"
+        user = db_query("SELECT * FROM users WHERE username = ?", (uname,), fetchone=True)
+        
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    
+    if not user:
+        return await render_screen(message, "пользователь не найден в базе данных. проверьте правильность id или @username.", kb)
+        
+    await state.update_data(add_balance_target=user[0])
+    await render_screen(message, f"пользователь найден: {html.escape(str(user[1] or 'без юзернейма'))} (id: <code>{user[0]}</code>).\n\nвведите сумму для начисления в рублях (можно с минусом для списания):", kb)
+    await state.set_state(AdminStates.add_balance_amount)
+
+@dp.message(AdminStates.add_balance_amount)
+async def admin_add_balance_amount_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    try:
+        amount = float(message.text.replace(',', '.'))
+    except ValueError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "пожалуйста, введите корректное число.", kb)
+        
+    data = await state.get_data()
+    target_id = data['add_balance_target']
+    
+    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, target_id), commit=True)
+    
+    user = get_user(target_id)
+    new_balance = user[2]
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{target_id}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> успешно! баланс пользователя <code>{target_id}</code> изменен на {amount} руб.\n\nтекущий баланс: <b>{new_balance:.2f} руб.</b>", kb)
+    
+    admin_uname = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
+    target_uname = html.escape(str(user[1])) if user[1] else "без юзернейма"
+    
+    await log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> админ {message.from_user.id} ({admin_uname}) начислил {amount} руб. пользователю {target_id} ({target_uname}). новый баланс: {new_balance:.2f} руб.", TOPIC_MAIN)
+    
+    if amount > 0:
+        try:
+            await bot.send_message(target_id, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> ваш баланс пополнен на <b>{amount} руб.</b> администратором!")
+        except Exception:
+            pass
+            
+    await state.clear()
+
+@dp.callback_query(F.data == "admin_fund_bot")
+async def admin_fund_bot_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    await state.clear()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="выставить счет себе", callback_data="fund_target_self", icon_custom_emoji_id="5323623654293023163")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, "кому отправить счет на пополнение баланса бота (⭐ для подарков)?\n\nвведите @username или id пользователя — он должен был хотя бы раз запустить бота. или выберите кнопку ниже:", kb)
+    await state.set_state(AdminStates.fund_bot_target)
+
+@dp.callback_query(F.data == "fund_target_self")
+async def admin_fund_target_self(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    await state.update_data(fund_target=callback.from_user.id, fund_target_name="вам")
+    await _ask_fund_amount(callback, state)
+
+async def _ask_fund_amount(event, state: FSMContext):
+    data = await state.get_data()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(event, f"счет уйдет: <b>{html.escape(str(data.get('fund_target_name', '')))}</b>\n\nвведите количество ⭐ (от 1 до 10000):", kb)
+    await state.set_state(AdminStates.fund_bot_amount)
+
+@dp.message(AdminStates.fund_bot_target)
+async def admin_fund_bot_target(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    raw = (message.text or "").strip()
+    if raw.isascii() and raw.isdigit():
+        user = get_user(int(raw))
+        target_id, name = int(raw), (user[1] if user and user[1] else f"id {raw}")
+    else:
+        uname = raw if raw.startswith("@") else f"@{raw}"
+        user = db_query("SELECT user_id, username FROM users WHERE lower(username) = lower(?)", (uname,), fetchone=True)
+        if not user:
+            return await render_screen(message, "такого пользователя нет в базе бота. счет можно отправить только тому, кто хотя бы раз нажал /start. введите другой @username или id:", kb)
+        target_id, name = user[0], user[1]
+    await state.update_data(fund_target=target_id, fund_target_name=str(name))
+    await _ask_fund_amount(message, state)
+
+@dp.message(AdminStates.fund_bot_amount)
+async def admin_fund_bot_amount(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    amount = parse_int(message.text, 1, 10000)
+    if amount is None:
+        return await render_screen(message, "пожалуйста, введите число от 1 до 10000.", kb)
+    data = await state.get_data()
+    target_id, target_name = data.get("fund_target", message.from_user.id), data.get("fund_target_name", "вам")
+    back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    try:
+        await bot.send_invoice(
+            chat_id=target_id,
+            title="пополнение баланса бота",
+            description=f"{amount} ⭐ на баланс бота grace (используются для подарков)",
+            payload=f"fund_bot_stars:{message.from_user.id}",
+            provider_token="",
+            currency="XTR",
+            prices=[LabeledPrice(label="звезды", amount=amount)]
+        )
+    except Exception as e:
+        logging.error(f"не удалось отправить счет {target_id}: {e}")
+        await state.clear()
+        return await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось отправить счет: {html.escape(str(e)[:150])}\n\nвозможно, пользователь заблокировал бота или не запускал его.", back)
+    await state.clear()
+    if target_id != message.from_user.id:
+        await render_screen(message, f"<tg-emoji emoji-id='5323791918226781408'>❤️</tg-emoji> счет на <b>{amount} ⭐</b> отправлен: {html.escape(str(target_name))}. когда оплатит, вам придет уведомление.", back)
+        await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> админ {message.from_user.id} отправил счет на {amount} ⭐ ({html.escape(str(target_name))}) для пополнения баланса бота", TOPIC_GIFT)
+
+@dp.pre_checkout_query(F.invoice_payload.startswith("fund_bot_stars"))
+async def pre_checkout_fund_bot(pre_checkout_query: PreCheckoutQuery):
+    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+@dp.message(F.successful_payment)
+async def successful_payment_handler(message: types.Message):
+    payload = message.successful_payment.invoice_payload
+    if not payload.startswith("fund_bot_stars"):
+        return
+    amount = message.successful_payment.total_amount
+    payer_id = message.from_user.id
+    payer = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
+    requester = int(payload.split(":")[1]) if ":" in payload and payload.split(":")[1].isdigit() else payer_id
+    if payer_id in ADMIN_IDS:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс бота успешно пополнен на {amount} ⭐!", kb)
+    else:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> оплата получена, спасибо!", kb)
+        if requester != payer_id:
+            try: await bot.send_message(requester, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {payer} оплатил счет: баланс бота пополнен на <b>{amount} ⭐</b>.")
+            except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> {payer} (id {payer_id}) пополнил баланс бота на {amount} ⭐ для подарков (счет выставил админ {requester}).", TOPIC_GIFT)
+    asyncio.create_task(check_bot_star_balance())
+
+@dp.callback_query(F.data == "admin_change_markup")
+async def admin_change_markup_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")]])
+    current_markup = get_base_markup()
+    await render_screen(callback, f"текущая наценка: {current_markup}%\n\nвведите новый процент наценки (только число, например 25 или 15.5):", kb)
+    await state.set_state(AdminStates.new_markup)
+
+@dp.message(AdminStates.new_markup)
+async def admin_change_markup_process(message: types.Message, state: FSMContext):
+    await message.delete()
+    try:
+        new_markup = float(message.text.replace(',', '.'))
+        if new_markup < 0:
+            raise ValueError
+            
+        set_markup_percent(new_markup)
+        set_saved_markup_percent(new_markup)
+        
+        ton_rub, _ = await get_rates()
+        if ton_rub > 0:
+            current_star_cost_ton = get_star_cost_ton_db()
+            cost_rub = current_star_cost_ton * ton_rub
+            new_price = round(cost_rub * (1 + (new_markup / 100.0)), 2)
+            set_star_price(new_price)
+            admin_uname = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
+            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {message.from_user.id} ({admin_uname}) изменил наценку на {new_markup}%. новая цена за звезду: {new_price:.2f} руб.", TOPIC_MAIN)
+            
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в настройки", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> наценка успешно изменена на {new_markup}%. цена звезд пересчитана.", kb)
+        await state.clear()
+    except ValueError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, "пожалуйста, введите корректное число (например, 20).", kb)
+
+@dp.callback_query(F.data == "admin_reset_roulette")
+async def admin_reset_roulette_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "введите id пользователя, которому нужно обнулить кулдаун рулетки:\n\n<i>(или отправьте 0, чтобы сбросить таймер абсолютно всем пользователям)</i>", kb)
+    await state.set_state(AdminStates.reset_roulette_user)
+
+@dp.message(AdminStates.reset_roulette_user)
+async def admin_reset_roulette_process(message: types.Message, state: FSMContext):
+    await message.delete()
+    if not message.text.isdigit():
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "пожалуйста, введите корректный числовой id.", kb)
+        
+    target_id = int(message.text)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    
+    if target_id == 0:
+        db_query("UPDATE users SET last_roulette_spin = 0", commit=True)
+        await render_screen(message, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> кулдаун рулетки успешно сброшен для всех пользователей!", kb)
+    else:
+        user = get_user(target_id)
+        if not user:
+            return await render_screen(message, "пользователь с таким id не найден в базе данных.", kb)
+        
+        db_query("UPDATE users SET last_roulette_spin = 0 WHERE user_id = ?", (target_id,), commit=True)
+        await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> кулдаун рулетки успешно сброшен для пользователя с id: <code>{target_id}</code>!", kb)
+    
+    await state.clear()
+
+# --- УПРАВЛЕНИЕ ПРОМОКОДАМИ ---
+
+@dp.callback_query(F.data == "admin_promos")
+async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+    await state.clear()
+    
+    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes", fetchall=True)
+    kb_buttons = [[InlineKeyboardButton(text="создать промокод", callback_data="promo_add", icon_custom_emoji_id="5323449209901326661"),
+                   InlineKeyboardButton(text="статистика", callback_data="admin_promo_stats", icon_custom_emoji_id="5321210703011422112")]]
+    
+    row = []
+    for p in promos:
+        code, ptype, val, uses_left, used_count = p
+        val_str = f"{int(val)}" if val.is_integer() else f"{val}"
+        type_icon = "₽" if ptype == 'balance' else ("%" if ptype == 'discount' else "⭐️")
+        btn_text = f"{code} ({val_str}{type_icon} | ост: {uses_left})"
+        row.append(InlineKeyboardButton(text=btn_text, callback_data=f"promo_info_{code}"))
+        if len(row) == 2:
+            kb_buttons.append(row)
+            row = []
+    if row:
+        kb_buttons.append(row)
+        
+    kb_buttons.append([InlineKeyboardButton(text="назад", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    
+    text = (
+        "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>управление промокодами</b>\n\n"
+        f"всего создано: <b>{len(promos)}</b>\n"
+        "нажмите на промокод ниже для просмотра статистики и управления:"
+    )
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=kb_buttons))
+
+@dp.callback_query(F.data.startswith("promo_info_"))
+async def promo_info_view(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    code = callback.data.replace("promo_info_", "")
+    await render_promo_details(callback, code)
+
+async def render_promo_details(event, code: str):
+    stats_block = ""
+    promo = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE code = ?", (code,), fetchone=True)
+    if not promo:
+        if isinstance(event, types.CallbackQuery):
+            return await event.answer("промокод не найден.", show_alert=True)
+        return
+        
+    code, ptype, val, uses_left, used_count = promo
+    type_names = {'balance': 'рубли на баланс', 'discount': 'скидка (%)', 'stars': 'звезды'}
+    link = f"https://t.me/{BOT_USERNAME}?start=promo_{code}"
+    
+    text = (
+        f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>информация о промокоде:</b> <code>{html.escape(code)}</code>\n\n"
+        f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> {type_names.get(ptype, ptype)}\n"
+        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>номинал:</b> {val}\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>использовано раз:</b> {used_count}\n"
+        f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>осталось активаций:</b> {uses_left}\n\n"
+        f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>ссылка для активации:</b>\n<code>{link}</code>\n\n"
+        f"<b>окупаемость:</b>\n{await promo_stats_text(code)}"
+    )
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="добавить активации", callback_data=f"promo_adduse_{code}", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="удалить промокод", callback_data=f"promo_del_{code}", icon_custom_emoji_id="5323780888750763308")],
+        [InlineKeyboardButton(text="назад к списку", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(event, text, kb)
+
+@dp.callback_query(F.data.startswith("promo_del_"))
+async def promo_delete_handler(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    code = callback.data.replace("promo_del_", "")
+    db_query("DELETE FROM promocodes WHERE code = ?", (code,), commit=True)
+    await callback.answer(f"промокод {code} успешно удален!", show_alert=True)
+    await admin_promos(callback, state)
+
+@dp.callback_query(F.data.startswith("promo_adduse_"))
+async def promo_add_uses_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS: return
+    code = callback.data.replace("promo_adduse_", "")
+    await state.update_data(edit_promo_code=code)
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"promo_info_{code}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"введите количество активаций, которое нужно добавить к промокоду <b>{html.escape(code)}</b> (можно с минусом, чтобы убавить):", kb)
+    await state.set_state(PromoCreate.add_uses_amount)
+
+@dp.message(PromoCreate.add_uses_amount)
+async def promo_add_uses_process(message: types.Message, state: FSMContext):
+    await message.delete()
+    data = await state.get_data()
+    code = data.get('edit_promo_code')
+    
+    try:
+        add_val = int(message.text.strip())
+    except ValueError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"promo_info_{code}", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "пожалуйста, введите целое число:", kb)
+        
+    db_query("UPDATE promocodes SET uses_left = MAX(0, uses_left + ?) WHERE code = ?", (add_val, code), commit=True)
+    await state.clear()
+    await render_promo_details(message, code)
+
+@dp.callback_query(F.data == "promo_add")
+async def promo_add_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="на баланс", callback_data="promo_type_balance", icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text="на скидку (%)", callback_data="promo_type_discount", icon_custom_emoji_id="5323479888852727676")],
+        [InlineKeyboardButton(text="на звезды", callback_data="promo_type_stars", icon_custom_emoji_id="5323490746530050167")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await render_screen(callback, "выберите тип промокода:", kb)
+
+@dp.callback_query(F.data.startswith("promo_type_"))
+async def promo_type_selected(callback: types.CallbackQuery, state: FSMContext):
+    ptype = callback.data.split("_")[2]
+    await state.update_data(ptype=ptype)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "введите значение (сумму в руб, % скидки или кол-во звезд):", kb)
+    await state.set_state(PromoCreate.pval)
+
+@dp.message(PromoCreate.pval)
+async def promo_val_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    try:
+        val = float(message.text.replace(',', '.'))
+        if val <= 0:
+            raise ValueError
+            
+        data = await state.get_data()
+        if data['ptype'] == 'discount' and val > 99:
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+            return await render_screen(message, "скидка не может быть больше 99%. введите другое число:", kb)
+            
+        if data['ptype'] == 'stars' and val < 50:
+            kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+            return await render_screen(message, "минимум 50 звезд. введите другое число:", kb)
+            
+        await state.update_data(pval=val)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, "введите количество активаций (сколько раз можно использовать):", kb)
+        await state.set_state(PromoCreate.puses)
+    except ValueError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, "неверное число. попробуйте еще раз:", kb)
+
+@dp.message(PromoCreate.puses)
+async def promo_uses_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    if not message.text.isdigit() or int(message.text) <= 0:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "введите целое число больше 0:", kb)
+        
+    await state.update_data(puses=int(message.text))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(message, "введите текст промокода (на английском, без пробелов, например summer24):", kb)
+    await state.set_state(PromoCreate.code)
+
+@dp.message(PromoCreate.code)
+async def promo_code_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    code = message.text.strip().lower()
+    if " " in code or not code:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "код не должен содержать пробелы! введите еще раз:", kb)
+    
+    data = await state.get_data()
+    try:
+        db_query("INSERT INTO promocodes (code, type, value, uses_left, used_count) VALUES (?, ?, ?, ?, 0)",
+                 (code, data['ptype'], data['pval'], data['puses']), commit=True)
+                 
+        link = f"https://t.me/{BOT_USERNAME}?start=promo_{code}"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="к промокодам", callback_data="admin_promos", icon_custom_emoji_id="5323439980016610880")],
+            [InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+        ])
+        
+        type_names = {'balance': 'на баланс', 'discount': 'скидка', 'stars': 'звезды'}
+        text = (
+            f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно создан!\n\n"
+            f"код: <b>{html.escape(code)}</b>\n"
+            f"тип: {type_names[data['ptype']]}\n"
+            f"значение: {data['pval']}\n"
+            f"активаций: {data['puses']}\n\n"
+            f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> ссылка для отправки пользователям:\n<code>{link}</code>"
+        )
+        await render_screen(message, text, kb)
+        await state.clear()
+    except sqlite3.IntegrityError:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
+        await render_screen(message, "такой промокод уже существует! придумайте другой:", kb)
+
+# --- РАССЫЛКА С ФИЛЬТРАЦИЕЙ, КОНСТРУКТОРОМ КНОПОК И ПРЕДПРОСМОТРОМ ---
+
+async def send_broadcast_post(chat_id: int, data: dict, reply_markup: InlineKeyboardMarkup = None):
+    c_type = data.get('bc_content_type')
+    text = data.get('bc_text', '')
+    file_id = data.get('bc_file_id')
+    
+    if c_type == 'text':
+        return await bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    elif c_type == 'photo':
+        return await bot.send_photo(chat_id=chat_id, photo=file_id, caption=text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    elif c_type == 'video':
+        return await bot.send_video(chat_id=chat_id, video=file_id, caption=text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    elif c_type == 'animation':
+        return await bot.send_animation(chat_id=chat_id, animation=file_id, caption=text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    elif c_type == 'document':
+        return await bot.send_document(chat_id=chat_id, document=file_id, caption=text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    else:
+        return await bot.copy_message(chat_id=chat_id, from_chat_id=data['bc_chat_id'], message_id=data['bc_msg_id'], reply_markup=reply_markup)
+
+@dp.callback_query(F.data == "admin_broadcast")
+async def admin_broadcast_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, "отправьте сообщение для рассылки (можно с фото, видео и html разметкой):", kb)
+    await state.set_state(AdminStates.broadcast_msg)
+
+@dp.message(AdminStates.broadcast_msg)
+async def admin_broadcast_msg_received(message: types.Message, state: FSMContext):
+    raw_content = message.text or message.caption or ""
+    if ("<" in raw_content and ">" in raw_content):
+        extracted_text = raw_content
+    else:
+        extracted_text = message.html_text or ""
+        
+    content_type = "other"
+    file_id = None
+    if message.text:
+        content_type = "text"
+    elif message.photo:
+        content_type = "photo"
+        file_id = message.photo[-1].file_id
+    elif message.video:
+        content_type = "video"
+        file_id = message.video.file_id
+    elif message.animation:
+        content_type = "animation"
+        file_id = message.animation.file_id
+    elif message.document:
+        content_type = "document"
+        file_id = message.document.file_id
+        
+    await state.update_data(
+        bc_chat_id=message.chat.id, 
+        bc_msg_id=message.message_id,
+        bc_content_type=content_type,
+        bc_text=extracted_text,
+        bc_file_id=file_id
+    )
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="всем пользователям", callback_data="bc_filter_all", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="не покупал звезды (0 заказов)", callback_data="bc_filter_0", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="покупал звезды 1 раз", callback_data="bc_filter_1", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="покупал 2 и более раз", callback_data="bc_filter_2plus", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await message.answer("выберите аудиторию (фильтр) для рассылки:", reply_markup=kb)
+    await state.set_state(AdminStates.bc_filter)
+
+@dp.callback_query(AdminStates.bc_filter, F.data.startswith("bc_filter_"))
+async def admin_broadcast_filter_selected(callback: types.CallbackQuery, state: FSMContext):
+    bc_filter = callback.data.replace("bc_filter_", "")
+    await state.update_data(bc_filter=bc_filter)
+    
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="без кнопки (перейти к предпросмотру)", callback_data="bc_btn_none")],
+        [InlineKeyboardButton(text="купить звезды", callback_data="bc_btn_buy", icon_custom_emoji_id="5323490746530050167"),
+         InlineKeyboardButton(text="рулетка", callback_data="bc_btn_roulette", icon_custom_emoji_id="5323561935612980423")],
+        [InlineKeyboardButton(text="профиль", callback_data="bc_btn_profile", icon_custom_emoji_id="5323623654293023163"),
+         InlineKeyboardButton(text="рефералы", callback_data="bc_btn_ref", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="вкл/выкл быструю покупку", callback_data="bc_btn_fastbuy", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="своя кнопка со ссылкой", callback_data="bc_btn_custom", icon_custom_emoji_id="5323539670502518495")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await callback.message.edit_text("выберите кнопку, которую нужно прикрепить к сообщению рассылки:", reply_markup=kb)
+    await state.set_state(AdminStates.bc_btn_choice)
+
+@dp.callback_query(AdminStates.bc_btn_choice, F.data.startswith("bc_btn_"))
+async def admin_broadcast_btn_choice(callback: types.CallbackQuery, state: FSMContext):
+    choice = callback.data.replace("bc_btn_", "")
+    if choice == "none":
+        await state.update_data(bc_has_btn=False)
+        await callback.message.delete()
+        return await show_broadcast_preview(callback.message.chat.id, state)
+        
+    if choice == "custom":
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        await callback.message.edit_text("введите текст для вашей кнопки:", reply_markup=kb)
+        await state.set_state(AdminStates.bc_custom_text)
+    else:
+        presets = {
+            "buy": ("купить звезды", "buy_menu", "5323490746530050167"),
+            "roulette": ("рулетка", "roulette_menu", "5323561935612980423"),
+            "profile": ("профиль", "profile_menu", "5323623654293023163"),
+            "ref": ("рефералы", "ref_menu", "5323449209901326661"),
+            "fastbuy": ("быстрая покупка (вкл/выкл)", "bc_toggle_fast_buy", "5323615283401763691")
+        }
+        text, cb_data, icon = presets[choice]
+        await state.update_data(bc_has_btn=True, btn_type="callback", btn_text=text, btn_target=cb_data, btn_icon=icon)
+        await ask_bc_button_style(callback.message, state, is_edit=True)
+
+@dp.message(AdminStates.bc_custom_text)
+async def admin_bc_custom_text(message: types.Message, state: FSMContext):
+    await state.update_data(bc_has_btn=True, btn_type="url", btn_text=message.text.strip(), btn_icon=None)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await message.answer("теперь отправьте ссылку для кнопки (должна начинаться с http:// или https://):", reply_markup=kb)
+    await state.set_state(AdminStates.bc_custom_url)
+
+@dp.message(AdminStates.bc_custom_url)
+async def admin_bc_custom_url(message: types.Message, state: FSMContext):
+    url = message.text.strip()
+    if not (url.startswith("http://") or url.startswith("https://") or url.startswith("tg://")):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        return await message.answer("ссылка должна начинаться с https:// или http://. попробуйте еще раз:", reply_markup=kb)
+        
+    await state.update_data(btn_target=url)
+    await ask_bc_button_style(message, state, is_edit=False)
+
+async def ask_bc_button_style(message: types.Message, state: FSMContext, is_edit: bool = False):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="зеленая (success)", callback_data="bc_style_success", style="success")],
+        [InlineKeyboardButton(text="синяя (primary)", callback_data="bc_style_primary", style="primary")],
+        [InlineKeyboardButton(text="стандартная (default)", callback_data="bc_style_default")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    text = "выберите цвет (стиль) для кнопки:"
+    if is_edit:
+        await message.edit_text(text, reply_markup=kb)
+    else:
+        await message.answer(text, reply_markup=kb)
+    await state.set_state(AdminStates.bc_btn_style)
+
+@dp.callback_query(AdminStates.bc_btn_style, F.data.startswith("bc_style_"))
+async def admin_bc_style_selected(callback: types.CallbackQuery, state: FSMContext):
+    style = callback.data.replace("bc_style_", "")
+    await state.update_data(btn_style=style)
+    await callback.message.delete()
+    await show_broadcast_preview(callback.message.chat.id, state)
+
+def build_bc_Generating_markup(data: dict) -> InlineKeyboardMarkup:
+    if not data.get('bc_has_btn'):
+        return None
+    btn_kwargs = {"text": data['btn_text']}
+    if data['btn_type'] == "url":
+        btn_kwargs["url"] = data['btn_target']
+    else:
+        btn_kwargs["callback_data"] = data['btn_target']
+        
+    if data.get('btn_icon'):
+        btn_kwargs["icon_custom_emoji_id"] = data['btn_icon']
+        
+    style = data.get('btn_style')
+    if style in ["success", "primary"]:
+        btn_kwargs["style"] = style
+        
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(**btn_kwargs)]])
+
+def get_filtered_users_for_broadcast(bc_filter: str):
+    if bc_filter == "0":
+        return db_query("SELECT user_id FROM users WHERE orders_count = 0 AND COALESCE(blocked, 0) = 0", fetchall=True)
+    elif bc_filter == "1":
+        return db_query("SELECT user_id FROM users WHERE orders_count = 1 AND COALESCE(blocked, 0) = 0", fetchall=True)
+    elif bc_filter == "2plus":
+        return db_query("SELECT user_id FROM users WHERE orders_count >= 2 AND COALESCE(blocked, 0) = 0", fetchall=True)
+    else:
+        return db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True)
+
+async def show_broadcast_preview(chat_id: int, state: FSMContext):
+    data = await state.get_data()
+    reply_markup = build_bc_Generating_markup(data)
+    
+    try:
+        await send_broadcast_post(chat_id, data, reply_markup)
+    except Exception as e:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+        await bot.send_message(chat_id, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>ошибка в HTML-разметке сообщения:</b>\n<code>{html.escape(str(e))}</code>\n\nпроверьте правильность закрытия всех тегов и попробуйте заново.", reply_markup=kb)
+        await state.clear()
+        return
+
+    bc_filter = data.get('bc_filter', 'all')
+    filter_names = {
+        'all': 'всем пользователям',
+        '0': 'не покупали звезды (0 заказов)',
+        '1': 'покупали звезды 1 раз',
+        '2plus': 'покупали звезды 2 и более раз'
+    }
+    target_users = get_filtered_users_for_broadcast(bc_filter)
+    
+    confirm_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"отправить ({len(target_users)} чел.)", callback_data="bc_confirm_send", style="success", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
+    ])
+    await bot.send_message(
+        chat_id, 
+        f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>предпросмотр рассылки (сообщение выше).</b>\n"
+        f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>фильтр:</b> {filter_names.get(bc_filter, 'все')}\n"
+        f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>получателей:</b> {len(target_users)} чел.\n\n"
+        f"все отображается корректно? отправляем?", 
+        reply_markup=confirm_kb
+    )
+    await state.set_state(AdminStates.bc_confirm)
+
+@dp.callback_query(AdminStates.bc_confirm, F.data == "bc_confirm_send")
+async def execute_broadcast(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    bc_chat_id = data['bc_chat_id']
+    bc_filter = data.get('bc_filter', 'all')
+    reply_markup = build_bc_Generating_markup(data)
+    await state.clear()
+    
+    await callback.message.delete()
+    
+    kb_back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    status_msg = await bot.send_message(bc_chat_id, "<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> рассылка запущена, это может занять некоторое время...")
+    
+    users = get_filtered_users_for_broadcast(bc_filter)
+    success_count = 0
+    
+    for u in users:
+        try:
+            await send_broadcast_post(u[0], data, reply_markup)
+            success_count += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+        
+    failed_count = len(users) - success_count
+    
+    text = (
+        f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>рассылка завершена!</b>\n\n"
+        f"всего выбрано по фильтру: <b>{len(users)}</b>\n"
+        f"успешно доставлено: <b>{success_count}</b>\n"
+        f"заблокировали бота (или недоступны): <b>{failed_count}</b>"
+    )
+    
+    try: await status_msg.delete()
+    except: pass
+    await bot.send_message(bc_chat_id, text, reply_markup=kb_back)
+
+# --- пользователи: список, поиск, карточка ---
+
+USERS_PER_PAGE = 8
+
+def _uname(u_name) -> str:
+    return html.unescape(str(u_name)) if u_name else "без юзернейма"
+
+def _user_button_text(row) -> str:
+    uid, name, orders, stars, blocked = row
+    nm = _uname(name)[:22]
+    return f"{'бан · ' if blocked else ''}{nm} · {orders} зак. · {stars} ⭐"
+
+def _users_nav_rows(sort: str, page: int, pages: int) -> list:
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="назад", callback_data=f"admin_users_{sort}_{page - 1}", icon_custom_emoji_id="5323458882167676451"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton(text="вперед", callback_data=f"admin_users_{sort}_{page + 1}", icon_custom_emoji_id="5323458882167676451"))
+    return [nav] if nav else []
+
+@dp.callback_query(F.data.regexp(r"^admin_users_[nt]_\d+$"))
+async def admin_users_list(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    _, _, sort, page = callback.data.split("_")
+    await _render_users_list(callback, sort, int(page))
+
+async def _render_users_list(callback, sort: str, page: int):
+    total = db_query("SELECT COUNT(*) FROM users", fetchone=True)[0]
+    pages = max(1, -(-total // USERS_PER_PAGE))
+    page = min(page, pages - 1)
+    order = "created_at DESC" if sort == "n" else "stars_bought DESC, total_spent DESC, created_at DESC"
+    rows = db_query(f"SELECT user_id, username, orders_count, stars_bought, COALESCE(blocked, 0) FROM users ORDER BY {order} LIMIT ? OFFSET ?",
+                    (USERS_PER_PAGE, page * USERS_PER_PAGE), fetchall=True)
+    blocked_n = db_query("SELECT COUNT(*) FROM users WHERE COALESCE(blocked, 0) = 1", fetchone=True)[0]
+    kb_rows = [[InlineKeyboardButton(text=_user_button_text(r), callback_data=f"ucard_{r[0]}")] for r in rows]
+    kb_rows += _users_nav_rows(sort, page, pages)
+    other = "t" if sort == "n" else "n"
+    kb_rows.append([InlineKeyboardButton(text="сортировка: " + ("новые" if sort == "n" else "по покупкам") + " → " + ("по покупкам" if sort == "n" else "новые"),
+                                         callback_data=f"admin_users_{other}_0", icon_custom_emoji_id="5321210703011422112")])
+    kb_rows.append([InlineKeyboardButton(text="поиск", callback_data="admin_user_search", icon_custom_emoji_id="5323812585609407161"),
+                    InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    text = (f"<tg-emoji emoji-id='5323794959063625636'>❤️</tg-emoji> <b>пользователи</b> (стр. {page + 1} из {pages})\n"
+            f"всего запускали бота: <b>{total}</b>" + (f" · заблокировано: {blocked_n}" if blocked_n else "") + "\n"
+            f"порядок: {'сначала новые' if sort == 'n' else 'по купленным звездам'}\n\nнажмите на пользователя, чтобы открыть карточку.")
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=kb_rows))
+
+@dp.callback_query(F.data == "admin_top_users")
+async def admin_top_users_alias(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    await _render_users_list(callback, "t", 0)
+
+@dp.callback_query(F.data == "admin_user_search")
+async def admin_user_search_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
+    await state.set_state(AdminStates.user_search)
+    await render_screen(callback, "<tg-emoji emoji-id='5323812585609407161'>✉️</tg-emoji> введите id, @username или часть имени пользователя:", kb)
+
+@dp.message(AdminStates.user_search)
+async def admin_user_search(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    q = (message.text or "").strip()
+    kb_back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
+    if not q:
+        return await render_screen(message, "введите id, @username или часть имени:", kb_back)
+    found = []
+    if q.isascii() and q.isdigit():
+        found = db_query("SELECT user_id, username, orders_count, stars_bought, COALESCE(blocked, 0) FROM users WHERE user_id = ?", (int(q),), fetchall=True)
+    if not found:
+        like = "%" + q.lstrip("@").lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        found = db_query("SELECT user_id, username, orders_count, stars_bought, COALESCE(blocked, 0) FROM users WHERE lower(username) LIKE ? ESCAPE '\\' ORDER BY stars_bought DESC LIMIT 12", (like,), fetchall=True)
+    await state.clear()
+    if not found:
+        return await render_screen(message, f"по запросу «{html.escape(q)}» никого не найдено. попробуйте другой запрос:", InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="искать еще", callback_data="admin_user_search", icon_custom_emoji_id="5323479888852727676")],
+            [InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]]))
+    if len(found) == 1:
+        return await render_user_card(message, found[0][0])
+    rows = [[InlineKeyboardButton(text=_user_button_text(r), callback_data=f"ucard_{r[0]}")] for r in found]
+    rows.append([InlineKeyboardButton(text="искать еще", callback_data="admin_user_search", icon_custom_emoji_id="5323479888852727676"),
+                 InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(message, f"найдено: {len(found)}. выберите пользователя:", InlineKeyboardMarkup(inline_keyboard=rows))
+
+def _referral_income_estimate(ref_uid: int) -> float:
+    """оценка бонуса, который реферер получил с покупок этого реферала: 15% с первой покупки, 5% с остальных"""
+    txs = db_query("SELECT amount_rub FROM transactions WHERE user_id = ? ORDER BY created_at", (ref_uid,), fetchall=True)
+    return sum(a * (REF_FIRST_PCT if i == 0 else REF_NEXT_PCT) / 100.0 for i, (a,) in enumerate(txs))
+
+async def render_user_card(event, uid: int):
+    u = db_query("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, blocked_at FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    if not u:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(event, "пользователь не найден (возможно, аккаунт удален).", kb)
+    (_, name, balance, orders_cnt, stars_bought, ref_id, refs_cnt, total_spent, discount, created, last_spin, fast_buy, streak, bonus, blocked, breason, bat) = u
+    sold = db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), MAX(created_at) FROM transactions WHERE user_id = ?", (uid,), fetchone=True)
+    topups = db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM orders WHERE user_id = ? AND pay_type = 'topup' AND status = 'paid'", (uid,), fetchone=True)
+    spins = db_query("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,), fetchone=True)[0]
+    promos = [r[0] for r in db_query("SELECT code FROM promo_uses WHERE user_id = ?", (uid,), fetchall=True)]
+    alert = get_price_alert(uid)
+    ref_line = "нет"
+    if ref_id:
+        ru = get_user(ref_id)
+        ref_line = f"{html.escape(_uname(ru[1] if ru else None))} (<code>{ref_id}</code>)"
+    refs_income = sum(_referral_income_estimate(r[0]) for r in db_query("SELECT user_id FROM users WHERE referrer_id = ?", (uid,), fetchall=True))
+    disc_txt = f"{discount:g}%{discount_until_text(uid)}" if discount else "нет"
+    lines = [
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>{html.escape(_uname(name))}</b>  <code>{uid}</code>",
+        f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>заблокирован</b> {_fmt_dt(bat) if bat else ''}\nпричина: {html.escape(str(breason or 'не указана'))}" if blocked else None,
+        f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> запустил бота: {_fmt_dt(created) if created else '—'}",
+        f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс: <b>{balance:.2f} руб.</b>",
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> покупок звезд: <b>{sold[0]}</b> · {sold[2]} ⭐ на {sold[1]:.2f} руб." + (f" · последняя {_fmt_dt(sold[3])}" if sold[3] else ""),
+        f"пополнений: {topups[0]} на {topups[1]:.2f} руб.",
+        f"скидка: {disc_txt} · серия покупок: {streak or 0} дн. · бонусных спинов: {bonus or 0}",
+        f"рулетка: спинов {spins}" + (f" · последний {_fmt_dt(last_spin)}" if last_spin else "") + f" · промокоды: {', '.join(html.escape(c) for c in promos) if promos else 'нет'}",
+        f"быстрая покупка: {'вкл' if fast_buy else 'выкл'}" + (f" · оповещение о цене: ниже {alert[0]:.2f} руб." if alert else ""),
+        "",
+        f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> пришел по реферальной ссылке от: {ref_line}",
+        f"привел друзей: <b>{refs_cnt or 0}</b>" + (f" · реф. доход (оценка): {refs_income:.2f} руб." if refs_cnt else ""),
+    ]
+    text = "\n".join(l for l in lines if l is not None)
+    is_adm = uid in ADMIN_IDS
+    rows = [
+        [InlineKeyboardButton(text="заказы", callback_data=f"ucard_orders_{uid}_0", icon_custom_emoji_id="5323539670502518495"),
+         InlineKeyboardButton(text=f"рефералы ({refs_cnt or 0})", callback_data=f"ucard_refs_{uid}", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="выдать баланс", callback_data=f"ucard_bal_{uid}", icon_custom_emoji_id="5323467815699655644"),
+         InlineKeyboardButton(text="отправить подарок", callback_data=f"ucard_gift_{uid}", icon_custom_emoji_id="5323350541617637482")],
+        [InlineKeyboardButton(text="отправить сообщение", callback_data=f"ucard_msg_{uid}", icon_custom_emoji_id="5323305508885539743")],
+    ]
+    if not is_adm:
+        rows.append([InlineKeyboardButton(text="разблокировать" if blocked else "заблокировать", callback_data=f"ucard_{'unblock' if blocked else 'block'}_{uid}", icon_custom_emoji_id="5323780888750763308"),
+                     InlineKeyboardButton(text="удалить аккаунт", callback_data=f"ucard_del_{uid}", icon_custom_emoji_id="5323780888750763308")])
+    if ref_id:
+        rows.append([InlineKeyboardButton(text="карточка реферера", callback_data=f"ucard_{ref_id}", icon_custom_emoji_id="5323449209901326661")])
+    rows.append([InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+def _adm(callback) -> bool:
+    return callback.from_user.id in ADMIN_IDS
+
+@dp.callback_query(F.data.regexp(r"^ucard_\d+$"))
+async def ucard_open(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    await state.clear()
+    await render_user_card(callback, int(callback.data.split("_")[1]))
+
+@dp.callback_query(F.data.regexp(r"^ucard_orders_\d+_\d+$"))
+async def ucard_orders(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    _, _, uid, page = callback.data.split("_")
+    uid, page = int(uid), int(page)
+    items = build_order_history(uid)
+    pages = max(1, -(-len(items) // ORDERS_PER_PAGE))
+    page = min(page, pages - 1)
+    chunk = items[page * ORDERS_PER_PAGE:(page + 1) * ORDERS_PER_PAGE]
+    u = get_user(uid)
+    head = (f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>заказы: {html.escape(_uname(u[1] if u else None))}</b> (<code>{uid}</code>), стр. {page + 1} из {pages}\n"
+            f"всего: {len(items)}\n\n")
+    body = "\n\n".join(_order_text(i) for i in chunk) if chunk else "заказов нет."
+    nav = []
+    if page > 0: nav.append(InlineKeyboardButton(text="назад", callback_data=f"ucard_orders_{uid}_{page - 1}", icon_custom_emoji_id="5323458882167676451"))
+    if page < pages - 1: nav.append(InlineKeyboardButton(text="вперед", callback_data=f"ucard_orders_{uid}_{page + 1}", icon_custom_emoji_id="5323458882167676451"))
+    rows = ([nav] if nav else []) + [[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]]
+    await render_screen(callback, head + body, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^ucard_refs_\d+$"))
+async def ucard_refs(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    refs = db_query("SELECT user_id, username, orders_count, stars_bought, created_at FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (uid,), fetchall=True)
+    total = db_query("SELECT COUNT(*) FROM users WHERE referrer_id = ?", (uid,), fetchone=True)[0]
+    lines, income = [], 0.0
+    for r_uid, r_name, r_orders, r_stars, r_created in refs:
+        inc = _referral_income_estimate(r_uid)
+        income += inc
+        lines.append(f"{html.escape(_uname(r_name))} (<code>{r_uid}</code>) · с {_fmt_dt(r_created)[:10] if r_created else '—'} · {r_orders} зак., {r_stars} ⭐ · бонус ≈ {inc:.2f} руб.")
+    u = get_user(uid)
+    text = (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>рефералы: {html.escape(_uname(u[1] if u else None))}</b> (<code>{uid}</code>)\n"
+            f"всего привел: {total}" + (f" (показаны последние 30) · бонус ≈ {income:.2f} руб." if total else "") + "\n\n"
+            + ("\n".join(lines) if lines else "рефералов нет.")
+            + f"\n\n<i>бонус — оценка: {REF_FIRST_PCT:g}% с первой покупки реферала и {REF_NEXT_PCT:g}% с остальных.</i>")
+    rows = [[InlineKeyboardButton(text=f"{_uname(r[1])[:24]}", callback_data=f"ucard_{r[0]}")] for r in refs[:8]]
+    rows.append([InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^ucard_bal_\d+$"))
+async def ucard_balance(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    await state.update_data(add_balance_target=uid)
+    await state.set_state(AdminStates.add_balance_amount)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"введите сумму для начисления пользователю <code>{uid}</code> в рублях (можно с минусом для списания):", kb)
+
+@dp.callback_query(F.data.regexp(r"^ucard_gift_\d+$"))
+async def ucard_gift(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    await state.update_data(gift_user_id=uid)
+    await state.set_state(AdminStates.gift_text)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"введите текст, который будет прикреплен к подарку для <code>{uid}</code>:", kb)
+
+@dp.callback_query(F.data.regexp(r"^ucard_msg_\d+$"))
+async def ucard_message(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    await state.update_data(msg_target=uid)
+    await state.set_state(AdminStates.user_msg)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"отправьте сообщение для <code>{uid}</code> — текст, фото, видео или файл, оно уйдет пользователю как есть:", kb)
+
+@dp.message(AdminStates.user_msg)
+async def ucard_message_send(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    uid = data.get("msg_target")
+    await state.clear()
+    try:
+        await bot.copy_message(chat_id=uid, from_chat_id=message.chat.id, message_id=message.message_id)
+        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {message.from_user.id} отправил сообщение пользователю {uid}", TOPIC_MAIN)
+        note = "<tg-emoji emoji-id='5323791918226781408'>❤️</tg-emoji> сообщение отправлено."
+    except Exception as e:
+        note = f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось отправить: {html.escape(str(e)[:150])}"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(message, note, kb)
+
+@dp.callback_query(F.data.regexp(r"^ucard_block_\d+$"))
+async def ucard_block(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    if uid in ADMIN_IDS:
+        return await callback.answer("админа заблокировать нельзя", show_alert=True)
+    await state.update_data(block_target=uid)
+    await state.set_state(AdminStates.user_block_reason)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"введите причину блокировки <code>{uid}</code> — она будет показана пользователю:", kb)
+
+@dp.message(AdminStates.user_block_reason)
+async def ucard_block_reason(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    data = await state.get_data()
+    uid = data.get("block_target")
+    reason = (message.text or "").strip()[:200]
+    if not reason:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "причина не может быть пустой, введите текстом:", kb)
+    await state.clear()
+    db_query("UPDATE users SET blocked = 1, block_reason = ?, blocked_at = ? WHERE user_id = ?", (reason, int(time.time()), uid), commit=True)
+    live_home.pop(uid, None)
+    try: await bot.send_message(uid, f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> ваш аккаунт заблокирован.\nпричина: {html.escape(reason)}\n\nесли это ошибка — напишите в поддержку.")
+    except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {message.from_user.id} заблокировал пользователя {uid}. причина: {html.escape(reason)}", TOPIC_MAIN)
+    await render_user_card(message, uid)
+
+@dp.callback_query(F.data.regexp(r"^ucard_unblock_\d+$"))
+async def ucard_unblock(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    db_query("UPDATE users SET blocked = 0, block_reason = NULL, blocked_at = NULL WHERE user_id = ?", (uid,), commit=True)
+    try: await bot.send_message(uid, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> доступ к боту восстановлен. нажмите /start.")
+    except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {callback.from_user.id} разблокировал пользователя {uid}", TOPIC_MAIN)
+    await callback.answer("разблокирован")
+    await render_user_card(callback, uid)
+
+@dp.callback_query(F.data.regexp(r"^ucard_del_\d+$"))
+async def ucard_delete_ask(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    if uid in ADMIN_IDS:
+        return await callback.answer("админа удалить нельзя", show_alert=True)
+    u = get_user(uid)
+    if not u:
+        return await render_user_card(callback, uid)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="да, удалить", callback_data=f"ucard_delyes_{uid}", style="danger", icon_custom_emoji_id="5323780888750763308")],
+        [InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback,
+        f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>удалить аккаунт {html.escape(_uname(u[1]))}</b> (<code>{uid}</code>)?\n\n"
+        f"будут стерты: профиль, баланс (<b>{u[2]:.2f} руб.</b> пропадут), скидка, серия, бонусные спины, оповещение о цене.\n"
+        "история заказов и выдач остается в базе для учета и прибыли. рефералы пользователя останутся, но потеряют привязку к нему.\n"
+        "<i>после удаления он сможет запустить бота заново как новый пользователь. чтобы не пускать — используйте блокировку.</i>", kb)
+
+@dp.callback_query(F.data.regexp(r"^ucard_delyes_\d+$"))
+async def ucard_delete_do(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    if uid in ADMIN_IDS:
+        return await callback.answer("админа удалить нельзя", show_alert=True)
+    u = get_user(uid)
+    db_query("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (uid,), commit=True)
+    for tbl in ("users", "price_alerts", "reminders", "suspicious_seen", "live_home"):
+        col = "chat_id" if tbl == "live_home" else "user_id"
+        db_query(f"DELETE FROM {tbl} WHERE {col} = ?", (uid,), commit=True)
+    live_home.pop(uid, None)
+    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {callback.from_user.id} удалил аккаунт пользователя {uid} ({html.escape(_uname(u[1] if u else None))}, баланс {u[2] if u else 0:.2f} руб.)", TOPIC_MAIN)
+    await callback.answer("аккаунт удален")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> аккаунт <code>{uid}</code> удален.", kb)
+
+# --- БЫСТРАЯ ПОКУПКА И СЕКРЕТНАЯ КОМАНДА АДМИНОВ ---
+
+@dp.message(F.text.isdigit())
+async def handle_quick_number_input(message: types.Message, state: FSMContext):
+    current_state = await state.get_state()
+    if current_state is not None:
+        return
+        
+    amount = parse_int(message.text, MIN_STARS, MAX_STARS)
+    if amount is None:
+        return
+        
+    user_id = message.from_user.id
+    username = message.from_user.username
+    
+    # 1. Если пишет админ — моментальная бесплатная выдача
+    if user_id in ADMIN_IDS:
+        if not username:
+            await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для моментальной выдачи звезд у вас должен быть установлен @username.")
+            return
+            
+        await message.answer(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> секретная команда: моментальная выдача {amount} ⭐ на @{username}...")
+        success = await issue_stars_via_fragment(f"@{username}", amount)
+        
+        if success:
+            admin_uname = f"@{username}"
+            await message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> успешно! {amount} звезд отправлено на ваш аккаунт.")
+            await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> админ {user_id} ({admin_uname}) моментально выдал себе {amount} звезд через секретную команду.", TOPIC_MAIN)
+            await check_wallet_and_adjust_markup()
+        else:
+            await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка при моментальной отправке (fragment).")
+        return
+
+    # 2. Если пишет обычный пользователь — проверяем, включена ли "Быстрая покупка"
+    user = get_user(user_id)
+    if not user:
+        return
+        
+    fast_buy = user[11] if len(user) > 11 and user[11] else 0
+    if not fast_buy:
+        return
+        
+    if not username:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для использования быстрой покупки у вас должен быть установлен @username в настройках Telegram.", kb)
+
+    await start_fast_order(message, state, user_id, amount, f"@{username}")
+
+async def main():
+    init_db()
+    logging.basicConfig(level=logging.INFO)
+    await bot.delete_webhook(drop_pending_updates=False)
+    await get_home_photo_id()
+    if fragment_pause_kind() == 'auth':
+        db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('fragment_paused', '0')", commit=True)
+    await refresh_fragment_price()
+    await backfill_star_costs()
+    cfg_apply_all()
+    backfill_events()
+    asyncio.create_task(fragment_health_scheduler())
+    asyncio.create_task(purchase_reminder_scheduler())
+    asyncio.create_task(wallet_watcher_scheduler())
+    asyncio.create_task(flash_sale_scheduler())
+    asyncio.create_task(competitor_watch_scheduler())
+    asyncio.create_task(funnel_nudge_scheduler())
+    asyncio.create_task(price_alert_scheduler())
+    asyncio.create_task(suspicious_scheduler())
+    asyncio.create_task(abandoned_invoice_reminder_scheduler())
+    asyncio.create_task(daily_stats_scheduler())
+    asyncio.create_task(price_update_scheduler())
+    asyncio.create_task(unpaid_orders_scheduler())
+    asyncio.create_task(auto_payment_watcher_scheduler())
+    live_home.load()
+    asyncio.create_task(live_home_scheduler())
+    try:
+        await dp.start_polling(bot)
+    finally:
+        if _http_session and not _http_session.closed:
+            await _http_session.close()
+
+if __name__ == "__main__":
+    asyncio.run(main())

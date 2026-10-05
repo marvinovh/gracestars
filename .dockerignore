@@ -1,0 +1,10 @@
+.env
+data/
+*.bak*
+.git
+__pycache__/
+test.py
+tg_login.py
+scraper_data/
+scraper/
+comp_prices/

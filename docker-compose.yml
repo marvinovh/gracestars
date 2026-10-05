@@ -1,0 +1,20 @@
+version: '3.8'
+
+services:
+  bot:
+    build: .
+    container_name: grace_stars_bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./comp_prices:/comp_prices:ro
+
+  scraper:
+    build: ./scraper
+    container_name: grace_scraper
+    restart: unless-stopped
+    volumes:
+      - ./scraper_data:/data
+      - ./comp_prices:/out
