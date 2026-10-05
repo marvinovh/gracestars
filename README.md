@@ -1,15 +1,70 @@
 # gracestars
 
-Telegram-бот [@gracestars_bot](https://t.me/gracestars_bot): продажа Telegram Stars и Premium через Fragment.
+Telegram-бот [@gracestars_bot](https://t.me/gracestars_bot): продажа Telegram Stars и Premium через Fragment. Оплата в рублях и криптой, выдача автоматически, всё управляется из админки в самом боте.
 
-- `bot.py` — сам бот (aiogram 3), sqlite, оплата ЮKassa / Platega / CryptoBot, выдача через fragment-api
-- `scraper/` — отдельный контейнер: парсит цены конкурентов через Telegram Web (Playwright)
-- `docker-compose.yml` — запуск обоих сервисов
-- `CLAUDE.md` — подробное описание устройства, правил и состояния проекта
+```
+пользователь ──► бот (aiogram 3) ──► ЮKassa / Platega / CryptoBot  (приём оплаты)
+                    │
+                    ├──► Fragment API ──► TON-кошелёк  (покупка Stars / Premium)
+                    ├──► sqlite  (пользователи, заказы, события, настройки)
+                    └──► prices.json ◄── scraper (Playwright + Telegram Web: цены конкурентов)
+```
 
-Секреты (`.env`), база (`data/`) и сессия Telegram (`scraper_data/`) в репозиторий не входят.
-Нужные переменные окружения перечислены в `CLAUDE.md` (раздел «Окружение»).
+## Что умеет
+
+**Продажи**
+- Stars от 50 ⭐ и Premium на 3 / 6 / 12 месяцев, себе или другому @username
+- Оплата: СБП и карта РФ (ЮKassa), крипта и иностранные карты (Platega), CryptoBot (счёт в TON), баланс бота
+- Выдача сразу после оплаты, статус по шагам `▰▰▰▱` в одном сообщении; при сбое Fragment продажи ставятся на паузу, оплаченные заказы выдаются после
+- Цена = цена Fragment × курс TON × (1 + наценка). Наценка зависит от времени суток, всплеска спроса и цен конкурентов; у новичков фиксированная
+
+**Для пользователей:** живая таблица цен, «купить ещё раз», рулетка (скидки, купоны на VPN, звёзды), серия покупок, промокоды, рефералы (15% с первой покупки, 5% с остальных), оповещение о цене, inline-режим
+
+**Админка:** заказы и проблемные заказы (повторная выдача / возврат), скорость выдачи, воронка продаж, акции, промокоды, рассылка, пользователи, редактор настроек (наценки, лимиты, шансы рулетки), цены конкурентов, ежедневный отчёт
+
+## Запуск
 
 ```bash
+cp .env.example .env   # заполнить значения (шаблон ниже)
 docker compose up -d --build
 ```
+
+Данные хранятся в `data/` (sqlite), её нужно бэкапить. Бот пересобирается и перезапускается одной командой выше.
+
+### Переменные окружения (`.env`)
+
+| Переменная | Назначение |
+|---|---|
+| `BOT_TOKEN`, `BOT_USERNAME` | бот из @BotFather |
+| `ADMIN_IDS` | id админов через запятую |
+| `YOO_SHOP_ID`, `YOO_SECRET_KEY` | ЮKassa |
+| `FRAGMENT_SEED` | seed TON-кошелька для покупок на Fragment |
+| `WALLET_ADDRESS` | адрес этого кошелька (баланс, прогноз запаса) |
+| `LOG_GROUP_ID`, `TOPIC_MAIN`, `TOPIC_BUY`, `TOPIC_ROULETTE`, `TOPIC_UNPAID`, `TOPIC_PROMO`, `TOPIC_REF`, `TOPIC_GIFT` | группа с логами и её топики |
+| `GIFT_BEAR_ID`, `OFFER_URL`, `POLICY_URL` | подарок за первую покупку, оферта, политика |
+| `FRAGMENT_COOKIES`, `FRAGMENT_LOCAL_STORAGE` | *необязательно:* KYC-режим Fragment (комиссия 0%) |
+| `PLATEGA_MERCHANT_ID`, `PLATEGA_SECRET` | *необязательно:* Platega (пусто — способ скрыт) |
+| `CRYPTOBOT_TOKEN` | *необязательно:* Crypto Pay API (пусто — способ скрыт) |
+| `TONCENTER_API_KEY` | *необязательно:* ключ toncenter (выше лимит запросов) |
+
+### Парсер цен конкурентов
+
+Отдельный контейнер `scraper` заходит в Telegram Web под сессией отдельного аккаунта, доходит до экрана оплаты у ботов-конкурентов (не платя) и пишет цену за 1 ⭐ в `comp_prices/prices.json`. Бот читает файл и подстраивает наценку.
+
+```bash
+docker compose run --rm --entrypoint python scraper login.py   # один раз: QR-код появится в scraper_data/qr.png
+```
+
+Сценарии под каждого конкурента — в `scraper/run.py` (`BOTS`).
+
+## Структура
+
+```
+bot.py              весь бот: оплата, выдача, админка, планировщики
+scraper/            парсер цен конкурентов (Playwright)
+assets/             анимация приветствия и картинки
+docker-compose.yml  сервисы bot и scraper
+CLAUDE.md           устройство проекта, правила и подводные камни
+```
+
+Подробности по каждому механизму (наценка, пауза продаж, воронка, premium, CryptoBot, парсер) — в [`CLAUDE.md`](CLAUDE.md).

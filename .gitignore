@@ -1,6 +1,7 @@
 # секреты и данные — никогда не в репозиторий
 .env
 .env.*
+!.env.example
 data/
 scraper_data/
 comp_prices/
