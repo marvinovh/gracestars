@@ -364,7 +364,7 @@ def init_db():
     for col in ("paid_at INTEGER", "delivery_status TEXT", "resolved INTEGER DEFAULT 0", "resolution TEXT", "fail_reason TEXT", "pause_notified INTEGER DEFAULT 0", "pay_method TEXT"):
         try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
-    for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER"):
+    for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER", "log_msg_id INTEGER", "log_text TEXT"):
         try: cursor.execute(f"ALTER TABLE transactions ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS fragment_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ok INTEGER, kind TEXT, sec REAL, err TEXT)")
@@ -812,16 +812,39 @@ async def check_subscription(user_id: int) -> bool:
         return True
 
 async def log_to_group(text: str, topic_id: int = None):
+    """сообщение в группу логов; возвращает отправленное сообщение (или None)"""
     if LOG_GROUP_ID:
         try:
-            await bot.send_message(LOG_GROUP_ID, text, message_thread_id=topic_id)
+            return await bot.send_message(LOG_GROUP_ID, text, message_thread_id=topic_id)
         except Exception as e:
             logging.error(f"log group error (topic {topic_id}): {e}")
             if topic_id is not None:
                 try:
-                    await bot.send_message(LOG_GROUP_ID, text)
+                    return await bot.send_message(LOG_GROUP_ID, text)
                 except Exception as e2:
                     logging.error(f"log group fallback error: {e2}")
+    return None
+
+def attach_purchase_log(user_id: int, msg, text: str):
+    """запоминаем сообщение о продаже в логах у последней транзакции — туда потом допишется оценка покупателя"""
+    if msg is None:
+        return
+    db_query("UPDATE transactions SET log_msg_id = ?, log_text = ? WHERE id = (SELECT MAX(id) FROM transactions WHERE user_id = ?)",
+             (msg.message_id, text, user_id), commit=True)
+
+async def append_purchase_log(tx_id: int, extra: str) -> bool:
+    """дописывает строку к сообщению о продаже в логах (правкой, без нового сообщения)"""
+    row = db_query("SELECT log_msg_id, log_text FROM transactions WHERE id = ?", (tx_id,), fetchone=True)
+    if not row or not row[0] or not row[1] or not LOG_GROUP_ID:
+        return False
+    new_text = (row[1] + extra)[:4000]
+    try:
+        await bot.edit_message_text(new_text, chat_id=LOG_GROUP_ID, message_id=row[0])
+    except Exception as e:
+        logging.warning(f"не удалось дописать оценку к логу покупки {tx_id}: {e}")
+        return False
+    db_query("UPDATE transactions SET log_text = ? WHERE id = ?", (new_text, tx_id), commit=True)
+    return True
 
 async def check_bot_star_balance():
     """баланс звезд самого бота (для мишек): алерт в топик с инфо, если меньше LOW_STARS_LIMIT"""
@@ -2024,7 +2047,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
                             + discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None)
                             + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
-                await log_to_group(log_text, TOPIC_BUY)
+                attach_purchase_log(user_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
                 if bonus > 0:
                     ref_u = get_user(ref_id)
@@ -3376,7 +3399,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
                     + discount_log_line(price_rub, log_pct, log_src)
                     + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
-        await log_to_group(log_text, TOPIC_BUY)
+        attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
         if bonus > 0:
             ref_u = get_user(ref_id)
@@ -3521,8 +3544,9 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     deliver_sec = time.time() - paid_ts
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
-    await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> успешная продажа: telegram premium на {PREMIUM_NAMES[months]} для {html.escape(recipient)}.\n"
-                       f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + (FIRST_PURCHASE_LINE if is_first else ""), TOPIC_BUY)
+    plog = (f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> успешная продажа: telegram premium на {PREMIUM_NAMES[months]} для {html.escape(recipient)}.\n"
+            f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + (FIRST_PURCHASE_LINE if is_first else ""))
+    attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
     if is_first:
         await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
         await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {buyer_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
@@ -3847,11 +3871,9 @@ async def review_rate(callback: types.CallbackQuery, state: FSMContext):
     except Exception: pass
     u = get_user(callback.from_user.id)
     who = f"{callback.from_user.id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
-    log = f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка {n}/5 {stars_line} от {who}\nпокупка: {_review_item(tx)}"
-    if n <= 3:
+    await append_purchase_log(tx, f"\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5)")
+    if n <= 3:   # плохие оценки — отдельным алертом, на них нужно отреагировать
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch низкая оценка {n}/5 от {who}\nпокупка: {_review_item(tx)}", TOPIC_MAIN)
-    else:
-        await log_to_group(log, TOPIC_BUY)
 
 @dp.callback_query(F.data.regexp(r"^rvt_\d+$"))
 async def review_text_start(callback: types.CallbackQuery, state: FSMContext):
@@ -3879,8 +3901,9 @@ async def review_text_save(message: types.Message, state: FSMContext):
     await message.answer("<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> спасибо! отзыв сохранен." + (" мы разберемся и ответим вам." if row[1] <= 3 else ""), reply_markup=kb)
     u = get_user(message.from_user.id)
     who = f"{message.from_user.id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
-    await log_to_group(f"<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв {row[1]}/5 от {who}:\n<blockquote>{html.escape(txt)}</blockquote>покупка: {_review_item(row[2])}",
-                       TOPIC_MAIN if row[1] <= 3 else TOPIC_BUY)
+    await append_purchase_log(row[2], f"\n<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв:<blockquote>{html.escape(txt)}</blockquote>")
+    if row[1] <= 3:
+        await log_to_group(f"<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв {row[1]}/5 от {who}:\n<blockquote>{html.escape(txt)}</blockquote>покупка: {_review_item(row[2])}", TOPIC_MAIN)
 
 # --- бэкап базы в ежедневный отчет ---
 
