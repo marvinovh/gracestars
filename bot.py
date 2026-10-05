@@ -1,5 +1,7 @@
 import asyncio
 import math
+import gzip
+import shutil
 import logging
 import uuid
 import os
@@ -403,6 +405,7 @@ def init_db():
         )
     """)
     
+    cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
 
     default_markup = os.getenv("MARKUP_PERCENT", "20.0")
@@ -1216,6 +1219,7 @@ def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float
         f"{promo_block}"
         "<h1><tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> добро пожаловать в grace!</h1>"
         "<p><tg-emoji emoji-id='5323490746530050167'>❤</tg-emoji> только здесь вы можете быстро приобрести <b>звезды по низкой цене</b></p>"
+        + (f"<p>{reviews_badge()}</p>" if reviews_badge() else "") +
         "<table bordered>"
         "<tr><th>звезды</th><th>цена</th></tr>"
         f"{rows}"
@@ -1972,6 +1976,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
                 await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
+                asyncio.create_task(ask_review(user_id, chat_id or user_id))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
                 log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
                             + discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None)
@@ -2243,6 +2248,10 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"оплата: юkassa {n_yoo} · баланс {n_bal}" + (f" · platega/cryptobot {n_plat}" if n_plat else "") + f" · пополнений {top_n} на {_rub(top_sum)}")
     if d_n:
         L.append(f"скидок отдано: {_rub(d_sum)} в {d_n} заказах")
+    r_n, r_avg = q("SELECT COUNT(*), COALESCE(AVG(rating), 0) FROM reviews WHERE rating IS NOT NULL AND rated_at >= ? AND rated_at < ? AND user_id NOT IN " + NOT_ADMIN, (start_ts, end_ts))
+    if r_n:
+        t_avg, t_n = reviews_summary()
+        L.append(f"оценок за день: {r_n}, средняя {r_avg:.1f} · всего ★ {t_avg:.1f} ({t_n})".replace(".", ","))
 
     # состояние бота
     L.append(f"\n<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>сейчас</b>")
@@ -2273,6 +2282,7 @@ async def send_daily_report():
         logging.error(f"build_daily_report: {e}")
         return
     await log_to_group(text, TOPIC_MAIN)
+    await send_db_backup(yesterday.strftime('%d.%m.%Y'))
 
 async def daily_stats_scheduler():
     while True:
@@ -3216,6 +3226,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
+        asyncio.create_task(ask_review(buyer_id))
         
         log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
                     + discount_log_line(price_rub, log_pct, log_src)
@@ -3387,6 +3398,7 @@ async def execute_premium_delivery(event, data: dict, buyer_id: int, price: floa
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     if ok:
         sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса")
+        asyncio.create_task(ask_review(buyer_id))
         return await render_screen(event, premium_done_text(months, recipient, sec), kb)
     u = get_user(buyer_id)
     who = f"id: {buyer_id} / {html.escape(str(u[1])) if u and u[1] else 'без юзернейма'}"
@@ -3413,6 +3425,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
         sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему")
         db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
         await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
+        asyncio.create_task(ask_review(user_id, chat_id or user_id))
         logging.info(f"⏱ заказ premium #{oid}: от оплаты до выдачи {sec:.1f} с")
     else:
         u = get_user(user_id)
@@ -3612,6 +3625,162 @@ async def premium_create_invoice(event, state: FSMContext, data: dict, pay_metho
     db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?)",
              (payment.id, user_id, price, months, recipient, int(time.time()), chat_id, msg_id), commit=True)
     await state.clear()
+
+# --- отзывы и рейтинг: после выдачи просим оценку 1–5, на главном экране «★ 4,9 · 312 отзывов» ---
+
+class ReviewStates(StatesGroup):
+    text = State()
+
+REVIEW_ASK_GAP = 3 * 86400   # не спрашиваем одного человека чаще раза в 3 дня
+REVIEWS_MIN_SHOW = 5         # рейтинг на главном показываем, когда отзывов хотя бы столько
+_rev_cache = {"ts": 0.0, "val": (0.0, 0)}
+
+def ru_plural(n: int, one: str, few: str, many: str) -> str:
+    n = abs(n) % 100
+    if 11 <= n <= 14: return many
+    n %= 10
+    return one if n == 1 else few if 2 <= n <= 4 else many
+
+def reviews_summary() -> tuple[float, int]:
+    """(средняя оценка, число оценок) без админов; кэш 60 с"""
+    if time.time() - _rev_cache["ts"] < 60:
+        return _rev_cache["val"]
+    avg, n = db_query("SELECT COALESCE(AVG(rating), 0), COUNT(*) FROM reviews WHERE rating IS NOT NULL AND user_id NOT IN " + NOT_ADMIN, fetchone=True)
+    _rev_cache.update(ts=time.time(), val=(float(avg), int(n)))
+    return _rev_cache["val"]
+
+def reviews_badge() -> str:
+    avg, n = reviews_summary()
+    if n < REVIEWS_MIN_SHOW:
+        return ""
+    return f"<b>★ {avg:.1f}</b>".replace(".", ",") + f" · {n} {ru_plural(n, 'отзыв', 'отзыва', 'отзывов')}"
+
+def _review_item(tx_id: int) -> str:
+    r = db_query("SELECT stars, COALESCE(premium_months, 0), amount_rub, recipient FROM transactions WHERE id = ?", (tx_id,), fetchone=True)
+    if not r:
+        return "—"
+    what = f"premium {r[1]} мес." if r[1] else f"{r[0]} ⭐"
+    return f"{what} для {html.escape(str(r[3] or '—'))}, {r[2]:.2f} ₽"
+
+def _rating_kb(tx_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{n} ★", callback_data=f"rv_{tx_id}_{n}") for n in range(1, 6)]])
+
+async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.5):
+    """после успешной выдачи — отдельное сообщение с оценкой (не чаще раза в REVIEW_ASK_GAP)"""
+    try:
+        await asyncio.sleep(delay)
+        last = db_query("SELECT MAX(created_at) FROM reviews WHERE user_id = ?", (user_id,), fetchone=True)[0]
+        if last and time.time() - last < REVIEW_ASK_GAP:
+            return
+        tx = db_query("SELECT MAX(id) FROM transactions WHERE user_id = ?", (user_id,), fetchone=True)[0]
+        if not tx:
+            return
+        db_query("INSERT OR IGNORE INTO reviews (user_id, tx_id, created_at) VALUES (?, ?, ?)", (user_id, tx, int(time.time())), commit=True)
+        await bot.send_message(chat_id or user_id,
+                               "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>как вам покупка?</b>\n"
+                               "оцените от 1 до 5 — это займет секунду и поможет нам стать лучше.",
+                               reply_markup=_rating_kb(tx))
+    except Exception as e:
+        logging.warning(f"ask_review {user_id}: {e}")
+
+@dp.callback_query(F.data.regexp(r"^rv_\d+_[1-5]$"))
+async def review_rate(callback: types.CallbackQuery, state: FSMContext):
+    _, tx, n = callback.data.split("_")
+    tx, n = int(tx), int(n)
+    row = db_query("SELECT id, user_id, rating FROM reviews WHERE tx_id = ?", (tx,), fetchone=True)
+    if not row or row[1] != callback.from_user.id:
+        return await callback.answer("эта оценка недоступна", show_alert=True)
+    if row[2]:
+        return await callback.answer("вы уже оценили эту покупку, спасибо!", show_alert=True)
+    db_query("UPDATE reviews SET rating = ?, rated_at = ? WHERE id = ?", (n, int(time.time()), row[0]), commit=True)
+    _rev_cache["ts"] = 0.0
+    await callback.answer()
+    stars_line = "★" * n + "☆" * (5 - n)
+    if n >= 4:
+        text = f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> спасибо за оценку {stars_line}!\n\nхотите добавить пару слов? это необязательно."
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="написать отзыв", callback_data=f"rvt_{row[0]}", icon_custom_emoji_id="5323305508885539743")]])
+    else:
+        text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> спасибо за честную оценку {stars_line}.\n\n"
+                "напишите, что пошло не так — мы разберемся и ответим.")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="написать, что не так", callback_data=f"rvt_{row[0]}", icon_custom_emoji_id="5323305508885539743")],
+            [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
+        ])
+    try: await callback.message.edit_text(text, reply_markup=kb)
+    except Exception: pass
+    u = get_user(callback.from_user.id)
+    who = f"{callback.from_user.id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
+    log = f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка {n}/5 {stars_line} от {who}\nпокупка: {_review_item(tx)}"
+    if n <= 3:
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch низкая оценка {n}/5 от {who}\nпокупка: {_review_item(tx)}", TOPIC_MAIN)
+    else:
+        await log_to_group(log, TOPIC_BUY)
+
+@dp.callback_query(F.data.regexp(r"^rvt_\d+$"))
+async def review_text_start(callback: types.CallbackQuery, state: FSMContext):
+    rid = int(callback.data.split("_")[1])
+    row = db_query("SELECT user_id, rating FROM reviews WHERE id = ?", (rid,), fetchone=True)
+    if not row or row[0] != callback.from_user.id or not row[1]:
+        return await callback.answer("отзыв недоступен", show_alert=True)
+    await state.set_state(ReviewStates.text)
+    await state.update_data(review_id=rid)
+    await callback.answer()
+    try: await callback.message.edit_text("<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> напишите отзыв одним сообщением (до 500 символов):")
+    except Exception: pass
+
+@dp.message(ReviewStates.text)
+async def review_text_save(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    txt = (message.text or "").strip()[:500]
+    rid = data.get("review_id")
+    row = db_query("SELECT user_id, rating, tx_id FROM reviews WHERE id = ?", (rid,), fetchone=True) if rid else None
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    if not txt or not row or row[0] != message.from_user.id:
+        return await message.answer("не получилось сохранить отзыв — нужен обычный текст.", reply_markup=kb)
+    db_query("UPDATE reviews SET text = ? WHERE id = ?", (txt, rid), commit=True)
+    await message.answer("<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> спасибо! отзыв сохранен." + (" мы разберемся и ответим вам." if row[1] <= 3 else ""), reply_markup=kb)
+    u = get_user(message.from_user.id)
+    who = f"{message.from_user.id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
+    await log_to_group(f"<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв {row[1]}/5 от {who}:\n<blockquote>{html.escape(txt)}</blockquote>покупка: {_review_item(row[2])}",
+                       TOPIC_MAIN if row[1] <= 3 else TOPIC_BUY)
+
+# --- бэкап базы в ежедневный отчет ---
+
+def _make_db_backup(path_gz: str):
+    """консистентная копия sqlite (через backup api, без остановки бота) + gzip"""
+    tmp = path_gz[:-3]
+    src = sqlite3.connect("data/database.db")
+    dst = sqlite3.connect(tmp)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close(); src.close()
+    with open(tmp, "rb") as fi, gzip.open(path_gz, "wb") as fo:
+        shutil.copyfileobj(fi, fo)
+    os.remove(tmp)
+
+async def send_db_backup(day_label: str):
+    if not LOG_GROUP_ID:
+        return
+    path = f"/tmp/grace_db_{day_label}.db.gz"
+    try:
+        await asyncio.to_thread(_make_db_backup, path)
+        users = db_query("SELECT COUNT(*) FROM users", fetchone=True)[0]
+        orders = db_query("SELECT COUNT(*) FROM orders", fetchone=True)[0]
+        caption = (f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>бэкап базы</b> на {day_label}: {os.path.getsize(path) / 1024:.0f} КБ, "
+                   f"{users} пользователей, {orders} заказов\n<i>восстановить: распаковать (gunzip) и положить как data/database.db, затем перезапустить бота</i>")
+        doc = FSInputFile(path, filename=f"grace_db_{day_label}.db.gz")
+        try:
+            await bot.send_document(LOG_GROUP_ID, doc, caption=caption, message_thread_id=TOPIC_MAIN)
+        except Exception:
+            await bot.send_document(LOG_GROUP_ID, FSInputFile(path, filename=f"grace_db_{day_label}.db.gz"), caption=caption)
+    except Exception as e:
+        logging.error(f"send_db_backup: {e}")
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch не удалось сделать бэкап базы: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
+    finally:
+        try: os.remove(path)
+        except OSError: pass
 
 # --- умные напоминания: по частоте покупок конкретного юзера ---
 
