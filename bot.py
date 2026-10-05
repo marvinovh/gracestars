@@ -1175,16 +1175,31 @@ def home_plain_text(promo_msg: str = "") -> str:
         "<tg-emoji emoji-id='5323737599775386305'>❤️</tg-emoji> <b>новости — t.me/grace_stars</b>"
     )
 
+def _home_photo_sig() -> str:
+    st = os.stat("stars.jpg")
+    return f"{st.st_size}:{int(st.st_mtime)}"
+
 async def get_home_photo_id():
-    """file_id для stars.jpg: заливаем картинку один раз (в лог-группу или первому админу) и сразу удаляем сообщение"""
+    """file_id для stars.jpg. хранится в settings и переживает перезапуски — картинка заливается заново,
+    только если сам файл поменялся (раньше заливалась в лог-группу при каждом старте бота)"""
     if _home_photo["file_id"] or _home_photo["tried"]:
         return _home_photo["file_id"]
     _home_photo["tried"] = True
-    targets = [t for t in [LOG_GROUP_ID, *ADMIN_IDS] if t]
+    try:
+        sig = _home_photo_sig()
+    except OSError:
+        sig = ""
+    saved = _setting("home_photo_file_id")
+    if saved and _setting("home_photo_sig") == sig:
+        _home_photo["file_id"] = saved
+        return saved
+    targets = [t for t in [*ADMIN_IDS, LOG_GROUP_ID] if t]   # сначала личка админа, не группа с логами
     for target in targets:
         try:
             m = await bot.send_photo(target, FSInputFile("stars.jpg"), disable_notification=True)
             _home_photo["file_id"] = m.photo[-1].file_id
+            _set_setting("home_photo_file_id", _home_photo["file_id"])
+            _set_setting("home_photo_sig", sig)
             try: await bot.delete_message(target, m.message_id)
             except Exception: pass
             return _home_photo["file_id"]
