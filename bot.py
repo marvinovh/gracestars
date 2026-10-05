@@ -2359,8 +2359,7 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
          InlineKeyboardButton(text="premium", callback_data="premium_menu", icon_custom_emoji_id="5323623654293023163")],
         [InlineKeyboardButton(text="профиль", callback_data="profile_menu", icon_custom_emoji_id="5323623654293023163"),
          InlineKeyboardButton(text="рефералы", callback_data="ref_menu", icon_custom_emoji_id="5323449209901326661")],
-        [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657"),
-         InlineKeyboardButton(text="VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
+        [InlineKeyboardButton(text="VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
     ]
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
@@ -2471,6 +2470,7 @@ async def process_profile(callback: types.CallbackQuery):
         [InlineKeyboardButton(text="пополнить баланс", callback_data="topup_start", icon_custom_emoji_id="5323467815699655644")],
         [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
          InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
+        [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
         [InlineKeyboardButton(text="оферта", url=OFFER_URL, icon_custom_emoji_id="5323362898238551250"),
          InlineKeyboardButton(text="политика", url=POLICY_URL, icon_custom_emoji_id="5323362898238551250")],
         [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
