@@ -8,6 +8,7 @@
 - Перед правкой делать копию `bot.py` (я клал в scratchpad `bot.py.bakN`), после правки `python3 -m py_compile bot.py`.
 - Тесты логики — на **копии базы**, не на боевой: `docker exec -i grace_stars_bot sh -c 'mkdir -p /tmp/t/data && cp /app/data/database.db /tmp/t/data/ && cp /app/stars.jpg /tmp/t && cd /tmp/t && python -' <<'EOF ... EOF` (нужен флаг `-i`, `import bot` не запускает бота; `bot.init_db()` создаёт таблицы).
 - Реальные платежи/покупки/рассылки не запускать. Сообщения в группу при тестах мокать (`bot.log_to_group = fake`).
+- **После каждой крупной правки коммитить и пушить в GitHub** (`git@github.com:marvinovh/gracestars.git`, ветка `main`, deploy-ключ `~/.ssh/id_ed25519_grace` уже настроен): `cd /root/grace && git add -A && git commit -m "..." && git push`. Перед коммитом убедиться, что `.env`, `data/`, `scraper_data/`, `comp_prices/` не попали в индекс (они в `.gitignore`). Сообщение коммита по-русски, в конце `Co-Authored-By`.
 - Отвечать пользователю по-русски, коротко и честно: что сделано, что проверено, что НЕ проверено (живой Telegram вручную не открывается).
 
 ## Стиль текстов бота (требование владельца)
