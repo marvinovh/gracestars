@@ -269,6 +269,8 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN created_at INTEGER DEFAULT 0")
         cursor.execute("UPDATE users SET created_at = ? WHERE created_at = 0", (int(time.time()),))
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_notified INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN last_roulette_spin INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN fast_buy INTEGER DEFAULT 0")
@@ -2876,6 +2878,34 @@ async def process_roulette_spin(callback: types.CallbackQuery):
         await show(text_final)
     else:
         await show("<tg-emoji emoji-id='5323766320221694221'>❤️</tg-emoji> <b>увы!</b>\n\nв этот раз вам ничего не выпало. возвращайтесь завтра!")
+
+# --- уведомление «рулетка снова доступна» ---
+
+ROULETTE_NOTIFY_HOURS = range(10, 22)   # пишем только днем по москве; ночью накопленные уйдут утром
+ROULETTE_NOTIFY_LATE = 36 * 3600        # если рулетка доступна уже дольше — не напоминаем (защита от рассылки «всем» при запуске)
+
+async def roulette_ready_scheduler():
+    await asyncio.sleep(60)
+    while True:
+        try:
+            now = int(time.time())
+            if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
+                rows = db_query("SELECT user_id, last_roulette_spin FROM users WHERE last_roulette_spin > 0 AND COALESCE(roulette_notified, 0) != last_roulette_spin "
+                                "AND last_roulette_spin + 86400 <= ? AND last_roulette_spin + 86400 >= ? LIMIT 30", (now, now - ROULETTE_NOTIFY_LATE), fetchall=True)
+                kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="крутить рулетку", callback_data="roulette_menu", style="success", icon_custom_emoji_id="5323561935612980423")]])
+                for uid, spin_ts in rows:
+                    db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
+                    if block_reason(uid) is not None or roulette_discount_lock(uid):
+                        continue   # заблокирован или еще действует скидка — крутить все равно нельзя
+                    try:
+                        await bot.send_message(uid, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка снова доступна!</b>\n\n"
+                                                    "пора лудиться — крути и забирай скидку, подписку richvpn или звезды.", reply_markup=kb)
+                    except Exception as e:
+                        logging.info(f"roulette notify {uid}: {e}")
+                    await asyncio.sleep(0.05)
+        except Exception as e:
+            logging.error(f"roulette_ready_scheduler: {e}")
+        await asyncio.sleep(300)
 
 # --- покупка звезд ---
 
@@ -6444,6 +6474,7 @@ async def main():
     asyncio.create_task(wallet_watcher_scheduler())
     asyncio.create_task(flash_sale_scheduler())
     asyncio.create_task(competitor_watch_scheduler())
+    asyncio.create_task(roulette_ready_scheduler())
     asyncio.create_task(funnel_nudge_scheduler())
     asyncio.create_task(price_alert_scheduler())
     asyncio.create_task(suspicious_scheduler())
