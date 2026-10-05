@@ -774,6 +774,7 @@ def create_sub_check(user_id: int, stars: int, amount_rub: float, recipient: str
                  (user_id, stars, amount_rub, recipient, pay_type, int(time.time())), commit=True)
 
 def pass_sub_check(user_id: int):
+    sub_gates.pop(user_id, None)
     track(user_id, "sub_pass")
     db_query("UPDATE sub_checks SET status = 'passed', logged = 1 WHERE user_id = ? AND status = 'pending'", (user_id,), commit=True)
 
@@ -2530,9 +2531,9 @@ async def topup_amount(message: types.Message, state: FSMContext):
         ])
         text = (
             "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для пополнения баланса необходимо подписаться на наш новостной канал!</b>\n\n"
-            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+            "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
         )
-        return await render_screen(message, text, kb)
+        return register_sub_gate(message, await render_screen(message, text, kb), "topup")
         
     await execute_topup_creation(message, state, message.from_user.id, amount)
 
@@ -2714,15 +2715,16 @@ async def roulette_need_sub(callback: types.CallbackQuery) -> bool:
     ])
     text = (
         "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для участия в рулетке необходимо подписаться на наш новостной канал!</b>\n\n"
-        "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+        "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
     )
-    await render_screen(callback, text, kb)
+    register_sub_gate(callback, await render_screen(callback, text, kb), "roulette")
     return True
 
 @dp.callback_query(F.data == "check_sub_roulette")
 async def check_sub_roulette_handler(callback: types.CallbackQuery):
     if not await check_subscription(callback.from_user.id):
         return await callback.answer("вы еще не подписались на канал!", show_alert=True)
+    sub_gates.pop(callback.from_user.id, None)
     await process_roulette_menu(callback)
 
 @dp.callback_query(F.data == "roulette_menu")
@@ -2907,6 +2909,64 @@ async def roulette_ready_scheduler():
             logging.error(f"roulette_ready_scheduler: {e}")
         await asyncio.sleep(300)
 
+# --- автопродолжение после подписки на канал: бот сам видит подписку и продолжает с того же места ---
+
+SUB_GATE_TTL = 15 * 60          # сколько ждем подписку после показа экрана «подпишитесь»
+sub_gates: dict[int, dict] = {} # user_id -> {kind, msg (экран-заглушка), user, ts}
+
+def register_sub_gate(event, sent, kind: str):
+    """запоминаем экран «подпишитесь на канал», чтобы продолжить автоматически"""
+    if sent is not None:
+        sub_gates[event.from_user.id] = {"kind": kind, "msg": sent, "user": event.from_user, "ts": time.time()}
+    return sent
+
+async def is_subscribed_strict(user_id: int):
+    """True/False; None — не удалось проверить (тогда не продолжаем)"""
+    try:
+        m = await bot.get_chat_member(chat_id=CHANNEL_USERNAME, user_id=user_id)
+        return m.status in ("member", "administrator", "creator")
+    except Exception:
+        return None
+
+async def resume_after_sub(uid: int, g: dict):
+    kind, msg = g["kind"], g["msg"]
+    cq = types.CallbackQuery(id="auto-sub", from_user=g["user"], chat_instance="auto-sub", message=msg, data="auto_sub").as_(bot)
+    state = FSMContext(storage=dp.storage, key=StorageKey(bot_id=bot.id, chat_id=msg.chat.id, user_id=uid))
+    data = await state.get_data()
+    if kind != "roulette":
+        if fragment_paused():
+            return
+        pass_sub_check(uid)
+    logging.info(f"подписка {uid} замечена автоматически — продолжаем ({kind})")
+    if kind == "yoo" and all(k in data for k in ("final_price", "amount", "recipient", "pay_method")):
+        await execute_yoo_payment_creation(cq, state, data, data["pay_method"], user_id=uid)
+    elif kind == "internal" and all(k in data for k in ("final_price", "amount", "recipient")):
+        await execute_internal_payment(cq, state, data)
+    elif kind == "topup" and data.get("topup_amount"):
+        await execute_topup_creation(cq, state, uid, data["topup_amount"])
+    elif kind == "prem" and _prem_data_ok(data) and data.get("prem_method"):
+        await premium_dispatch(cq, state, data, data["prem_method"])
+    elif kind == "roulette":
+        await process_roulette_menu(cq)
+
+async def sub_gate_watcher():
+    while True:
+        await asyncio.sleep(3)
+        try:
+            now = time.time()
+            for uid, g in list(sub_gates.items()):
+                if now - g["ts"] > SUB_GATE_TTL:
+                    sub_gates.pop(uid, None)
+                    continue
+                if await is_subscribed_strict(uid) and sub_gates.get(uid) is g:
+                    sub_gates.pop(uid, None)
+                    try:
+                        await resume_after_sub(uid, g)
+                    except Exception as e:
+                        logging.warning(f"автопродолжение после подписки {uid}: {e}")
+        except Exception as e:
+            logging.error(f"sub_gate_watcher: {e}")
+
 # --- покупка звезд ---
 
 async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, recipient: str, discount: float = None):
@@ -2934,9 +2994,9 @@ async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, 
         ])
         text = (
             "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для быстрой покупки необходимо подписаться на наш новостной канал!</b>\n\n"
-            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+            "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
         )
-        return await render_screen(event, text, kb)
+        return register_sub_gate(event, await render_screen(event, text, kb), "yoo")
     await execute_yoo_payment_creation(event, state, order_data, "sbp", user_id=user_id)
 
 @dp.callback_query(F.data == "repeat_buy")
@@ -3098,9 +3158,9 @@ async def process_pay_internal(callback: types.CallbackQuery, state: FSMContext)
         ])
         text = (
             "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для покупки звезд необходимо подписаться на наш новостной канал!</b>\n\n"
-            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+            "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
         )
-        return await render_screen(callback, text, kb)
+        return register_sub_gate(callback, await render_screen(callback, text, kb), "internal")
 
     await execute_internal_payment(callback, state, data)
 
@@ -3163,9 +3223,9 @@ async def process_pay_yookassa(callback: types.CallbackQuery, state: FSMContext)
         ])
         text = (
             "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для перехода к оплате необходимо подписаться на наш новостной канал!</b>\n\n"
-            "подпишитесь по кнопке ниже и нажмите «проверить подписку»."
+            "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
         )
-        return await render_screen(callback, text, kb)
+        return register_sub_gate(callback, await render_screen(callback, text, kb), "yoo")
         
     await execute_yoo_payment_creation(callback, state, data, pay_method)
 
@@ -3594,7 +3654,7 @@ async def premium_pay(callback: types.CallbackQuery, state: FSMContext):
             [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_prem", icon_custom_emoji_id="5323615283401763691")],
             [InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
         ])
-        return await render_screen(callback, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для покупки premium необходимо подписаться на наш новостной канал!</b>\n\nподпишитесь по кнопке ниже и нажмите «проверить подписку».", kb)
+        return register_sub_gate(callback, await render_screen(callback, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для покупки premium необходимо подписаться на наш новостной канал!</b>\n\nподпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку».", kb), "prem")
     await premium_dispatch(callback, state, data, method)
 
 @dp.callback_query(F.data == "check_sub_prem")
@@ -6475,6 +6535,7 @@ async def main():
     asyncio.create_task(flash_sale_scheduler())
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
+    asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(funnel_nudge_scheduler())
     asyncio.create_task(price_alert_scheduler())
     asyncio.create_task(suspicious_scheduler())
