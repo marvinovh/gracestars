@@ -269,6 +269,8 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN created_at INTEGER DEFAULT 0")
         cursor.execute("UPDATE users SET created_at = ? WHERE created_at = 0", (int(time.time()),))
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN last_pay_method TEXT")
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_notified INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN last_roulette_spin INTEGER DEFAULT 0")
@@ -359,7 +361,7 @@ def init_db():
     for col in ("blocked INTEGER DEFAULT 0", "block_reason TEXT", "blocked_at INTEGER"):
         try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
-    for col in ("paid_at INTEGER", "delivery_status TEXT", "resolved INTEGER DEFAULT 0", "resolution TEXT", "fail_reason TEXT", "pause_notified INTEGER DEFAULT 0"):
+    for col in ("paid_at INTEGER", "delivery_status TEXT", "resolved INTEGER DEFAULT 0", "resolution TEXT", "fail_reason TEXT", "pause_notified INTEGER DEFAULT 0", "pay_method TEXT"):
         try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
     for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER"):
@@ -590,10 +592,10 @@ def surge_adjust_now() -> int:
         return 0
     return SURGE_PCT if time.time() < until else 0
 
-NEWBIE_MARKUP = 10.0  # фиксированная наценка для тех, у кого 0 заказов
+NEWBIE_MARKUP = 11.0  # фиксированная наценка для тех, у кого 0 заказов
 
 def newbie_markup() -> float:
-    """10% для новичков; в режиме низкого баланса кошелька действует общая защитная наценка"""
+    """фиксированная NEWBIE_MARKUP для новичков; в режиме низкого баланса кошелька действует общая защитная наценка"""
     return max(1.0, get_base_markup()) if get_low_balance_mode() else NEWBIE_MARKUP
 
 def has_fixed_markup(user_id) -> bool:
@@ -629,7 +631,8 @@ def comp_adjust_now(normal_markup: float) -> float:
         cost = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
         if not cm or cost <= 0:
             return 0.0
-        adj = ((cm - COMP_UNDERCUT) / cost - 1) * 100 - normal_markup
+        v500 = VOL_BIG_ADJ if 500 >= VOL_BIG_MIN else (VOL_SMALL_ADJ if 500 <= VOL_SMALL_MAX else 0.0)   # конкурент — цена за 500 ⭐
+        adj = ((cm - COMP_UNDERCUT) / cost - 1) * 100 - (normal_markup + v500)
         adj = max(-COMP_MAX_DOWN, min(0.0, adj))   # только вниз: если мы и так дешевле конкурента — наценку не трогаем
         floor = min(normal_markup, COMP_MIN_MARKUP)
         if normal_markup + adj < floor:
@@ -638,6 +641,26 @@ def comp_adjust_now(normal_markup: float) -> float:
     except Exception as e:
         logging.warning(f"comp_adjust_now: {e}")
         return 0.0
+
+# --- наценка от объема заказа: мелкие заказы чуть дороже, крупные чуть дешевле (новичкам не применяется) ---
+VOL_SMALL_MAX = 99     # ⭐: заказы до этого количества — «мелкие»
+VOL_SMALL_ADJ = 1.5    # п.п. к наценке мелких заказов
+VOL_BIG_MIN = 500      # ⭐: от этого количества — «крупные»
+VOL_BIG_ADJ = -1.0     # п.п. к наценке крупных заказов
+
+def volume_adj(amount: int, user_id=None) -> float:
+    if has_fixed_markup(user_id) or get_low_balance_mode():
+        return 0.0
+    if amount <= VOL_SMALL_MAX:
+        return VOL_SMALL_ADJ
+    if amount >= VOL_BIG_MIN:
+        return VOL_BIG_ADJ
+    return 0.0
+
+def volume_factor(amount: int, user_id=None) -> float:
+    """во сколько раз цена N звезд отличается от N × базовая цена 1 ⭐ (из таблицы/get_unit_price)"""
+    m = get_markup_percent(user_id)
+    return (1 + max(1.0, m + volume_adj(amount, user_id)) / 100.0) / (1 + m / 100.0)
 
 def get_markup_percent(user_id=None) -> float:
     """фактическая наценка = базовая + поправка по времени суток + надбавка за всплеск спроса + подстройка под конкурентов.
@@ -1227,7 +1250,7 @@ def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float
     last = last_purchase_stars(user_id) if user_id else None
     packs = sorted(set(LIVE_PACKS) | ({last} if last else set()))
     rows = "".join(
-        f"<tr><td>{STAR_EMOJI} {n}" + (" · ваша прошлая" if n == last and n not in LIVE_PACKS else "") + f"</td><td>{n * unit_price:.2f} ₽</td></tr>" for n in packs
+        f"<tr><td>{STAR_EMOJI} {n}" + (" · ваша прошлая" if n == last and n not in LIVE_PACKS else "") + f"</td><td>{n * unit_price * volume_factor(n, user_id):.2f} ₽</td></tr>" for n in packs
     )
     promo_block = f"<p>{promo_msg.strip()}</p>" if promo_msg.strip() else ""
     photo_block = f'<img src="tg://photo?id={HOME_PHOTO_ID}"/>' if _home_photo["file_id"] else ""
@@ -1951,6 +1974,8 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             
         paid_ts = paid_ts or time.time()
         db_query("UPDATE orders SET status = 'paid', unpaid_logged = 1, paid_at = ? WHERE id = ?", (int(paid_ts), oid), commit=True)
+        if pay_type in ("stars", "premium"):
+            remember_pay_method(user_id, (db_query("SELECT pay_method FROM orders WHERE id = ?", (oid,), fetchone=True) or [None])[0])
         if pay_type == "stars":
             track(user_id, "paid", "platega" if str(payment_id).startswith("platega:") else "cryptobot" if str(payment_id).startswith("cryptobot:") else "yookassa")
         
@@ -2273,7 +2298,7 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
 
     # состояние бота
     L.append(f"\n<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>сейчас</b>")
-    try: unit = await get_unit_price()
+    try: unit = await get_unit_price() * volume_factor(500)
     except Exception: unit = 0
     L.append(f"цена {unit:.2f} ₽/⭐ · база {get_base_markup():g}% · курс TON {float(_setting('last_ton_rub', 0) or 0):.1f} ₽")
     wal = float(_setting("last_wallet_ton", 0) or 0)
@@ -2992,7 +3017,7 @@ async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, 
         track(user_id, st_, "fast")
     if discount is None:
         discount = current_discount_info(user_id)[0]
-    price_rub = amount * (get_star_cost_ton_db() * (await get_rates())[0]) * (1 + (get_markup_percent(user_id) / 100.0))
+    price_rub = amount * (get_star_cost_ton_db() * (await get_rates())[0]) * (1 + (get_markup_percent(user_id) / 100.0)) * volume_factor(amount, user_id)
     if price_rub <= 0:
         price_rub = amount * await get_dynamic_star_price()
     if discount > 0:
@@ -3113,6 +3138,30 @@ async def process_custom_recipient(message: types.Message, state: FSMContext):
     await state.update_data(recipient=message.text.strip())
     await choose_payment_method(message, state, message.from_user.id)
 
+def remember_pay_method(user_id: int, method):
+    if method:
+        db_query("UPDATE users SET last_pay_method = ? WHERE user_id = ?", (method, user_id), commit=True)
+
+def payment_method_rows(user_id: int, balance: float, price: float, cb) -> list:
+    """кнопки способов оплаты; способ, которым человек платил в прошлый раз, — первым и зеленым (по умолчанию СБП)"""
+    money, card = "5323467815699655644", "5323799404354776679"
+    items = []
+    if balance >= price:
+        items.append(("internal", f"списать с баланса ({balance:.2f} руб.)", money))
+    items += [("sbp", "оплатить через СБП", money), ("bank_card", "оплатить картой РФ", card)]
+    if PLATEGA_ENABLED:
+        items += [("platega_crypto", "оплатить криптой", money), ("platega_card", "иностранной картой", card)]
+    if CRYPTOBOT_ENABLED:
+        items.append(("cryptobot", "оплатить через cryptobot", money))
+    row = db_query("SELECT last_pay_method FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    last = row[0] if row and row[0] else None
+    fav = last if last in [m for m, _, _ in items] else "sbp"
+    items.sort(key=lambda x: x[0] != fav)   # стабильная сортировка: любимый — наверх, остальные в прежнем порядке
+    rows = []
+    for m, text, icon in items:
+        rows.append([InlineKeyboardButton(text=text, callback_data=cb(m), icon_custom_emoji_id=icon, **({"style": "success"} if m == fav else {}))])
+    return rows
+
 async def choose_payment_method(event, state: FSMContext, user_id: int):
     track(user_id, "recipient")
     data = await state.get_data()
@@ -3123,7 +3172,7 @@ async def choose_payment_method(event, state: FSMContext, user_id: int):
     
     current_star_cost_ton = get_star_cost_ton_db()
     ton_rub_rate, _ = await get_rates()
-    price_rub = amount * (current_star_cost_ton * ton_rub_rate) * (1 + (get_markup_percent(user_id) / 100.0)) if ton_rub_rate > 0 else amount * await get_dynamic_star_price()
+    price_rub = (amount * (current_star_cost_ton * ton_rub_rate) * (1 + (get_markup_percent(user_id) / 100.0)) if ton_rub_rate > 0 else amount * await get_dynamic_star_price()) * volume_factor(amount, user_id)
     
     discount_txt = ""
     if discount > 0: 
@@ -3132,17 +3181,7 @@ async def choose_payment_method(event, state: FSMContext, user_id: int):
 
     await state.update_data(final_price=price_rub)
     
-    kb_buttons = []
-    if balance >= price_rub:
-        kb_buttons.append([InlineKeyboardButton(text=f"списать с баланса ({balance:.2f} руб.)", callback_data="pay_internal", icon_custom_emoji_id="5323467815699655644")])
-    
-    kb_buttons.append([InlineKeyboardButton(text="оплатить через СБП", callback_data="pay_yoo_sbp", style="success", icon_custom_emoji_id="5323467815699655644")])
-    kb_buttons.append([InlineKeyboardButton(text="оплатить картой РФ", callback_data="pay_yoo_bank_card", icon_custom_emoji_id="5323799404354776679")])
-    if PLATEGA_ENABLED:
-        kb_buttons.append([InlineKeyboardButton(text="оплатить криптой", callback_data="pay_yoo_platega_crypto", icon_custom_emoji_id="5323467815699655644"),
-                           InlineKeyboardButton(text="иностранной картой", callback_data="pay_yoo_platega_card", icon_custom_emoji_id="5323799404354776679")])
-    if CRYPTOBOT_ENABLED:
-        kb_buttons.append([InlineKeyboardButton(text="оплатить через cryptobot", callback_data="pay_yoo_cryptobot", icon_custom_emoji_id="5323467815699655644")])
+    kb_buttons = payment_method_rows(user_id, balance, price_rub, lambda m: "pay_internal" if m == "internal" else f"pay_yoo_{m}")
     kb_buttons.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
     
     text = (
@@ -3205,6 +3244,7 @@ async def execute_internal_payment(callback: types.CallbackQuery, state: FSMCont
     eff_pct, eff_src = current_discount_info(callback.from_user.id)
     flash_wins = bool(eff_src and str(eff_src).startswith("акция"))  # скидка по акции не «сжигает» личную скидку
     track(callback.from_user.id, "invoice", "balance"); track(callback.from_user.id, "paid", "balance")
+    remember_pay_method(callback.from_user.id, "internal")
     if flash_wins:
         db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (data['final_price'], callback.from_user.id), commit=True)
     else:
@@ -3292,8 +3332,8 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
     
     track(user_id, "invoice", pay_method)
     d_pct, d_src = current_discount_info(user_id)
-    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?)",
-             (payment.id, user_id, price_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src), commit=True)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?)",
+             (payment.id, user_id, price_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src, pay_method), commit=True)
     await state.clear()
 
 @dp.callback_query(F.data == "check_payment")
@@ -3629,16 +3669,7 @@ async def premium_choose_payment(event, state: FSMContext, user_id: int):
     await state.update_data(prem_price=price)
     user = get_user(user_id)
     balance = user[2] if user else 0
-    rows = []
-    if balance >= price:
-        rows.append([InlineKeyboardButton(text=f"списать с баланса ({balance:.2f} руб.)", callback_data="pprem_internal", icon_custom_emoji_id="5323467815699655644")])
-    rows.append([InlineKeyboardButton(text="оплатить через СБП", callback_data="pprem_sbp", style="success", icon_custom_emoji_id="5323467815699655644")])
-    rows.append([InlineKeyboardButton(text="оплатить картой РФ", callback_data="pprem_bank_card", icon_custom_emoji_id="5323799404354776679")])
-    if PLATEGA_ENABLED:
-        rows.append([InlineKeyboardButton(text="оплатить криптой", callback_data="pprem_platega_crypto", icon_custom_emoji_id="5323467815699655644"),
-                     InlineKeyboardButton(text="иностранной картой", callback_data="pprem_platega_card", icon_custom_emoji_id="5323799404354776679")])
-    if CRYPTOBOT_ENABLED:
-        rows.append([InlineKeyboardButton(text="оплатить через cryptobot", callback_data="pprem_cryptobot", icon_custom_emoji_id="5323467815699655644")])
+    rows = payment_method_rows(user_id, balance, price, lambda m: f"pprem_{m}")
     rows.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
     text = (f"<b>подтверждение заказа</b>\n\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['prem_recipient'])}\n"
@@ -3698,6 +3729,7 @@ async def premium_pay_balance(callback: types.CallbackQuery, state: FSMContext, 
         return await callback.answer("недостаточно средств на балансе!", show_alert=True)
     paid_ts = time.time()
     track(uid, "premium_paid", "balance")
+    remember_pay_method(uid, "internal")
     db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid), commit=True)
     kb = _back_kb("start_menu", "в меню")
     notice = asyncio.create_task(render_screen(callback, progress_text(order_what("premium", data['prem_months'], data['prem_recipient']), 3, "оплата с баланса получена — подключаем premium", sending_note("premium")), kb))
@@ -3727,8 +3759,8 @@ async def premium_create_invoice(event, state: FSMContext, data: dict, pay_metho
     chat_id = sent.chat.id if sent else user_id
     msg_id = sent.message_id if sent else 0
     track(user_id, "premium_invoice", pay_method)
-    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?)",
-             (payment.id, user_id, price, months, recipient, int(time.time()), chat_id, msg_id), commit=True)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?, ?)",
+             (payment.id, user_id, price, months, recipient, int(time.time()), chat_id, msg_id, pay_method), commit=True)
     await state.clear()
 
 # --- отзывы и рейтинг: после выдачи просим оценку 1–5, на главном экране «★ 4,9 · 312 отзывов» ---
@@ -4063,7 +4095,7 @@ def _ago(sec: int) -> str:
     return f"{sec // 60} мин" if sec < 3600 else f"{sec // 3600} ч"
 
 async def competitors_text() -> str:
-    ours = await get_unit_price()
+    ours = await get_unit_price() * volume_factor(500)   # конкуренты сравниваются по цене заказа на 500 ⭐
     rows = {h: (p, t) for h, p, t in db_query("SELECT handle, price, updated_at FROM competitors", fetchall=True)}
     autos = load_auto_prices()
     now = int(time.time())
@@ -4246,7 +4278,7 @@ async def price_alert_scheduler():
 INLINE_PACKS = (50, 100, 200, 300, 500, 1000)
 
 def _inline_card(n: int, unit: float) -> types.InlineQueryResultArticle:
-    price = n * unit
+    price = n * unit * volume_factor(n)
     return types.InlineQueryResultArticle(
         id=f"p{n}",
         title=f"{n} ⭐ — {price:.2f} ₽",
@@ -4863,6 +4895,10 @@ CFG_FIELDS = {
     "LOW_STARS_LIMIT": ("алерт, если звезд на балансе бота меньше", int, 0, 10000, 1, "⭐", "limits"),
     "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька меньше", int, 1, 60, 1, "дн", "limits"),
     "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
+    "VOL_SMALL_MAX": ("мелкий заказ: до скольки звезд", int, 50, 1000, 1, "⭐", "markup"),
+    "VOL_SMALL_ADJ": ("мелкий заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
+    "VOL_BIG_MIN": ("крупный заказ: от скольки звезд", int, 100, 100000, 1, "⭐", "markup"),
+    "VOL_BIG_ADJ": ("крупный заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
     "COMP_ADJ_ON": ("подстройка под конкурентов (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
     "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
     "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
@@ -4917,6 +4953,7 @@ def cfg_validate(name: str, text: str):
     if cur["MAX_STARS"] <= cur["MIN_STARS"]: return None, "максимум звезд должен быть больше минимума"
     if cur["MAX_TOPUP"] <= cur["MIN_TOPUP"]: return None, "максимум пополнения должен быть больше минимума"
     if cur["STREAK_DISCOUNT_DAYS"] <= cur["STREAK_SPIN_DAYS"]: return None, "дней до скидки должно быть больше, чем до спина"
+    if cur["VOL_BIG_MIN"] <= cur["VOL_SMALL_MAX"]: return None, "порог крупного заказа должен быть больше порога мелкого"
     return val, None
 
 def cfg_save(name: str, val):
