@@ -561,6 +561,13 @@ def _when(ts) -> str:
     months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
     return f"{d.day} {months[d.month - 1]}"
 
+async def gift_alerts_api(request):
+    uid = uid_of(request)
+    if request.method == "POST":
+        new = 0 if B.gift_alerts_on(uid) else 1
+        B.db_query("UPDATE users SET gift_alerts = ? WHERE user_id = ?", (new, uid), commit=True)
+    return ok(on=B.gift_alerts_on(uid))
+
 async def profile(request):
     uid = uid_of(request)
     u = request["user"]
@@ -591,7 +598,7 @@ async def profile(request):
                       "when": _when(it["ts"]), "st": st, "kind": it["kind"], "tx": it.get("tx")})
     streak = B.current_streak(uid)
     return ok(first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
-              balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
+              gift_alerts=B.gift_alerts_on(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL,
               support_url="https://t.me/gracebot_support")
 
@@ -1316,6 +1323,8 @@ def make_app() -> web.Application:
     r.add_post("/api/pay", U(pay))
     r.add_get("/api/order/{ref}", U(order_status))
     r.add_get("/api/review/offer", U(review_offer_api))
+    r.add_get("/api/gift-alerts", U(gift_alerts_api))
+    r.add_post("/api/gift-alerts", U(gift_alerts_api))
     r.add_post("/api/review", U(review_rate_api))
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))

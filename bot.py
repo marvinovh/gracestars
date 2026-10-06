@@ -347,6 +347,8 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN gift_alerts INTEGER DEFAULT 0")  # 1 — подписан на «радар новых подарков»
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN home_mode TEXT")  # 'lite' — без rich-сообщений, черновиков и live-правок (на части клиентов android/windows они роняют telegram)
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN via TEXT")  # 'miniapp' — заказ из мини-аппа, иначе бот
@@ -2783,11 +2785,13 @@ async def process_profile(callback: types.CallbackQuery):
         f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>приведено друзей:</b> {user[6]}\n{discount_txt}\n"
         f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>серия покупок:</b> {current_streak(callback.from_user.id)} дн. подряд\n"
         f"{STREAK_SPIN_DAYS} дня подряд — бонусный спин рулетки, {STREAK_DISCOUNT_DAYS} дней подряд — скидка {STREAK_DISCOUNT_PCT}%\n\n"
-        f"<tg-emoji emoji-id='5323573209902130357'>❤️</tg-emoji> <b>быстрая покупка:</b> функция активирует возможность просто отправлять боту число от 50 в чат — бот сразу пришлет счет СБП на оплату, и после оплаты звезды отправятся автоматически (нажимать «проверить» не нужно)."
+        f"<tg-emoji emoji-id='5323573209902130357'>❤️</tg-emoji> <b>быстрая покупка:</b> функция активирует возможность просто отправлять боту число от 50 в чат — бот сразу пришлет счет СБП на оплату, и после оплаты звезды отправятся автоматически (нажимать «проверить» не нужно).\n\n"
+        f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> бот напишет сразу, как telegram выпустит новый подарок — пока его не раскупили."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"{fb_mark} быстрая покупка", callback_data="toggle_fast_buy")],
         [InlineKeyboardButton(text="пополнить баланс", callback_data="topup_start", icon_custom_emoji_id="5323467815699655644")],
+        [InlineKeyboardButton(text=("✅" if gift_alerts_on(callback.from_user.id) else "❌") + " радар новых подарков", callback_data="toggle_gift_alerts")],
         [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
          InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
         [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
@@ -5017,6 +5021,99 @@ async def funnel_nudge_scheduler():
         except Exception as e:
             logging.error(f"funnel_nudge_scheduler error: {e}")
 
+# --- радар новых подарков telegram: бот видит новый подарок раньше, чем о нем узнают в чатах, и зовет подписанных покупать звезды ---
+
+GIFT_RADAR_INTERVAL = 60
+
+def gift_amount(star_count: int) -> int:
+    """сколько звезд предложить купить под подарок: не меньше минимального заказа"""
+    return max(MIN_STARS, int(star_count or 0))
+
+async def _gift_alert_text(g: dict) -> tuple[str, "InlineKeyboardMarkup"]:
+    price = int(g.get("star_count") or 0)
+    amt = gift_amount(price)
+    limit = ""
+    if g.get("total_count"):
+        limit = f"\nлимитированный: всего {g['total_count']}" + (f", осталось {g['remaining_count']}" if g.get("remaining_count") is not None else "")
+    note = f"\n(минимальная покупка у нас — {MIN_STARS} ⭐)" if price < MIN_STARS else ""
+    ce = (g.get("sticker") or {}).get("custom_emoji_id")   # стикер подарка — кастомный эмодзи: стикером его отправить нельзя, показываем в тексте
+    icon = f"<tg-emoji emoji-id='{ce}'>🎁</tg-emoji>" if ce else "<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji>"
+    text = (f"{icon} <b>вышел новый подарок!</b>\n\n"
+            f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена: <b>{price} ⭐</b>{limit}{note}\n"
+            "новые подарки раскупают за минуты — успейте пополнить звезды.")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"купить {amt}⭐", url=f"https://t.me/{BOT_USERNAME}?start=buy_{amt}", style="success", icon_custom_emoji_id="5323490746530050167")],
+        [InlineKeyboardButton(text="отключить радар", callback_data="toggle_gift_alerts", icon_custom_emoji_id="5323458882167676451")],
+    ])
+    return text, kb
+
+async def send_gift_alerts(new_gifts: list) -> tuple[int, int]:
+    """рассылка подписанным (gift_alerts = 1, не заблокированным); возвращает (отправлено, всего)"""
+    rows = db_query("SELECT user_id FROM users WHERE gift_alerts = 1 AND COALESCE(blocked, 0) = 0", fetchall=True) or []
+    ids = [r[0] for r in rows]
+    sent = 0
+    for g in new_gifts:
+        text, kb = await _gift_alert_text(g)
+        async def one(uid):
+            try:
+                await bot.send_message(uid, text, reply_markup=kb)
+                return True
+            except Exception as e:
+                low = str(e).lower()
+                if "blocked" in low or "deactivated" in low or "chat not found" in low:
+                    db_query("UPDATE users SET gift_alerts = 0 WHERE user_id = ?", (uid,), commit=True)
+                return False
+        for i in range(0, len(ids), 20):
+            res = await asyncio.gather(*(one(u) for u in ids[i:i + 20]))
+            sent += sum(res)
+            await asyncio.sleep(1)
+    return sent, len(ids)
+
+async def check_new_gifts():
+    res, err = await tg_api("getAvailableGifts", {})
+    if err or not res:
+        logging.warning(f"getAvailableGifts: {err}")
+        return
+    gifts = res.get("gifts", [])
+    ids = [str(g["id"]) for g in gifts]
+    raw = _setting("known_gifts", "")
+    if not raw:   # первый запуск: запоминаем текущий список, никого не оповещаем
+        _set_setting("known_gifts", json.dumps(ids))
+        return
+    known = set(json.loads(raw))
+    new = [g for g in gifts if str(g["id"]) not in known]
+    if not new:
+        return
+    _set_setting("known_gifts", json.dumps(sorted(known | set(ids))))
+    sent, total = await send_gift_alerts(new)
+    names = ", ".join(f"{g.get('star_count')} ⭐" for g in new)
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> вышло новых подарков: {len(new)} ({names}). оповещено {sent} из {total} подписанных.", TOPIC_MAIN)
+
+async def gift_radar_scheduler():
+    while True:
+        try:
+            await check_new_gifts()
+        except Exception as e:
+            logging.error(f"gift_radar: {e}")
+        await asyncio.sleep(GIFT_RADAR_INTERVAL)
+
+def gift_alerts_on(user_id: int) -> bool:
+    r = db_query("SELECT gift_alerts FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return bool(r and r[0])
+
+@dp.callback_query(F.data == "toggle_gift_alerts")
+async def process_toggle_gift_alerts(callback: types.CallbackQuery):
+    if not get_user(callback.from_user.id):
+        return await callback.answer("нажмите /start", show_alert=True)
+    new = 0 if gift_alerts_on(callback.from_user.id) else 1
+    db_query("UPDATE users SET gift_alerts = ? WHERE user_id = ?", (new, callback.from_user.id), commit=True)
+    await callback.answer("радар подарков включен" if new else "радар подарков выключен")
+    if callback.message.text and "вышел новый подарок" in callback.message.text:
+        try: await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception: pass
+        return
+    await process_profile(callback)
+
 # --- проблемные заказы: оплачено, но звезды не выданы ---
 
 def problems_btn(text: str) -> InlineKeyboardButton:
@@ -6952,6 +7049,7 @@ async def main():
     asyncio.create_task(roulette_ready_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
+    asyncio.create_task(gift_radar_scheduler())
     try:
         await webapp_api.start(sys.modules[__name__])
     except Exception as e:
