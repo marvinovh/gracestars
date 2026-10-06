@@ -1,0 +1,171 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+.nv:hover{background:rgba(255,255,255,0.05);color:#FFFFFF}
+.tr:hover{background:rgba(255,255,255,0.03)}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(900%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.45}50%{opacity:1}}
+@keyframes draw{from{stroke-dashoffset:2000}to{stroke-dashoffset:0}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.sh{animation:sh 5s ease-in-out infinite}
+.pl{animation:pl 2s ease-in-out infinite}
+.draw{stroke-dasharray:2000;animation:draw 2.2s ease-out both}
+.grow{transform-origin:left center;animation:grow .9s cubic-bezier(.2,.9,.3,1) both}
+.fade{animation:fade 1.2s ease-out both}
+@media (prefers-reduced-motion:reduce){.sh,.pl,.draw,.grow,.fade{animation:none}}
+</style>
+<div style="min-height: 100vh; display: flex; flex-wrap: wrap; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF8C27" stop-opacity="0.35"/><stop offset="1" stop-color="#FF8C27" stop-opacity="0"/></linearGradient></defs></svg>
+
+<aside style="flex: 1 1 248px; max-width: 100%; box-sizing: border-box; padding: 20px 16px; border-right: 0.5px solid rgba(255,255,255,0.06); background: #0C0B0E; display: flex; flex-direction: column; gap: 22px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 4px">
+<span style="width: 38px; height: 36px; border-radius: 11px; overflow: hidden; flex: none; box-shadow: 0 6px 18px rgba(255,140,39,0.45)"><img src="/assets/logo.png" alt="Grace" style="width: 100%; height: 100%; object-fit: cover; transform: scale(1.08)"></span>
+<span style="display: flex; flex-direction: column; line-height: 1.15"><span style="font-size: 16px; font-weight: 700">Grace Stars</span><span style="font-size: 12px; color: #FFA53A; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em">админ-панель</span></span>
+</div>
+<nav aria-label="Разделы админки" style="display: flex; flex-direction: column; gap: 4px">
+<a href="Dashboard.dc.html" aria-current="page" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; background: linear-gradient(135deg, rgba(255,140,39,0.22), rgba(252,184,37,0.08)); box-shadow: inset 0 0 0 0.5px rgba(255,190,110,0.4); color: #FFC46B; text-decoration: none; font-size: 15px; font-weight: 700"><svg width="20" height="20" viewBox="0 0 24 24" fill="rgba(255,140,39,0.3)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="4" height="8" rx="1.2"/><rect x="10" y="7" width="4" height="13" rx="1.2"/><rect x="16" y="4" width="4" height="16" rx="1.2"/></svg>Сводка</a>
+<a class="nv" href="Orders.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Заказы<template data-if="sbHasProb"><span style="margin-left: auto; min-width: 22px; height: 22px; padding: 0 7px; box-sizing: border-box; border-radius: 11px; background: rgba(255,105,97,0.2); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{sbProb}}</span></template></a>
+<a class="nv" href="Clients.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>Клиенты</a>
+<a class="nv" href="Marketing.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>Маркетинг</a>
+<a class="nv" href="Settings.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
+</nav>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<span style="display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: {{sbSalesFg}}"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: {{sbSalesDot}}"></span>{{sbSalesText}}</span>
+<span style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Кошелёк</span><span style="font-weight: 700">{{sbWallet}} TON</span></span>
+<span style="height: 5px; border-radius: 3px; background: #221F26; overflow: hidden"><span style="display: block; width: {{sbWalletPct}}; transition: width .6s; height: 100%; background: linear-gradient(90deg, #FF8C27, #FCB825)"></span></span>
+<span style="font-size: 12px; color: {{sbRunColor}}">{{sbRunway}}</span>
+</div>
+<div style="margin-top: auto; display: flex; flex-direction: column; gap: 8px">
+<a class="nv" href="../Main.dc.html" style="height: 40px; border-radius: 12px; padding: 0 12px; display: flex; align-items: center; gap: 10px; color: #C9C3CC; text-decoration: none; font-size: 14px; font-weight: 600"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>В магазин</a>
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 4px 0; border-top: 0.5px solid rgba(255,255,255,0.06)">
+<span style="width: 34px; height: 34px; border-radius: 17px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-weight: 700; display: flex; align-items: center; justify-content: center">{{sbInitial}}</span>
+<span style="display: flex; flex-direction: column; line-height: 1.2"><span style="font-size: 14px; font-weight: 700">{{sbName}}</span><span style="font-size: 12px; color: #9A949E">администратор · <a href="#" onClick="{{logout}}" style="color: #FFA53A; text-decoration: none">выйти</a></span></span>
+</div>
+</div>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; position: relative; overflow: hidden; padding: 28px 32px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div style="position: absolute; right: -160px; top: -200px; width: 560px; height: 560px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.16), rgba(255,140,39,0) 68%); pointer-events: none"></div>
+
+<div style="position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 14px">
+<div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 2px"><h1 style="margin: 0; font-size: 30px; font-weight: 700">Сводка</h1><span style="font-size: 14px; color: #9A949E">{{dateLine}}</span></div>
+<div style="display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06)">
+<template data-for="periods" data-as="p"><button type="button" onClick="{{p.pick}}" style="height: 34px; padding: 0 14px; border-radius: 10px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">{{p.label}}</button></template>
+</div>
+<button type="button" onClick="{{fund}}" style="height: 42px; padding: 0 18px; border-radius: 21px; border: 0; background: rgba(255,140,39,0.16); color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap">Пополнить баланс бота ★</button>
+</div>
+
+<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px">
+<div style="position: relative; overflow: hidden; border-radius: 22px; padding: 16px 18px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; flex-direction: column; gap: 4px; box-shadow: 0 18px 44px rgba(255,140,39,0.3)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 40px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.4), rgba(255,255,255,0))"></span>
+<span style="position: relative; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7">Чистая прибыль</span>
+<span style="position: relative; font-size: 28px; font-weight: 700; letter-spacing: -0.02em">{{k.profit}}</span>
+<span style="position: relative; font-size: 12px; font-weight: 700">{{k.profitDelta}}</span>
+</div>
+<template data-for="kpis" data-as="t">
+<div style="border-radius: 22px; padding: 16px 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; color: #9A949E; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em">{{t.label}}</span>
+<span style="font-size: 26px; font-weight: 700; letter-spacing: -0.02em">{{t.value}}</span>
+<span style="font-size: 12px; color: {{t.subColor}}; font-weight: 600">{{t.sub}}</span>
+</div>
+</template>
+</div>
+
+<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px">
+
+<div style="grid-column: 1 / -1; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap"><span style="font-size: 17px; font-weight: 700">Выручка и прибыль</span><span style="display: flex; gap: 14px; font-size: 12px; color: #9A949E"><span style="display: flex; align-items: center; gap: 6px"><span style="width: 10px; height: 3px; border-radius: 2px; background: #FF8C27"></span>оборот</span><span style="display: flex; align-items: center; gap: 6px"><span style="width: 10px; height: 3px; border-radius: 2px; background: #FFE29A"></span>прибыль</span></span></div>
+<div style="display: flex; gap: 10px">
+<div style="display: flex; flex-direction: column; justify-content: space-between; font-size: 11px; color: #6F6A73; height: 220px; text-align: right"><span>{{ax.a}}</span><span>{{ax.b}}</span><span>{{ax.c}}</span><span>0</span></div>
+<div style="flex: 1; min-width: 0; position: relative; height: 220px">
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between"><span style="height: 0.5px; background: rgba(255,255,255,0.06)"></span><span style="height: 0.5px; background: rgba(255,255,255,0.06)"></span><span style="height: 0.5px; background: rgba(255,255,255,0.06)"></span><span style="height: 0.5px; background: rgba(255,255,255,0.1)"></span></div>
+<svg viewBox="0 0 700 220" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%">
+<path class="fade" d="{{areaD}}" fill="url(#area)"/>
+<path class="draw" d="{{lineD}}" fill="none" stroke="#FF8C27" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+<path class="draw" d="{{profitD}}" fill="none" stroke="#FFE29A" stroke-width="2" stroke-dasharray="4 4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+</svg>
+</div>
+</div>
+<div style="display: flex; justify-content: space-between; padding-left: 40px; font-size: 11px; color: #6F6A73"><template data-for="xl" data-as="x"><span>{{x}}</span></template></div>
+</div>
+
+<div style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: baseline; justify-content: space-between"><span style="font-size: 17px; font-weight: 700">Цена</span><a href="Settings.dc.html" style="font-size: 13px; font-weight: 700; text-decoration: none">Настроить</a></div>
+<span style="font-size: 30px; font-weight: 700; background: linear-gradient(135deg, #FF8C27, #FCB825); -webkit-background-clip: text; background-clip: text; color: transparent">{{price}} ₽ / ★</span>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span>Наценка сейчас</span><span style="font-weight: 700">{{markup}}%</span></div>
+<div style="display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px"><span class="grow" style="flex: {{fb}}; background: #FF8C27"></span><span class="grow" style="flex: {{fh}}; background: #FCB825"></span><span class="grow" style="flex: {{fs}}; background: #FFE29A"></span></div>
+<div style="display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #C9C3CC">
+<span style="height: 24px; padding: 0 9px; border-radius: 12px; background: #221F26; display: flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #FF8C27"></span>{{chBase}}</span>
+<span style="height: 24px; padding: 0 9px; border-radius: 12px; background: #221F26; display: flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #FCB825"></span>{{chHour}}</span>
+<span style="height: 24px; padding: 0 9px; border-radius: 12px; background: #221F26; display: flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #FFE29A"></span>{{chSurge}}</span>
+<span style="height: 24px; padding: 0 9px; border-radius: 12px; background: #221F26; display: flex; align-items: center">{{chComp}}</span>
+</div>
+<span style="font-size: 12px; color: #9A949E">{{newbieText}}</span>
+<div style="height: 0.5px; background: rgba(255,255,255,0.08)"></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span style="color: #9A949E">Себестоимость ★</span><span>{{cost}} ₽</span></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span style="color: #9A949E">Fragment</span><span>{{frag}}</span></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span style="color: #9A949E">Курс TON</span><span>{{tonRub}} ₽</span></div>
+</div>
+
+<div style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: baseline; justify-content: space-between"><span style="font-size: 17px; font-weight: 700">Воронка продаж</span><span style="font-size: 13px; color: #9A949E">старт → оплата <b style="color: #FFC46B">{{conv}}</b></span></div>
+<template data-for="funnel" data-as="f">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; gap: 8px; font-size: 13px"><span style="flex: 1; color: {{f.lc}}">{{f.name}}</span><span style="font-weight: 700">{{f.n}}</span><span style="width: 38px; text-align: right; color: {{f.cc}}; font-weight: 700">{{f.conv}}</span></div>
+<div style="height: 7px; border-radius: 4px; background: #221F26; overflow: hidden"><div class="grow" style="width: {{f.w}}; height: 100%; border-radius: 4px; background: {{f.bar}}; animation-delay: {{f.d}}"></div></div>
+</div>
+</template>
+<span style="font-size: 12px; color: #FF8A84; line-height: 1.4">Больше всего теряем: «{{worst}}»</span>
+</div>
+
+<div style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 16px">
+<span style="font-size: 17px; font-weight: 700">Скорость выдачи</span>
+<div style="display: flex; align-items: center; gap: 18px">
+<div style="position: relative; width: 104px; height: 104px; flex: none">
+<svg width="104" height="104" viewBox="0 0 104 104"><circle cx="52" cy="52" r="44" fill="none" stroke="#221F26" stroke-width="10"/><circle class="draw" cx="52" cy="52" r="44" fill="none" stroke="url(#gsg)" stroke-width="10" stroke-linecap="round" stroke-dasharray="276.5" stroke-dashoffset="{{dash}}" transform="rotate(-90 52 52)" style="animation: none; transition: stroke-dashoffset .9s cubic-bezier(.2,.9,.3,1)"/></svg>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center"><span style="font-size: 24px; font-weight: 700">{{median}}</span><span style="font-size: 11px; color: #9A949E">медиана</span></div>
+</div>
+<div style="flex: 1; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+<div style="display: flex; justify-content: space-between"><span style="color: #9A949E">Среднее</span><b>{{avg}}</b></div>
+<div style="display: flex; justify-content: space-between"><span style="color: #9A949E">95% быстрее</span><b>{{p95}}</b></div>
+<div style="display: flex; justify-content: space-between"><span style="color: #9A949E">Fragment успешно</span><b style="color: #4CE06A">{{okPct}}</b></div>
+</div>
+</div>
+<div style="display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px"><span class="grow" style="flex: {{f1}}; background: #32D74B"></span><span class="grow" style="flex: {{f2}}; background: #FCB825"></span><span class="grow" style="flex: {{f3}}; background: #FF6961"></span></div>
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #9A949E"><span>до 30 с · {{p1}}</span><span>до 2 мин · {{p2}}</span><span>дольше · {{p3}}</span></div>
+</div>
+
+<div style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,105,97,0.3); padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: baseline; justify-content: space-between"><span style="font-size: 17px; font-weight: 700">Проблемные заказы</span><span style="min-width: 24px; height: 24px; padding: 0 8px; box-sizing: border-box; border-radius: 12px; background: rgba(255,105,97,0.2); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{probN}}</span></div>
+<template data-for="probs" data-as="p"><a href="Orders.dc.html?sel={{p.id}}" class="tr" style="border-radius: 14px; padding: 10px 12px; background: rgba(255,105,97,0.06); display: flex; flex-direction: column; gap: 3px; color: #FFFFFF; text-decoration: none"><span style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 700"><span>#{{p.id}} · {{p.item}} → {{p.to}}</span><span>{{p.sum}} ₽</span></span><span style="font-size: 12px; color: #FF8A84">{{p.reason}} · {{p.ago}}</span></a></template><template data-if="noProbs"><div style="border-radius: 14px; padding: 12px; background: rgba(50,215,75,0.06); color: #4CE06A; font-size: 14px; font-weight: 700">Все оплаченные заказы выданы</div></template>
+<span style="font-size: 12px; color: #9A949E; line-height: 1.4">Перед повторной выдачей уточните у получателя, что звёзды не дошли.</span>
+</div>
+
+</div>
+
+<div style="position: relative; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 10px"><span style="font-size: 17px; font-weight: 700">Последние заказы</span><a href="Orders.dc.html" style="font-size: 13px; font-weight: 700; text-decoration: none">Все заказы →</a></div>
+<div style="overflow-x: auto">
+<table style="width: 100%; min-width: 760px; border-collapse: collapse; font-size: 14px">
+<thead><tr style="color: #9A949E; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; text-align: left"><th style="padding: 10px 20px; font-weight: 700">Заказ</th><th style="padding: 10px; font-weight: 700">Покупатель</th><th style="padding: 10px; font-weight: 700">Товар</th><th style="padding: 10px; font-weight: 700">Оплата</th><th style="padding: 10px; font-weight: 700; text-align: right">Сумма</th><th style="padding: 10px 20px; font-weight: 700">Статус</th></tr></thead>
+<tbody>
+<template data-for="recent" data-as="o">
+<tr class="tr" style="border-top: 0.5px solid rgba(255,255,255,0.06)">
+<td style="padding: 12px 20px; color: #9A949E; font-family: ui-monospace, 'SF Mono', monospace">#{{o.id}}</td>
+<td style="padding: 12px 10px; font-weight: 700">{{o.user}}</td>
+<td style="padding: 12px 10px">{{o.item}}</td>
+<td style="padding: 12px 10px; color: #C9C3CC">{{o.pay}}</td>
+<td style="padding: 12px 10px; text-align: right; font-weight: 700">{{o.sum}} ₽</td>
+<td style="padding: 12px 20px"><span style="height: 24px; padding: 0 10px; border-radius: 12px; background: {{o.tint}}; color: {{o.color}}; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; white-space: nowrap">{{o.status}}</span></td>
+</tr>
+</template>
+</tbody>
+</table>
+</div>
+</div>
+
+</main>
+</div>

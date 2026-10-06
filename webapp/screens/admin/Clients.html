@@ -1,0 +1,71 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder{color:#9A949E}
+input:focus{outline:none}
+button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(450%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.5}50%{opacity:1}}
+.sh{animation:sh 3.6s ease-in-out infinite}
+.pl{animation:pl 2s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.sh,.pl{animation:none}}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: -120px; top: -140px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.24), rgba(255,140,39,0) 68%)"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 24px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+
+<div style="display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 4px 0">
+<h1 style="margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.02em">Клиенты</h1>
+<span style="font-size: 15px; color: #9A949E; padding-bottom: 6px">{{totalText}}</span>
+</div>
+
+<label style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 10px; background: #141217">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+<input type="search" value="{{q}}" onChange="{{onQ}}" placeholder="@username или user_id" aria-label="Поиск клиентов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
+</label>
+
+<div style="display: flex; gap: 8px; flex-wrap: nowrap">
+<template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="flex: none; white-space: nowrap; height: 36px; padding: {{c.pad}}; border-radius: 18px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: background .2s">{{c.label}}<template data-if="c.count"><span style="min-width: 24px; height: 24px; padding: 0 6px; box-sizing: border-box; border-radius: 12px; background: {{c.cbg}}; font-size: 12px; display: flex; align-items: center; justify-content: center">{{c.count}}</span></template></button></template>
+</div>
+
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0">
+<span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.02em">{{sortLabel}}</span>
+<button type="button" onClick="{{toggleSort}}" style="height: 32px; border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 14px; cursor: pointer; padding: 0">Сортировка</button>
+</div>
+
+<div style="background: #141217; border-radius: 14px; overflow: hidden">
+<template data-for="users" data-as="u">
+<a href="{{u.href}}" style="color: #FFFFFF; text-decoration: none; min-height: 62px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 #24212A">
+<span style="width: 40px; height: 40px; border-radius: 20px; background: {{u.bg}}; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 600; color: #FFFFFF; flex: none">{{u.initial}}</span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 16px">{{u.name}}</span>
+<span style="font-size: 13px; color: #9A949E">{{u.orders}} · с {{u.since}}</span>
+</span>
+<span style="display: flex; flex-direction: column; align-items: flex-end; gap: 2px">
+<span style="font-size: 15px; font-weight: 600">{{u.spent}} ₽</span>
+<span style="font-size: 13px; color: #9A949E">{{u.stars}} ★</span>
+</span>
+</a>
+</template>
+<template data-if="empty"><div style="height: 80px; display: flex; align-items: center; justify-content: center; color: #9A949E; font-size: 15px">Никого не нашли</div></template>
+</div>
+
+</div>
+
+<nav aria-label="Разделы админки" style="position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); height: 62px; padding: 4px; box-sizing: border-box; border-radius: 31px; display: flex; gap: 2px; background: rgba(36,32,40,0.5); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.6)">
+<a href="Home.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="12.5" width="3.5" height="7.5" rx="1"/><rect x="10.25" y="7.5" width="3.5" height="12.5" rx="1"/><rect x="16" y="4.5" width="3.5" height="15.5" rx="1"/></svg>Сводка</a>
+<a href="Orders.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Заказы</a>
+<a href="Clients.dc.html" aria-current="page" style="width: 68px; border-radius: 27px; background: rgba(255,140,39,0.16); box-shadow: inset 0 0.5px 0 rgba(255,210,140,0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFA53A; text-decoration: none; font-size: 10px; font-weight: 700">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,140,39,0.25)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>Клиенты</a>
+<a href="Marketing.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>Маркетинг</a>
+<a href="Settings.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
+</nav>
+
+</div>

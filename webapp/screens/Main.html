@@ -1,0 +1,119 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder{color:#6F6A73}
+input:focus{outline:none}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.6) rotate(0deg)}50%{opacity:1;transform:scale(1) rotate(20deg)}}
+@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(450%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.45;transform:scale(1)}50%{opacity:.8;transform:scale(1.08)}}
+.tw{animation:tw 2.6s ease-in-out infinite}
+.fl{animation:fl 4.5s ease-in-out infinite}
+.sh{animation:sh 3.4s ease-in-out infinite}
+.pl{animation:pl 6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.tw,.fl,.sh,.pl{animation:none}}
+@keyframes spinw{to{transform:rotate(360deg)}}
+.spinw{animation:spinw 6s linear infinite}
+@media (prefers-reduced-motion:reduce){.spinw{animation:none}}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+
+<div class="pl" style="position: absolute; left: -120px; top: -140px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.32), rgba(255,140,39,0) 68%)"></div>
+<div class="pl" style="position: absolute; right: -160px; top: 360px; width: 360px; height: 360px; border-radius: 50%; background: radial-gradient(circle, rgba(252,184,37,0.16), rgba(252,184,37,0) 70%); animation-delay: -3s"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 190px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+
+<div style="border-radius: 22px; overflow: hidden; flex: none; line-height: 0; box-shadow: 0 20px 50px rgba(255,140,39,0.25)">
+<img src="/assets/banner.png" alt="Дешевые телеграм звезды только у нас" style="display: block; width: 100%; height: auto">
+</div>
+
+<a href="Roulette.dc.html" style="position: relative; overflow: hidden; flex: none; min-height: 68px; border-radius: 20px; background: linear-gradient(120deg, rgba(255,140,39,0.22), rgba(20,18,23,0.9) 60%); border: 0.5px solid rgba(255,165,58,0.45); padding: 10px 10px 10px 12px; box-sizing: border-box; display: flex; align-items: center; gap: 12px; color: #FFFFFF; text-decoration: none">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 50px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.18), rgba(255,255,255,0))"></span>
+<span style="position: relative; width: 46px; height: 46px; flex: none">
+<svg class="spinw" width="46" height="46" viewBox="0 0 46 46"><circle cx="23" cy="23" r="21" fill="#1A0E00" stroke="url(#gsg)" stroke-width="2.5"/><g stroke="url(#gsg)" stroke-width="2"><path d="M23 2v42M2 23h42M8 8l30 30M38 8L8 38"/></g><path d="M23 2A21 21 0 0 1 38 8L23 23z" fill="#FF8C27"/><path d="M44 23A21 21 0 0 1 38 38L23 23z" fill="#FCB825"/><path d="M23 44A21 21 0 0 1 8 38L23 23z" fill="#FF8C27"/><path d="M2 23A21 21 0 0 1 8 8L23 23z" fill="#FCB825"/><circle cx="23" cy="23" r="5" fill="#1A0E00" stroke="#FFC46B" stroke-width="2"/></svg>
+<svg width="12" height="10" viewBox="0 0 12 10" style="position: absolute; left: 17px; top: -4px" fill="#FFFFFF"><path d="M6 10L0 0h12z"/></svg>
+</span>
+<span style="position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">Ежедневная рулетка</span><span style="font-size: 12px; color: #C9C3CC; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">скидка до 15%, 50 ★ или VPN</span></span>
+<span style="position: relative; flex: none; height: 36px; padding: 0 14px; border-radius: 18px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px"><span class="pl" style="width: 6px; height: 6px; border-radius: 3px; background: #1A0E00"></span>Крутить</span>
+</a>
+
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px">
+<h2 style="margin: 0; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 0.02em">Выберите пакет</h2>
+<span style="font-size: 13px; color: #9A949E">{{rangeText}}</span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+<template data-for="packs" data-as="p">
+<button type="button" onClick="{{p.pick}}" style="position: relative; height: 112px; border-radius: 20px; border: 1.5px solid {{p.border}}; background: {{p.bg}}; box-shadow: {{p.shadow}}; color: #FFFFFF; font-family: inherit; cursor: pointer; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; overflow: hidden">
+<template data-if="p.hit"><span style="position: absolute; top: 7px; right: 7px; height: 18px; padding: 0 7px; border-radius: 9px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 10px; font-weight: 800; display: flex; align-items: center">ХИТ</span></template>
+<span class="fl" style="display: flex; align-items: flex-end; height: 30px; animation-delay: {{p.delay}}">
+<template data-for="p.stars" data-as="s">
+<svg width="{{s}}" height="{{s}}" viewBox="0 0 24 24" fill="url(#gsg)" style="margin: 0 -3px; filter: drop-shadow(0 2px 6px rgba(255,140,39,0.55))"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>
+</template>
+</span>
+<span style="font-size: 20px; font-weight: 800; letter-spacing: -0.02em">{{p.label}}</span>
+<span style="font-size: 12px; color: {{p.priceColor}}; font-weight: 600">{{p.price}} ₽</span>
+</button>
+</template>
+</div>
+<label style="height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-radius: 16px; background: #141217; border: 1.5px solid {{customBorder}}; font-size: 16px">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
+<span style="color: #C9C3CC">Своё число</span>
+<input type="text" inputmode="numeric" value="{{custom}}" onChange="{{onCustom}}" placeholder="например, 777" style="flex: 1; min-width: 0; height: 48px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 17px; font-weight: 600; text-align: right; padding: 0">
+</label>
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 4px 0"><svg width="18" height="18" viewBox="0 0 24 24" fill="url(#gsg)"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z"/></svg><span style="font-size: 16px; font-weight: 700">Telegram Premium</span></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+<template data-for="prems" data-as="m">
+<button type="button" onClick="{{m.pick}}" style="position: relative; height: 92px; border-radius: 20px; border: 1.5px solid {{m.border}}; background: {{m.bg}}; box-shadow: {{m.shadow}}; color: #FFFFFF; font-family: inherit; cursor: pointer; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; overflow: hidden">
+<template data-if="m.best"><span style="position: absolute; top: 7px; right: 7px; height: 18px; padding: 0 7px; border-radius: 9px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 10px; font-weight: 800; display: flex; align-items: center">ВЫГОДНО</span></template>
+<span style="font-size: 26px; font-weight: 800; letter-spacing: -0.02em; line-height: 1">{{m.n}}</span>
+<span style="font-size: 12px; color: #C9C3CC; font-weight: 600">{{m.unit}}</span>
+<span style="font-size: 12px; color: {{m.priceColor}}; font-weight: 700">{{m.price}} ₽</span>
+</button>
+</template>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; padding: 0 4px; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 0.02em">Кому</h2>
+<div style="position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 4px; border-radius: 16px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08)">
+<div style="position: absolute; top: 4px; bottom: 4px; left: {{thumbLeft}}; width: calc(50% - 4px); border-radius: 12px; background: linear-gradient(135deg, rgba(255,140,39,0.28), rgba(252,184,37,0.14)); border: 0.5px solid rgba(252,184,37,0.45); transition: left .35s cubic-bezier(.3,1.4,.5,1)"></div>
+<button type="button" onClick="{{toSelf}}" style="position: relative; height: 42px; border: 0; background: transparent; color: {{selfFg}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">Себе</button>
+<button type="button" onClick="{{toOther}}" style="position: relative; height: 42px; border: 0; background: transparent; color: {{otherFg}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">В подарок</button>
+</div>
+<template data-if="isOther">
+<label style="height: 52px; display: flex; align-items: center; gap: 4px; padding: 0 16px; border-radius: 16px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); font-size: 17px">
+<span style="color: #FFA53A; font-weight: 700">@</span>
+<input type="text" value="{{username}}" onChange="{{onUser}}" placeholder="username друга" aria-label="Юзернейм получателя" style="flex: 1; height: 48px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 17px; padding: 0">
+</label>
+</template>
+</div>
+
+</div>
+
+<div style="position: absolute; left: 0; right: 0; bottom: 0; height: 210px; background: linear-gradient(180deg, rgba(8,7,10,0), #08070A 45%)"></div>
+
+<div style="position: absolute; left: 16px; right: 16px; bottom: 100px">
+<a href="#" onClick="{{buy}}" style="opacity: {{buyOp}}; transition: opacity .2s; position: relative; overflow: hidden; height: 56px; border-radius: 28px; background: linear-gradient(135deg, {{g1}}, {{g2}}); color: #1A0E00; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 22px; text-decoration: none; box-shadow: 0 12px 34px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
+<span style="position: relative; display: flex; flex-direction: column; line-height: 1.1"><span style="font-size: 17px; font-weight: 800">{{buyText}}</span><span style="font-size: 12px; font-weight: 600; opacity: 0.75">{{who}}</span></span>
+<span style="position: relative; height: 40px; padding: 0 14px; border-radius: 20px; background: rgba(26,14,0,0.88); color: #FFC46B; font-size: 16px; font-weight: 800; display: flex; align-items: center">{{total}} ₽</span>
+</a>
+</div>
+
+<nav aria-label="Разделы" style="position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 5; height: 62px; padding: 4px; box-sizing: border-box; border-radius: 31px; display: flex; gap: 2px; background: rgba(36,32,40,0.5); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.6)">
+<a href="Main.dc.html" aria-current="page" style="width: 74px; border-radius: 27px; background: rgba(255,140,39,0.16); box-shadow: inset 0 0.5px 0 rgba(255,210,140,0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFA53A; text-decoration: none; font-size: 10px; font-weight: 700">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,140,39,0.3)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>Купить</a>
+<a href="Profile.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.6 4.3-5.5 7.5-5.5s6.1 1.9 7.5 5.5"/></svg>Профиль</a>
+<a href="Referrals.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><path d="M19 8v6M16 11h6"/></svg>Рефералы</a>
+<template data-if="isAdmin"><a href="admin/Home.dc.html" aria-label="Админка (видна только админам)" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFC46B; text-decoration: none; font-size: 10px; font-weight: 700; position: relative">
+<span style="position: absolute; top: 5px; right: 18px; width: 7px; height: 7px; border-radius: 4px; background: linear-gradient(135deg, #FF8C27, #FCB825); box-shadow: 0 0 8px rgba(255,140,39,0.9)"></span>
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Админка</a></template>
+</nav>
+
+</div>

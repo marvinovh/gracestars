@@ -1,0 +1,309 @@
+/* десктопная админка (в браузере, вход через бота) */
+'use strict';
+
+const DESK_ST = {
+  completed: ['Выдан', '#4CE06A', 'rgba(50,215,75,0.14)'], fulfilling: ['Выдача', '#FFB340', 'rgba(255,159,10,0.16)'], paid: ['Оплачен', '#FFB340', 'rgba(255,159,10,0.16)'],
+  pending: ['Ждёт оплаты', '#AEAEB2', 'rgba(174,174,178,0.14)'], failed: ['Проблема', '#FF8A84', 'rgba(255,105,97,0.16)'], canceled: ['Отменён', '#9A949E', 'rgba(142,142,147,0.12)'],
+};
+const SB = { d: null, ts: 0 };
+async function loadSidebar(force) {
+  if (!force && SB.d && Date.now() - SB.ts < 60000) return SB.d;
+  SB.d = await api('/admin/summary?p=t'); SB.ts = Date.now();
+  return SB.d;
+}
+function sidebarVals() {
+  const d = SB.d || {}, me = G.me || {};
+  const name = me.first_name || (me.username ? '@' + me.username : 'админ');
+  const run = d.runway;
+  return {
+    sbHasProb: !!(d.problems && d.problems.length), sbProb: d.problems ? d.problems.length : 0,
+    sbSalesFg: d.paused ? '#FF8A84' : '#4CE06A', sbSalesDot: d.paused ? '#FF453A' : '#32D74B', sbSalesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
+    sbWallet: F.num(d.wallet || 0, 1), sbWalletPct: Math.min(100, run == null ? 100 : run / 30 * 100).toFixed(0) + '%',
+    sbRunway: run == null ? 'продаж за неделю нет' : 'запаса ~' + Math.round(run) + ' ' + F.plural(Math.round(run), 'день', 'дня', 'дней'),
+    sbRunColor: run == null ? '#9A949E' : run < 3 ? '#FF8A84' : run < 10 ? '#FFB340' : '#4CE06A',
+    sbInitial: F.initial(name), sbName: name,
+    async logout() { if (await UI.confirm('Выйти из админки?')) App.logout(); },
+  };
+}
+
+class DeskLogin extends Screen {
+  constructor(p) { super(p); this.state = { waiting: false, error: '' }; }
+  async poll(nonce) {
+    if (!this.alive) return;
+    try {
+      const r = await fetch('/api/weblogin/' + nonce).then(x => x.json());
+      if (r.status === 'ok') {
+        G.session = r.token; try { localStorage.setItem('grace_session', r.token); } catch (e) { }
+        G.me = await api('/me'); UI.toast('вы вошли'); App.go('desk/Dashboard'); return;
+      }
+      if (r.status === 'denied') { this.setState({ waiting: false, error: 'этот аккаунт не администратор' }); return; }
+      if (r.error) { this.setState({ waiting: false, error: 'ссылка устарела — нажмите ещё раз' }); return; }
+    } catch (e) { }
+    this.later(1500, () => this.poll(nonce));
+  }
+  renderVals() {
+    const self = this, st = this.state;
+    return {
+      text: 'Войдите через Telegram — бот подтвердит, что вы администратор, и эта страница откроется сама.',
+      btnText: st.waiting ? 'Открыть бота ещё раз' : 'Войти через Telegram', waiting: st.waiting, error: st.error,
+      async login() {
+        try {
+          if (!self.nonce || !st.waiting) { const r = await fetch('/api/weblogin', { method: 'POST' }).then(x => x.json()); self.nonce = r.nonce; self.link = r.link; self.poll(r.nonce); }
+          self.setState({ waiting: true, error: '' });
+          window.open(self.link, '_blank', 'noopener');
+        } catch (e) { self.setState({ error: 'не удалось начать вход' }); }
+      },
+    };
+  }
+}
+
+class DeskDashboard extends Screen {
+  constructor(p) { super(p); this.state = { p: '7' }; }
+  async load() {
+    const [s, dl] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), loadSidebar()]);
+    this.d = s; this.dl = dl; SB.d = SB.d || s;
+    this.every(60000, () => this.refresh());
+  }
+  async refresh() { try { this.d = await api('/admin/summary?p=' + this.state.p); this.dl = await api('/admin/delivery?p=24'); await loadSidebar(true); App.schedule(); } catch (e) { } }
+  async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/summary?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, per = d.period, dl = this.dl;
+    const labels = { t: 'Сегодня', '7': '7 дней', '30': '30 дней', a: 'Всё время' };
+    const rev = per.rev.length ? per.rev : [0], prof = per.prof.length ? per.prof : [0];
+    const max = Math.max(1, ...rev) * 1.15, n = rev.length;
+    const pts = rev.map((v, i) => [n > 1 ? i / (n - 1) * 700 : 0, 220 - v / max * 220]);
+    const pp = prof.map((v, i) => [n > 1 ? i / (n - 1) * 700 : 0, 220 - Math.max(0, v) / max * 220]);
+    const path = P => P.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    const line = path(pts);
+    const nice = v => v >= 1000 ? Math.round(v / 1000) + 'k' : String(Math.round(v));
+    const c = per.funnel; let worst = null;
+    for (let i = 1; i < c.length; i++) { if (!c[i - 1]) continue; const r = c[i] / c[i - 1]; if (!worst || r < worst.r) worst = { r, i }; }
+    const names = ['Запустили бота', 'Открыли «купить»', 'Выбрали количество', 'Выбрали получателя', 'Выбрали оплату', 'Создали счёт', 'Оплатили', 'Получили звёзды'];
+    const funnel = names.map((nm, i) => {
+      const w = worst && i === worst.i;
+      return { name: nm, n: F.int(c[i]), conv: i ? (c[i - 1] ? Math.round(c[i] / c[i - 1] * 100) + '%' : '—') : '', w: Math.max(2, c[i] / Math.max(1, c[0]) * 100) + '%', d: (i * 0.06) + 's',
+        bar: w ? 'linear-gradient(90deg, #FF453A, #FF8A84)' : 'linear-gradient(90deg, #FF8C27, #FCB825)', lc: w ? '#FF8A84' : '#E7E2E9', cc: w ? '#FF8A84' : '#9A949E' };
+    });
+    const delta = per.prev_profit ? Math.round((per.profit - per.prev_profit) / Math.abs(per.prev_profit) * 100) : null;
+    const prevName = { t: 'к вчера', '7': 'к прошлой неделе', '30': 'к прошлому месяцу', a: '' }[st.p];
+    const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
+    const dn = dl.n || 0, pc = x => dn ? Math.round(x / dn * 100) : 0;
+    const now = new Date();
+    const days = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
+    const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+    return Object.assign(sidebarVals(), {
+      dateLine: days[now.getDay()] + ', ' + now.getDate() + ' ' + mon[now.getMonth()] + ' · данные обновляются каждую минуту',
+      periods: ['t', '7', '30', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
+      fund: fundBot,
+      k: { profit: F.money0(per.profit) + ' ₽', profitDelta: st.p === 'a' ? 'за всё время' : delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName },
+      kpis: [
+        { label: 'Оборот', value: bigRub(per.turnover), sub: 'с учётом пополнений', subColor: '#9A949E' },
+        { label: 'Продано звёзд', value: F.int(per.stars) + ' ★', sub: 'по ' + F.num(d.price, 3) + ' ₽', subColor: '#9A949E' },
+        { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет', subColor: d.problems.length ? '#FF8A84' : '#4CE06A' },
+        { label: 'Пользователи', value: F.int(per.new_users), sub: 'новых · на балансах ' + F.money0(d.balances) + ' ₽', subColor: '#9A949E' },
+        { label: 'Подписка на канал', value: per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—', sub: F.int(per.sub_passed) + ' из ' + F.int(per.sub_total), subColor: '#9A949E' },
+      ],
+      lineD: line, areaD: line + ' L700 220 L0 220 Z', profitD: path(pp), ax: { a: nice(max), b: nice(max * 2 / 3), c: nice(max / 3) }, xl: per.xl,
+      funnel, conv: c[0] ? (c[6] / c[0] * 100).toFixed(1).replace('.', ',') + '%' : '—', worst: worst ? names[worst.i - 1] + '» → «' + names[worst.i] : '—',
+      price: F.num(d.price, 4), markup: F.num(d.markup), fb: (Math.abs(d.base) / tot * 100).toFixed(2), fh: (Math.abs(d.hour) / tot * 100).toFixed(2), fs: (Math.abs(d.surge) / tot * 100).toFixed(2),
+      chBase: 'база ' + F.num(d.base) + '%', chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge, chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp),
+      newbieText: 'Новичкам (0 заказов) — фиксированная ' + F.num(d.newbie) + '%', cost: F.num(d.cost, 4), frag: F.num(d.frag_total, 4) + ' TON' + (d.frag_comm ? ' + ' + F.num(d.frag_comm) + '%' : ''), tonRub: F.num(d.ton_rub, 2),
+      dash: (276.5 * (1 - (dn ? dl.fast / dn : 0))).toFixed(1), median: dl.median != null ? F.sec(dl.median) : '—', avg: F.sec(dl.avg), p95: F.sec(dl.p95),
+      okPct: dl.attempts ? Math.round(dl.oks / dl.attempts * 100) + '%' : '—', f1: Math.max(0.01, pc(dl.fast)), f2: Math.max(0.01, pc(dl.mid)), f3: Math.max(0.01, pc(dl.slow)), p1: pc(dl.fast) + '%', p2: pc(dl.mid) + '%', p3: pc(dl.slow) + '%',
+      probN: d.problems.length, probs: d.problems.slice(0, 4).map(p => ({ id: p.id, item: p.item, to: p.to, sum: F.money0(p.sum), reason: p.reason, ago: p.ago + ' назад' })), noProbs: !d.problems.length,
+      recent: d.recent.map(o => { const s = DESK_ST[o.st]; return { id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2] }; }),
+    });
+  }
+}
+
+class DeskOrders extends Screen {
+  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', busy: false }; }
+  async load() { const [r] = await Promise.all([api('/admin/orders'), loadSidebar()]); this.rows = r.rows; if (this.state.sel == null && this.rows[0]) this.state.sel = this.rows[0].id; }
+  async act(o, action, question) {
+    if (this.state.busy || !(await UI.confirm(question))) return;
+    this.setState({ busy: true });
+    try { await api('/admin/order/' + o.id + '/' + action, { method: 'POST' }); UI.toast('готово'); this.rows = (await api('/admin/orders')).rows; await loadSidebar(true); } catch (e) { UI.err(e); }
+    if (this.alive) this.setState({ busy: false });
+  }
+  renderVals() {
+    const self = this, st = this.state;
+    const groups = [['all', 'Все', null], ['fail', 'Проблемные', ['failed']], ['work', 'В работе', ['fulfilling', 'pending', 'paid']], ['done', 'Выданы', ['completed']], ['cancel', 'Отменены', ['canceled']]];
+    const q = String(st.q).toLowerCase().replace('#', '').trim();
+    const qd = this.rows.filter(o => !q || (String(o.id) + ' ' + o.user + ' ' + o.to + ' ' + o.pid + ' ' + o.uid).toLowerCase().indexOf(q) >= 0);
+    const chips = groups.map(g => {
+      const on = g[0] === st.f;
+      return { label: g[1], count: qd.filter(o => !g[2] || g[2].indexOf(o.st) >= 0).length, bg: on ? GRAD : (g[0] === 'fail' ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (g[0] === 'fail' ? '#FF8A84' : '#FFFFFF'), cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,255,255,0.08)', pick() { self.setState({ f: g[0] }); } };
+    });
+    const cur = groups.find(g => g[0] === st.f);
+    const list = qd.filter(o => !cur[2] || cur[2].indexOf(o.st) >= 0).slice(0, 200);
+    const rows = list.map(o => {
+      const s = DESK_ST[o.st], on = o.id === st.sel;
+      return { id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2], time: F.time(o.created),
+        selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none', pick() { self.setState({ sel: o.id }); } };
+    });
+    const o = this.rows.find(x => x.id === st.sel);
+    let s = {};
+    if (o) {
+      const ss = DESK_ST[o.st], prob = o.st === 'failed';
+      s = { id: o.id, user: o.user, uid: o.uid, item: o.kind === 'topup' ? 'Пополнение' : o.item, to: o.to, pay: o.pay, sum: F.money(o.sum), status: ss[0], color: ss[1], tint: ss[2], time: F.time(o.created), pid: o.pid,
+        problem: prob, reason: o.reason || 'выдача не завершилась', hasTx: o.st === 'completed' && (o.tx || o.sec != null), dt: o.sec != null ? F.sec(o.sec) : '—', txText: o.tx ? 'TON tx: ' + o.tx : 'хэш транзакции не сохранился',
+        border: prob ? 'rgba(255,105,97,0.35)' : 'rgba(255,255,255,0.06)' };
+    }
+    return Object.assign(sidebarVals(), {
+      chips, rows, empty: !rows.length, hasSel: !!o, s, q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
+      redeliver() { self.act(o, 'redeliver', 'Выдать заказ #' + o.id + ' повторно? Если звёзды уже дошли — получатель получит их дважды.'); },
+      refund() { self.act(o, 'refund', 'Вернуть ' + F.money(o.sum) + ' ₽ на баланс и закрыть заказ #' + o.id + '?'); },
+      resolve() { self.act(o, 'resolve', 'Пометить заказ #' + o.id + ' решённым?'); },
+    });
+  }
+}
+
+class DeskClients extends Screen {
+  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '' }; this.cards = {}; }
+  async load() { const [r] = await Promise.all([api('/admin/clients?f=all'), loadSidebar()]); this.d = r; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel); }
+  async pickF(f) { this.setState({ f }); try { this.d = await api('/admin/clients?f=' + f); App.schedule(); } catch (e) { UI.err(e); } }
+  async fetchCard(id, force) { if (!id || (this.cards[id] && !force)) return; try { this.cards[id] = await api('/admin/user/' + id); App.schedule(); } catch (e) { } }
+  renderVals() {
+    const self = this, st = this.state, d = this.d;
+    const q = st.q.toLowerCase().replace('@', '').trim();
+    const list = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0).slice(0, 200);
+    const rows = list.map((u, i) => {
+      const on = u.id === st.sel;
+      return { id: u.id, name: u.name, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
+        av: u.susp ? '#7A3B38' : PAL[i % PAL.length], selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
+        pick() { self.setState({ sel: u.id }); self.fetchCard(u.id); } };
+    });
+    const u = this.cards[st.sel];
+    const s = u ? { initial: F.initial(u.name), name: u.name, id: u.id, since: F.dm(u.created), bal: F.money(u.balance), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent),
+      disc: u.discount ? F.num(u.discount) + '%' + (u.discount_until ? ' до ' + F.dm(u.discount_until) : '') : 'нет', streak: u.streak + ' дн · ' + u.bonus,
+      roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
+      ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · ≈ ' + F.money0(u.refs_income) + ' ₽' : '0' } : {};
+    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['susp', 'Подозрительные']];
+    return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
+      headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
+      chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
+      rows, isSusp: st.f === 'susp', hasSel: !!u, s, q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
+    });
+  }
+}
+
+class DeskMarketing extends Screen {
+  constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy' }; }
+  async load() { const [d] = await Promise.all([api('/admin/marketing'), loadSidebar()]); this.d = d; }
+  saveOddsSoon() { clearTimeout(this.oddsT); this.oddsT = setTimeout(() => Mk.saveOdds(this, this.d.odds.map(o => o.chance)), 700); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d;
+    const PTD = { balance: ['На баланс', 'Сумма, ₽', '100'], discount: ['На скидку', 'Скидка, %', '10'], stars: ['На звёзды', 'Звёзд', '50'] };
+    const pv = parseInt(String(st.pval).replace(/\D/g, ''), 10), uses = parseInt(String(st.puses).replace(/\D/g, ''), 10);
+    const code = String(st.pcode).toUpperCase().replace(/\s/g, '');
+    const valErr = st.ptype === 'stars' && !isNaN(pv) && pv < 50;
+    const pvL = isNaN(pv) ? '' : (st.ptype === 'balance' ? '+' + pv + ' ₽' : st.ptype === 'discount' ? '−' + pv + '%' : '+' + pv + ' ★');
+    const chip = (arr, cur, key, f) => arr.map(v => { const on = v === cur; return { label: f(v), border: on ? '#FF9F30' : 'rgba(255,255,255,0.08)', bg: on ? 'rgba(255,140,39,0.18)' : '#1D1A21', fg: on ? '#FFC46B' : '#FFFFFF', pick() { const o = {}; o[key] = v; self.setState(o); } }; });
+    const FS = { all: 'Все', new: 'Новички', buyers: 'Покупавшие', lapsed: 'Давно не покупали' };
+    const B = [['buy', 'купить звёзды'], ['roulette', 'рулетка'], ['ref', 'рефералы'], ['none', 'без кнопки']];
+    const bcur = B.find(b => b[0] === st.btn);
+    const total = d.odds.reduce((a, o) => a + o.chance, 0);
+    const act = d.flashes.find(f => f.active), now = Date.now() / 1000;
+    return Object.assign(sidebarVals(), {
+      promos: d.promos.map(p => ({ code: p.code.toUpperCase(), val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%' })),
+      totalUses: F.int(d.promos.reduce((a, p) => a + p.used, 0)),
+      ptypes: ['balance', 'discount', 'stars'].map(k => ({ label: PTD[k][0], bg: st.ptype === k ? GRAD : 'transparent', fg: st.ptype === k ? '#1A0E00' : '#C9C3CC', pick() { self.setState({ ptype: k }); } })),
+      valLabel: PTD[st.ptype][1], valPh: PTD[st.ptype][2],
+      pval: st.pval, onPval(e) { self.setState({ pval: e.target.value }); }, puses: st.puses, onPuses(e) { self.setState({ puses: e.target.value }); },
+      pcode: st.pcode, onPcode(e) { self.setState({ pcode: e.target.value.replace(/\s/g, '') }); }, gen() { self.setState({ pcode: genCode() }); },
+      valErr, canCreate: (code && !isNaN(pv) && !isNaN(uses) && !valErr) ? '1' : '0.45',
+      preview: code ? code + (pvL ? ' · ' + pvL : '') + (isNaN(uses) ? '' : ' · ' + uses + ' акт.') : 'промокод', createPromo() { Mk.createPromo(self); },
+      flashActive: !!act, noFlash: !act, fTitle: act ? act.title + ' −' + F.num(act.pct) + '%' : '',
+      fSub: act ? act.seg_name + ' · ещё ' + F.left(act.ends - now) + ' · ' + act.orders + ' ' + F.plural(act.orders, 'покупка', 'покупки', 'покупок') : '', stopFlash() { if (act) Mk.stopFlash(self, act); },
+      flashHist: d.flashes.filter(f => !f.active).map(f => ({ title: f.title + ' −' + F.num(f.pct) + '%', state: 'завершена · ' + f.orders + ' ' + F.plural(f.orders, 'покупка', 'покупки', 'покупок') })),
+      ftitle: st.ftitle, onFtitle(e) { self.setState({ ftitle: e.target.value }); },
+      pcts: chip([3, 5, 7, 10, 15], st.fpct, 'fpct', v => v + '%'), durs: chip([3, 6, 12, 24, 48], st.fdur, 'fdur', h => h < 24 ? h + ' ч' : (h / 24) + ' дн'),
+      fsegs: chip(['all', 'new', 'buyers', 'lapsed'], st.fseg, 'fseg', k => FS[k]), launchNotify() { Mk.launch(self, true); }, launchSilent() { Mk.launch(self, false); },
+      segments: [['all', 'Всем'], ['0', 'Не покупали'], ['1', 'Купили 1 раз'], ['2plus', 'Купили 2+']].map(([k, l]) => { const on = k === st.seg; return { label: l, n: F.int(d.segments[k] || 0), border: on ? '#FF9F30' : 'rgba(255,255,255,0.08)', bg: on ? 'rgba(255,140,39,0.16)' : '#1D1A21', pick() { self.setState({ seg: k }); } }; }),
+      msg: st.msg, onMsg(e) { self.setState({ msg: e.target.value }); }, msgPreview: st.msg || 'Текст сообщения',
+      btns: B.map(b => { const on = b[0] === st.btn; return { label: b[1], border: on ? '#FF9F30' : 'rgba(255,255,255,0.08)', bg: on ? 'rgba(255,140,39,0.16)' : '#1D1A21', pick() { self.setState({ btn: b[0] }); } }; }),
+      hasBtn: st.btn !== 'none', btnLabel: bcur[1], bcN: F.int(d.segments[st.seg] || 0), sendBc() { Mk.sendBc(self); },
+      odds: d.odds.map((o, i) => {
+        const set = dd => { const nv = Math.max(0, Math.min(100, o.chance + dd)); if (total - o.chance + nv > 100) return; o.chance = nv; App.schedule(); self.saveOddsSoon(); };
+        return { label: o.label === '50★' ? '50 ★' : o.label, pct: F.num(o.chance), w: Math.min(100, o.chance / 30 * 100) + '%', dec() { set(-1); }, inc() { set(1); } };
+      }),
+      emptyPct: F.num(Math.max(0, 100 - total)), sumColor: total > 100 ? '#FF8A84' : '#9A949E',
+      async resetOdds() { if (!(await UI.confirm('Вернуть стандартные шансы рулетки?'))) return; try { const r = await api('/admin/odds', { body: { reset: true } }); d.odds = r.odds; UI.toast('шансы сброшены'); App.schedule(); } catch (e) { UI.err(e); } },
+      history() { Mk.history().catch(UI.err); }, resetUser() { Mk.resetUser(); },
+    });
+  }
+}
+
+class DeskSettings extends Screen {
+  constructor(p) { super(p); this.state = { saved: 0, hsel: new Date().getHours() }; }
+  async load() { const [d] = await Promise.all([api('/admin/settings'), loadSidebar()]); this.d = d; this.reset(); }
+  reset() {
+    const d = this.d, v = {};
+    Object.keys(CFG_DEF).forEach(k => { if (d.fields[k]) v[k] = CFG_DEF[k].toggle ? String(d.fields[k].value ? 1 : 0) : String(Math.round(d.fields[k].value * 100) / 100).replace('.', ','); });
+    this.snap = { v, base: String(d.base).replace('.', ','), hours: d.hours.slice(), comps: d.comps.map(c => c.price != null ? String(c.price).replace('.', ',') : '') };
+    Object.assign(this.state, { v: Object.assign({}, v), base: this.snap.base, hours: this.snap.hours.slice(), comps: this.snap.comps.slice() });
+  }
+  num(s) { return parseFloat(String(s).replace(',', '.').replace(/[^\d.\-]/g, '')); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, snap = this.snap;
+    let changed = 0, bad = 0;
+    const fmtN = n => String(n).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    const groups = Object.keys(CFG_GROUPS).map(g => ({ name: CFG_GROUPS[g], items: Object.keys(CFG_DEF).filter(k => CFG_DEF[k].g === g && d.fields[k]).map(k => {
+      const f = CFG_DEF[k], fv = d.fields[k], raw = st.v[k], ch = raw !== snap.v[k];
+      if (ch) changed++;
+      if (f.toggle) {
+        const on = raw === '1';
+        return { title: f.t, hint: on ? 'включена' : 'выключена', hintColor: '#9A949E', isToggle: true, isNum: false, aria: on ? 'true' : 'false', swBg: on ? GRAD : '#3A3540', swKnob: on ? '22px' : '2px', rowBg: ch ? 'rgba(255,140,39,0.07)' : 'transparent',
+          toggle() { const nv = Object.assign({}, st.v); nv[k] = on ? '0' : '1'; self.setState({ v: nv, saved: 0 }); } };
+      }
+      const n = self.num(raw), err = isNaN(n) || n < fv.min || n > fv.max;
+      if (err) bad++;
+      return { title: f.t, hint: err ? 'допустимо ' + fmtN(fv.min) + ' – ' + fmtN(fv.max) : 'от ' + fmtN(fv.min) + ' до ' + fmtN(fv.max), hintColor: err ? '#FF8A84' : '#6F6A73', isToggle: false, isNum: true, v: raw, u: fv.unit,
+        border: err ? '#FF6961' : ch ? 'rgba(255,165,58,0.7)' : 'rgba(255,255,255,0.1)', fg: ch ? '#FFC46B' : '#FFFFFF', rowBg: ch ? 'rgba(255,140,39,0.07)' : 'transparent',
+        on(e) { const nv = Object.assign({}, st.v); nv[k] = e.target.value; self.setState({ v: nv, saved: 0 }); } };
+    }) }));
+    const baseN = this.num(st.base), baseBad = isNaN(baseN) || baseN < 1 || baseN > 100;
+    if (st.base !== snap.base) changed++;
+    if (baseBad) bad++;
+    if (st.hours.some((h, i) => h !== snap.hours[i])) changed++;
+    st.comps.forEach((c, i) => { if (c !== snap.comps[i]) { changed++; const n = self.num(c); if (c && (isNaN(n) || n < 0.1 || n > 100)) bad++; } });
+    const hours = st.hours.map((v, i) => {
+      const on = i === st.hsel;
+      return { up: (v > 0 ? Math.min(v, 5) / 5 * 100 : 0) + '%', down: (v < 0 ? Math.min(-v, 5) / 5 * 100 : 0) + '%', d: (i * 0.02) + 's', lbl: i % 3 === 0 ? String(i).padStart(2, '0') : '',
+        sel: on ? 'rgba(255,140,39,0.14)' : 'transparent', ring: on ? 'inset 0 0 0 1.5px rgba(255,165,58,0.7)' : 'none', aria: i + ':00, ' + (v > 0 ? '+' : '') + v + ' п.п.', pick() { self.setState({ hsel: i }); } };
+    });
+    const hv = st.hours[st.hsel];
+    const setH = dd => { const h = st.hours.slice(); h[st.hsel] = Math.max(-10, Math.min(10, h[st.hsel] + dd)); self.setState({ hours: h, saved: 0 }); };
+    const plural = n => F.plural(n, 'параметр', 'параметра', 'параметров');
+    return Object.assign(sidebarVals(), {
+      base: st.base, onBase(e) { self.setState({ base: e.target.value, saved: 0 }); },
+      baseDec() { self.setState({ base: String(Math.round(((isNaN(baseN) ? d.base : baseN) - 0.5) * 2) / 2).replace('.', ','), saved: 0 }); },
+      baseInc() { self.setState({ base: String(Math.round(((isNaN(baseN) ? d.base : baseN) + 0.5) * 2) / 2).replace('.', ','), saved: 0 }); },
+      baseBorder: baseBad ? '#FF6961' : st.base !== snap.base ? 'rgba(255,165,58,0.8)' : 'rgba(255,165,58,0.35)',
+      priceNow: F.num(d.price, 3), cost: F.num(d.cost, 4),
+      hours, hourLabel: 'Час ' + String(st.hsel).padStart(2, '0') + ':00', hourVal: (hv > 0 ? '+' : hv < 0 ? '−' : '') + Math.abs(hv) + ' п.п.',
+      hDec() { setH(-1); }, hInc() { setH(1); }, resetHours() { self.setState({ hours: d.hours_default.slice(), saved: 0 }); },
+      comps: d.comps.map((c, i) => ({ name: c.name + (c.src === 'авто' ? ' · авто' : ''), v: st.comps[i], on(e) { const cc = st.comps.slice(); cc[i] = e.target.value; self.setState({ comps: cc, saved: 0 }); } })),
+      groups, methods: d.methods.map(m => ({ name: m[0], via: m[1], state: m[2] ? 'подключено' : 'не подключено', bg: m[2] ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.14)', fg: m[2] ? '#4CE06A' : '#9A949E' })),
+      pauseText: d.paused ? 'активна' : 'не активна', pauseColor: d.paused ? '#FF8A84' : '#4CE06A',
+      dirty: changed > 0, dirtyText: 'Изменено ' + changed + ' ' + plural(changed) + (bad ? ' · есть ошибки' : ''), saveOp: bad ? '0.45' : '1',
+      revert() { self.reset(); self.setState({ saved: 0 }); },
+      async save() {
+        if (bad) return;
+        const payload = { cfg: {} };
+        Object.keys(st.v).forEach(k => { if (st.v[k] !== snap.v[k]) payload.cfg[k] = String(st.v[k]).replace(',', '.').replace(/\s/g, ''); });
+        if (st.base !== snap.base) payload.base = String(st.base).replace(',', '.');
+        if (st.hours.some((h, i) => h !== snap.hours[i])) payload.hours = st.hours;
+        const comps = {}; st.comps.forEach((c, i) => { if (c !== snap.comps[i] && c) comps[d.comps[i].name] = String(c).replace(',', '.'); });
+        if (Object.keys(comps).length) payload.comps = comps;
+        try {
+          const r = await api('/admin/settings', { body: payload });
+          if (r.errors && r.errors.length) UI.toast(r.errors[0], 'err');
+          self.d = await api('/admin/settings'); self.reset();
+          const id = Date.now(); self.setState({ saved: id }); self.later(2200, () => { if (self.state.saved === id) self.setState({ saved: 0 }); });
+        } catch (e) { UI.err(e); }
+      },
+      saved: !!st.saved && changed === 0,
+    });
+  }
+}

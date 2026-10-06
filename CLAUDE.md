@@ -120,6 +120,15 @@
 - Выдача: `issue_premium_via_fragment` (`fragment_client.buy_premium`, синхронно, без очереди), те же пауза продаж при сбое fragment, откат без KYC и логирование попыток. Оплата с баланса при сбое — автовозврат (кроме таймаута — ручная проверка с @cakewatch); оплата картой при сбое — заказ в «проблемных заказах» (повторная выдача/возврат поддерживаются для premium).
 - Не проверено на живом fragment: реальная покупка premium (проверено на моках; `check_premium_eligibility` и `get_prices` вызывались вживую).
 
+## Мини-апп и веб-админка (https://grace.richvpn.fun)
+- Дизайн-источник: `design/DESIGN.md` + `design/screens/` (макеты `*.dc.html`). Перенесены 1-в-1 в `webapp/screens/` (клиент: Main/Checkout/Done/Profile/Referrals/Roulette; `admin/` — мобильная админка; `desk/` — десктоп-админка + Login).
+- Фронт без сборки: `webapp/js/core.js` (шаблонизатор `<template data-for/data-if>`, `{{path}}`, атрибуты с `{{` → `data-b-*`; `api()`; `UI`; `Sfx` — WebAudio-звук рулетки «как кейс-баттл»), `client.js`, `admin.js`, `desk.js`, `main.js` (роутер, BackButton). DOM патчится morphdom (`webapp/vendor/`) — CSS-переходы не сбрасываются. `./webapp` смонтирован в контейнер read-only → правки фронта **без пересборки** (кэш отключен для js/css/screens).
+- API: `webapp_api.py`, aiohttp внутри процесса бота, порт 8095 (`127.0.0.1:8095` на хосте). Мини-апп: заголовок `X-Init-Data`, проверка HMAC (`WebAppData`+BOT_TOKEN), срок 7 дней. Браузер: вход через `/start wl_<nonce>` → бот показывает ip/браузер и кнопки «подтвердить/отклонить» (`admin_wl_ok:`/`admin_wl_no:`; защита от подсунутой ссылки) → токен `web_sessions` (30 дней) в `X-Session`, только для ADMIN_IDS. Таблицы `web_sessions web_logins`.
+- Открытие домена: в Telegram — мини-апп (админам вкладка «админка»), в обычном браузере — десктоп-админка с кнопкой входа.
+- Цена считается на сервере (`stars_price` = как в боте: наценка, объём, скидка); оплата: баланс → фоновая выдача (`execute_star_delivery(None, …)`), иначе ЮKassa/cryptobot-счёт в `orders` (chat_id=uid, msg_id=0) — подхватывает обычный `auto_payment_watcher`.
+- nginx: блок `grace.richvpn.fun` в конце `/opt/remnawave/nginx.conf` (remnawave-nginx, network host) → `127.0.0.1:8095`. Сертификат certbot standalone, ecdsa, хуки stop/start remnawave-nginx (продление авто). Кнопка меню бота = web_app на домен (`setChatMenuButton`).
+- QA: Playwright в образе `grace-scraper` (`scraper_data/qa/qa.py`, `spin.py` — мок рулетки; initData/токен в `scraper_data/qa/initdata.txt`, не коммитить). Реальная оплата через мини-апп не проверялась.
+
 ## Грабли
 - `render_screen()` шлёт фото+подпись; у подписи лимит 1024 видимых символа → длиннее автоматически идёт обычным текстом (`render_long_screen`).
 - Объекты aiogram (`CallbackQuery`) **frozen** — нельзя менять `callback.data`.

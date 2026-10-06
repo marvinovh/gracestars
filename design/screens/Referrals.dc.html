@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Grace Stars — рефералы</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08070A}
+a{color:#FFA53A}a:hover{color:#FFC46B}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(700%) skewX(-20deg)}}
+@keyframes fl{0%,100%{transform:translateY(0) rotate(-6deg)}50%{transform:translateY(-8px) rotate(6deg)}}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.6)}50%{opacity:1;transform:scale(1)}}
+@keyframes pop{0%{transform:scale(.8);opacity:0}100%{transform:scale(1);opacity:1}}
+.sh{animation:sh 4.5s ease-in-out infinite}
+.fl{animation:fl 5s ease-in-out infinite}
+.tw{animation:tw 2.6s ease-in-out infinite}
+.pop{animation:pop .25s ease-out both}
+@media (prefers-reduced-motion:reduce){.sh,.fl,.tw,.pop{animation:none}}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; right: -120px; top: -140px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.26), rgba(255,140,39,0) 68%)"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+
+<div style="position: relative; overflow: hidden; border-radius: 28px; padding: 22px 20px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; box-shadow: 0 24px 60px rgba(255,140,39,0.32); display: flex; flex-direction: column; gap: 16px; flex: none">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.4), rgba(255,255,255,0))"></span>
+<svg class="fl" width="96" height="96" viewBox="0 0 24 24" style="position: absolute; right: -10px; top: -8px; opacity: 0.25" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>
+<svg class="tw" width="14" height="14" viewBox="0 0 24 24" style="position: absolute; right: 120px; top: 22px" fill="#FFFFFF"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<div style="position: relative; display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7">Реферальная программа</span>
+<span style="font-size: 24px; font-weight: 700; line-height: 1.2">Приглашайте друзей —<br>получайте на баланс</span>
+</div>
+<div style="position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<div style="border-radius: 18px; padding: 12px 14px; background: rgba(26,14,0,0.12); border: 0.5px solid rgba(26,14,0,0.15); display: flex; flex-direction: column; gap: 2px"><span style="font-size: 32px; font-weight: 700; letter-spacing: -0.02em">15%</span><span style="font-size: 12px; font-weight: 700; opacity: 0.7">с первой покупки</span></div>
+<div style="border-radius: 18px; padding: 12px 14px; background: rgba(26,14,0,0.12); border: 0.5px solid rgba(26,14,0,0.15); display: flex; flex-direction: column; gap: 2px"><span style="font-size: 32px; font-weight: 700; letter-spacing: -0.02em">5%</span><span style="font-size: 12px; font-weight: 700; opacity: 0.7">со всех следующих</span></div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Ваша ссылка</div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 6px 6px 6px 16px; display: flex; align-items: center; gap: 10px">
+<span style="flex: 1; min-width: 0; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; color: #FFC46B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">t.me/[бот]?start=ref_58210443</span>
+<button type="button" onClick="{{copy}}" style="flex: none; height: 44px; padding: 0 14px; border-radius: 15px; border: 0; background: {{copyBg}}; color: {{copyFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: background .2s">
+<sc-if value="{{copied}}" hint-placeholder-val="{{ false }}"><svg class="pop" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg></sc-if>
+<sc-if value="{{notCopied}}" hint-placeholder-val="{{ true }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></sc-if>
+{{copyText}}</button>
+</div>
+<button type="button" style="position: relative; overflow: hidden; height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
+<svg style="position: relative" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></svg>
+<span style="position: relative">Поделиться с другом</span></button>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 6px"><span style="width: 28px; height: 28px; border-radius: 9px; background: rgba(255,140,39,0.16); color: #FFC46B; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center">1</span><span style="font-size: 12px; line-height: 1.3; color: #E7E2E9">Друг заходит по ссылке</span></div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 6px"><span style="width: 28px; height: 28px; border-radius: 9px; background: rgba(255,140,39,0.16); color: #FFC46B; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center">2</span><span style="font-size: 12px; line-height: 1.3; color: #E7E2E9">Покупает звёзды</span></div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 6px"><span style="width: 28px; height: 28px; border-radius: 9px; background: rgba(255,140,39,0.16); color: #FFC46B; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center">3</span><span style="font-size: 12px; line-height: 1.3; color: #E7E2E9">Бонус вам на баланс</span></div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; padding: 0 6px"><span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Ваши рефералы</span><span style="font-size: 12px; color: #6F6A73">последние 30</span></div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<sc-for list="{{refs}}" as="r" hint-placeholder-count="4">
+<div style="min-height: 58px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="width: 38px; height: 38px; border-radius: 19px; background: {{r.bg}}; color: #FFFFFF; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">{{r.initial}}</span>
+<span style="flex: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">{{r.name}}</span><span style="font-size: 12px; color: #9A949E">{{r.stars}} ★ куплено</span></span>
+<span style="height: 26px; padding: 0 10px; border-radius: 13px; background: {{r.tint}}; color: {{r.color}}; font-size: 12px; font-weight: 700; display: flex; align-items: center">ставка {{r.rate}}</span>
+</div>
+</sc-for>
+</div>
+<div style="padding: 0 6px; font-size: 12px; color: #6F6A73; line-height: 1.4">Пока друг не купил — ставка 15% с его первой покупки, дальше 5%.</div>
+</div>
+
+</div>
+
+<nav aria-label="Разделы" style="position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 5; height: 62px; padding: 4px; box-sizing: border-box; border-radius: 31px; display: flex; gap: 2px; background: rgba(36,32,40,0.5); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.6)">
+<a href="Main.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>Купить</a>
+<a href="Profile.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.6 4.3-5.5 7.5-5.5s6.1 1.9 7.5 5.5"/></svg>Профиль</a>
+<a href="Referrals.dc.html" aria-current="page" style="width: 74px; border-radius: 27px; background: rgba(255,140,39,0.16); box-shadow: inset 0 0.5px 0 rgba(255,210,140,0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFA53A; text-decoration: none; font-size: 10px; font-weight: 700">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,140,39,0.3)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><path d="M19 8v6M16 11h6"/></svg>Рефералы</a>
+<a href="admin/Home.dc.html" aria-label="Админка (видна только админам)" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFC46B; text-decoration: none; font-size: 10px; font-weight: 700; position: relative">
+<span style="position: absolute; top: 5px; right: 18px; width: 7px; height: 7px; border-radius: 4px; background: linear-gradient(135deg, #FF8C27, #FCB825); box-shadow: 0 0 8px rgba(255,140,39,0.9)"></span>
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Админка</a>
+</nav>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { copied: false };
+  }
+  renderVals() {
+    var self = this;
+    var pal = ['#3A6FB0', '#8A5A9E', '#3F8A6B', '#B0703A'];
+    var raw = [['@kate', 900, 1], ['@den4ik', 250, 1], ['@nik', 100, 1], ['ID:61733920', 0, 0]];
+    var refs = raw.map(function (r, i) {
+      var first = r[2] === 0;
+      return { name: r[0], initial: r[0].charAt(r[0].charAt(0) === '@' ? 1 : 0).toUpperCase(), stars: r[1], rate: first ? '15%' : '5%', bg: pal[i % pal.length], tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
+    });
+    var c = this.state.copied;
+    return {
+      refs: refs, copied: c, notCopied: !c, copyText: c ? 'Готово' : 'Копировать',
+      copyBg: c ? 'rgba(50,215,75,0.18)' : '#221F26', copyFg: c ? '#4CE06A' : '#FFFFFF',
+      copy: function () { self.setState({ copied: true }); setTimeout(function () { self.setState({ copied: false }); }, 1800); }
+    };
+  }
+}
+</script>
+</body>
+</html>

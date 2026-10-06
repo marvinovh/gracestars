@@ -1,5 +1,7 @@
 import asyncio
 import math
+import sys
+import webapp_api
 import gzip
 import shutil
 import logging
@@ -2442,6 +2444,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
         caught_up_start.add(message.from_user.id)
     await state.clear()
     args = message.text.split()
+    if len(args) > 1 and args[1].startswith("wl_"):   # вход в веб-админку через бота
+        return await webapp_api.approve_web_login(message, args[1][3:])
     referrer_id = None
     promo_msg = ""
     
@@ -2499,6 +2503,12 @@ async def cmd_start(message: types.Message, state: FSMContext):
             await state.update_data(amount=n)
             return await ask_recipient(message, state)
     await show_home(message, promo_msg)
+
+@dp.callback_query(F.data.startswith(("admin_wl_ok:", "admin_wl_no:")))
+async def cb_web_login(callback: types.CallbackQuery):
+    act, nonce = callback.data.split(":", 1)
+    await webapp_api.confirm_web_login(callback, nonce, act == "admin_wl_ok")
+
 
 @dp.callback_query(F.data == "start_menu")
 async def back_to_start(callback: types.CallbackQuery, state: FSMContext):
@@ -6611,6 +6621,10 @@ async def main():
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
     asyncio.create_task(sub_gate_watcher())
+    try:
+        await webapp_api.start(sys.modules[__name__])
+    except Exception as e:
+        logging.error(f"мини-апп api не запустился: {e}")
     asyncio.create_task(funnel_nudge_scheduler())
     asyncio.create_task(price_alert_scheduler())
     asyncio.create_task(suspicious_scheduler())

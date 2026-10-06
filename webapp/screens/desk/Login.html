@@ -1,0 +1,33 @@
+<style>
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(600%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.45}50%{opacity:1}}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.6) rotate(0deg)}50%{opacity:1;transform:scale(1) rotate(20deg)}}
+@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes pop{0%{transform:scale(.92);opacity:0}100%{transform:scale(1);opacity:1}}
+.sh{animation:sh 4s ease-in-out infinite}
+.pl{animation:pl 1.6s ease-in-out infinite}
+.tw{animation:tw 2.6s ease-in-out infinite}
+.fl{animation:fl 4.5s ease-in-out infinite}
+.pop{animation:pop .45s cubic-bezier(.2,.9,.3,1.2) both}
+@media (prefers-reduced-motion:reduce){.sh,.pl,.tw,.fl,.pop{animation:none}}
+</style>
+<div style="min-height: 100vh; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div class="pl" style="position: absolute; left: 50%; top: 50%; width: 760px; height: 760px; margin: -380px 0 0 -380px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 66%); pointer-events: none"></div>
+<div class="pop" style="position: relative; width: 100%; max-width: 420px; padding: 1.5px; border-radius: 30px; background: linear-gradient(160deg, #FF8C27, rgba(252,184,37,0.25) 45%, rgba(255,140,39,0.6)); box-shadow: 0 30px 80px rgba(255,140,39,0.22)">
+<div style="position: relative; border-radius: 29px; background: #121015; padding: 34px 28px 28px; display: flex; flex-direction: column; align-items: center; gap: 18px; text-align: center; overflow: hidden">
+<svg class="tw" width="12" height="12" viewBox="0 0 24 24" style="position: absolute; left: 44px; top: 36px" fill="#FCB825"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<svg class="tw" width="9" height="9" viewBox="0 0 24 24" style="position: absolute; right: 54px; top: 64px; animation-delay: -1s" fill="#FF9F30"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<span class="fl" style="width: 76px; height: 72px; border-radius: 22px; overflow: hidden; box-shadow: 0 14px 36px rgba(255,140,39,0.5)"><img src="/assets/logo.png" alt="Grace" style="width: 100%; height: 100%; object-fit: cover; transform: scale(1.08)"></span>
+<div style="display: flex; flex-direction: column; gap: 6px"><span style="font-size: 26px; font-weight: 700">Grace Stars</span><span style="font-size: 12px; color: #FFA53A; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em">админ-панель</span></div>
+<div style="font-size: 15px; color: #9A949E; line-height: 1.5">{{text}}</div>
+<button type="button" onClick="{{login}}" style="position: relative; overflow: hidden; width: 100%; height: 56px; border-radius: 28px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 10px; box-shadow: 0 12px 34px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
+<svg style="position: relative" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21.6 3.4L2.9 10.6c-1.3.5-1.3 1.2-.2 1.6l4.8 1.5 1.8 5.6c.2.6.1.9.8.9.5 0 .7-.2 1-.5l2.4-2.3 4.9 3.6c.9.5 1.6.2 1.8-.8l3.3-15.4c.3-1.3-.5-1.9-1.4-1.4zM8.9 13.4l9.6-6.1c.5-.3.9-.1.5.2l-8.2 7.4-.3 3.4z"/></svg>
+<span style="position: relative">{{btnText}}</span></button>
+<template data-if="waiting"><div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #FFC46B"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: #FFA53A"></span>ждём подтверждения в боте…</div></template>
+<template data-if="error"><div style="font-size: 13px; color: #FF8A84">{{error}}</div></template>
+<div style="font-size: 12px; color: #6F6A73; line-height: 1.45">Откроется бот — нажмите «Запустить», затем «подтвердить вход». Вход доступен только администраторам. Сессия хранится в этом браузере 30 дней.</div>
+</div>
+</div>
+</div>

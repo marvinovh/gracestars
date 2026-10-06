@@ -1,0 +1,184 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder,textarea::placeholder{color:#6F6A73}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(450%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.5}50%{opacity:1}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.sh{animation:sh 3.6s ease-in-out infinite}
+.pl{animation:pl 1.6s ease-in-out infinite}
+.grow{transform-origin:left center;animation:grow .8s cubic-bezier(.2,.9,.3,1) both}
+@media (prefers-reduced-motion:reduce){.sh,.pl,.grow{animation:none}}
+@keyframes up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+.up{animation:up .35s cubic-bezier(.2,.9,.3,1) both}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; right: -140px; top: -120px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 68%)"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px">
+
+<h1 style="margin: 0; padding: 0 4px; font-size: 26px; font-weight: 700">Маркетинг</h1>
+
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 16px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06)">
+<template data-for="tabs" data-as="t">
+<button type="button" onClick="{{t.pick}}" style="height: 36px; border-radius: 12px; border: 0; background: {{t.bg}}; color: {{t.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer">{{t.label}}</button>
+</template>
+</div>
+
+<template data-if="isPromo">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Создать промокод</div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+<button type="button" onClick="{{openBal}}" style="height: 76px; border-radius: 18px; border: 0.5px solid rgba(255,165,58,0.4); background: linear-gradient(160deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05)); color: #FFFFFF; font-family: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px"><span style="font-size: 20px; font-weight: 700; color: #FFC46B">₽</span><span style="font-size: 12px; font-weight: 700">На баланс</span></button>
+<button type="button" onClick="{{openDisc}}" style="height: 76px; border-radius: 18px; border: 0.5px solid rgba(255,165,58,0.4); background: linear-gradient(160deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05)); color: #FFFFFF; font-family: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px"><span style="font-size: 20px; font-weight: 700; color: #FFC46B">%</span><span style="font-size: 12px; font-weight: 700">На скидку</span></button>
+<button type="button" onClick="{{openStars}}" style="height: 76px; border-radius: 18px; border: 0.5px solid rgba(255,165,58,0.4); background: linear-gradient(160deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05)); color: #FFFFFF; font-family: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px"><span style="font-size: 20px; font-weight: 700; color: #FFC46B">★</span><span style="font-size: 12px; font-weight: 700">На звёзды</span></button>
+</div>
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 0 6px"><span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Промокоды</span><span onClick="{{promoStats}}" style="cursor: pointer; font-size: 13px; color: #FFA53A; font-weight: 700">Статистика</span></div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<template data-for="promos" data-as="p">
+<div onClick="{{p.open}}" style="cursor: pointer; min-height: 64px; display: flex; align-items: center; gap: 12px; padding: 10px 16px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="flex: 1; display: flex; flex-direction: column; gap: 6px">
+<span style="display: flex; align-items: center; gap: 8px"><span style="font-family: ui-monospace, 'SF Mono', monospace; font-size: 15px; font-weight: 700">{{p.code}}</span><span style="height: 20px; padding: 0 8px; border-radius: 10px; background: #221F26; color: #FFC46B; font-size: 11px; font-weight: 700; display: flex; align-items: center">{{p.val}}</span></span>
+<span style="height: 4px; border-radius: 2px; background: #221F26; overflow: hidden"><span class="grow" style="display: block; width: {{p.w}}; height: 100%; background: linear-gradient(90deg, #FF8C27, #FCB825)"></span></span>
+</span>
+<span style="font-size: 13px; color: #9A949E; width: 64px; text-align: right">{{p.uses}}</span>
+</div>
+</template>
+</div>
+</div>
+</template>
+
+<template data-if="isFlash">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<template data-if="flashActive"><div onClick="{{stopFlash}}" style="cursor: pointer; position: relative; overflow: hidden; border-radius: 24px; padding: 18px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 20px 50px rgba(255,140,39,0.3)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.45), rgba(255,255,255,0))"></span>
+<span style="position: relative; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: #1A0E00"></span>Идёт сейчас</span>
+<span style="position: relative; font-size: 22px; font-weight: 700">{{fTitle}}</span>
+<span style="position: relative; font-size: 14px; font-weight: 600; opacity: 0.75">{{fSub}}</span>
+</div></template><template data-if="noFlash"><div style="border-radius: 20px; background: #141217; border: 0.5px dashed rgba(255,165,58,0.35); padding: 16px; font-size: 14px; color: #9A949E; text-align: center">Сейчас акций нет</div></template>
+<div style="font-size: 13px; color: #9A949E; line-height: 1.45; padding: 0 6px">Скидка для всех или сегмента, на главном экране — таймер. Не сжигает личные скидки: берётся бо́льшая.</div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<template data-for="flashHist" data-as="h"><div style="min-height: 50px; display: flex; align-items: center; padding: 0 16px; font-size: 14px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="flex: 1; color: #9A949E">{{h.state}}</span><span>{{h.title}}</span></div></template><template data-if="noHist"><div style="min-height: 50px; display: flex; align-items: center; justify-content: center; padding: 0 16px; font-size: 14px; color: #6F6A73">Акций ещё не было</div></template>
+</div>
+<button type="button" onClick="{{openFlash}}" style="height: 52px; border-radius: 26px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 16px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">Создать акцию</button>
+</div>
+</template>
+
+<template data-if="isBc">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Кому</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<template data-for="segments" data-as="g">
+<button type="button" onClick="{{g.pick}}" style="min-height: 62px; border-radius: 16px; border: 1.5px solid {{g.border}}; background: {{g.bg}}; color: #FFFFFF; font-family: inherit; cursor: pointer; padding: 8px 12px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; text-align: left"><span style="font-size: 13px; font-weight: 700">{{g.label}}</span><span style="font-size: 12px; color: #9A949E">{{g.n}} чел.</span></button>
+</template>
+</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E">Сообщение
+<textarea rows="4" value="{{msg}}" onChange="{{onMsg}}" placeholder="Текст рассылки…" style="border-radius: 16px; border: 0.5px solid rgba(255,255,255,0.08); background: #141217; color: #FFFFFF; font-family: inherit; font-size: 15px; padding: 12px 14px; resize: none"></textarea>
+</label>
+<div onClick="{{cycleBtn}}" style="cursor: pointer; border-radius: 16px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; align-items: center; gap: 10px"><span style="flex: 1; font-size: 14px">Кнопка под сообщением</span><span style="font-size: 13px; color: #FFA53A; font-weight: 700">{{btnLabel}}</span></div>
+<button type="button" onClick="{{sendBc}}" style="height: 52px; border-radius: 26px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 16px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">Отправить {{bcN}} пользователям</button>
+</div>
+</template>
+
+<template data-if="isRoul">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Шансы призов</div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<template data-for="odds" data-as="o">
+<div onClick="{{o.edit}}" style="cursor: pointer; display: flex; align-items: center; gap: 10px">
+<span style="width: 72px; font-size: 14px; font-weight: 700">{{o.label}}</span>
+<span style="flex: 1; height: 8px; border-radius: 4px; background: #221F26; overflow: hidden"><span class="grow" style="display: block; width: {{o.w}}; height: 100%; border-radius: 4px; background: {{o.bar}}"></span></span>
+<span style="width: 40px; text-align: right; font-size: 13px; color: #9A949E">{{o.pct}}</span>
+</div>
+</template>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<button type="button" style="height: 48px; border-radius: 16px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{history}}">История спинов</button>
+<button type="button" style="height: 48px; border-radius: 16px; border: 0; background: rgba(255,105,97,0.12); color: #FF8A84; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{resetUser}}">Сброс для юзера</button>
+</div>
+</div>
+</template>
+
+</div>
+
+<nav aria-label="Разделы админки" style="position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); height: 62px; padding: 4px; box-sizing: border-box; border-radius: 31px; display: flex; gap: 2px; background: rgba(36,32,40,0.5); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.6)">
+<a href="Home.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="12.5" width="3.5" height="7.5" rx="1"/><rect x="10.25" y="7.5" width="3.5" height="12.5" rx="1"/><rect x="16" y="4.5" width="3.5" height="15.5" rx="1"/></svg>Сводка</a>
+<a href="Orders.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Заказы</a>
+<a href="Clients.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>Клиенты</a>
+<a href="Marketing.dc.html" aria-current="page" style="width: 68px; border-radius: 27px; background: rgba(255,140,39,0.16); box-shadow: inset 0 0.5px 0 rgba(255,210,140,0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFA53A; text-decoration: none; font-size: 10px; font-weight: 700">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,140,39,0.25)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>Маркетинг</a>
+<a href="Settings.dc.html" style="width: 68px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
+</nav>
+
+<template data-if="promoOpen">
+<div style="position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,0.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: flex; flex-direction: column; justify-content: flex-end">
+<div class="up" style="max-height: 92%; overflow-y: auto; border-radius: 28px 28px 0 0; background: #141217; border-top: 0.5px solid rgba(255,190,110,0.35); box-shadow: 0 -20px 60px rgba(255,140,39,0.18); padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 16px">
+<div style="align-self: center; width: 40px; height: 5px; border-radius: 3px; background: #3A3540"></div>
+<div style="display: flex; align-items: center; justify-content: space-between"><h2 style="margin: 0; font-size: 22px; font-weight: 700">Новый промокод</h2><button type="button" onClick="{{closeSheet}}" aria-label="Закрыть" style="width: 36px; height: 36px; border-radius: 18px; border: 0; background: #221F26; color: #C9C3CC; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 14px; background: #08070A">
+<template data-for="ptypes" data-as="t"><button type="button" onClick="{{t.pick}}" style="height: 38px; border-radius: 11px; border: 0; background: {{t.bg}}; color: {{t.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer">{{t.label}}</button></template>
+</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">{{valLabel}}
+<span style="position: relative; display: block"><input type="text" inputmode="numeric" value="{{pval}}" onChange="{{onPval}}" placeholder="{{valPh}}" style="height: 50px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 17px; font-weight: 700; padding: 0 14px; box-sizing: border-box; width: 100%; padding-right: 44px"><span style="position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: #FFC46B; font-size: 17px; font-weight: 700">{{valUnit}}</span></span>
+<template data-if="valErr"><span style="color: #FF8A84; font-size: 12px">{{valErrText}}</span></template>
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Сколько раз можно активировать
+<input type="text" inputmode="numeric" value="{{puses}}" onChange="{{onPuses}}" placeholder="например, 100" style="height: 50px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 17px; font-weight: 700; padding: 0 14px; box-sizing: border-box; width: 100%">
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Код
+<span style="display: flex; gap: 8px"><input type="text" value="{{pcode}}" onChange="{{onPcode}}" placeholder="summer24" style="height: 50px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 17px; font-weight: 700; padding: 0 14px; box-sizing: border-box; width: 100%; font-family: ui-monospace, 'SF Mono', monospace; text-transform: uppercase"><button type="button" onClick="{{genCode}}" aria-label="Сгенерировать код" style="flex: none; width: 50px; height: 50px; border-radius: 14px; border: 0; background: rgba(255,140,39,0.16); color: #FFC46B; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/></svg></button></span>
+<span style="font-size: 12px; color: #6F6A73">Латиница и цифры, без пробелов</span>
+</label>
+<div style="position: relative; overflow: hidden; border-radius: 20px; padding: 16px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; align-items: center; gap: 14px">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.45), rgba(255,255,255,0))"></span>
+<span style="position: relative; flex: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-family: ui-monospace, 'SF Mono', monospace; font-size: 20px; font-weight: 700; letter-spacing: 0.04em">{{previewCode}}</span><span style="font-size: 13px; font-weight: 600; opacity: 0.75">{{previewUses}}</span></span>
+<span style="position: relative; height: 40px; padding: 0 14px; border-radius: 20px; background: rgba(26,14,0,0.88); color: #FFC46B; font-size: 17px; font-weight: 700; display: flex; align-items: center">{{previewVal}}</span>
+</div>
+<button type="button" onClick="{{createPromo}}" style="height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.4); opacity: {{canCreate}}">Создать промокод</button>
+</div>
+</div>
+</template>
+<template data-if="flashOpen">
+<div style="position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,0.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); display: flex; flex-direction: column; justify-content: flex-end">
+<div class="up" style="max-height: 92%; overflow-y: auto; border-radius: 28px 28px 0 0; background: #141217; border-top: 0.5px solid rgba(255,190,110,0.35); box-shadow: 0 -20px 60px rgba(255,140,39,0.18); padding: 10px 16px 28px; display: flex; flex-direction: column; gap: 16px">
+<div style="align-self: center; width: 40px; height: 5px; border-radius: 3px; background: #3A3540"></div>
+<div style="display: flex; align-items: center; justify-content: space-between"><h2 style="margin: 0; font-size: 22px; font-weight: 700">Новая акция</h2><button type="button" onClick="{{closeSheet}}" aria-label="Закрыть" style="width: 36px; height: 36px; border-radius: 18px; border: 0; background: #221F26; color: #C9C3CC; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Название
+<input type="text" value="{{ftitle}}" onChange="{{onFtitle}}" placeholder="например, Чёрная пятница" style="height: 50px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 17px; font-weight: 700; padding: 0 14px; box-sizing: border-box; width: 100%">
+</label>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Скидка
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px">
+<template data-for="pcts" data-as="c"><button type="button" onClick="{{c.pick}}" style="height: 44px; border-radius: 14px; border: 1.5px solid {{c.border}}; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">{{c.label}}</button></template>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Длительность
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px">
+<template data-for="durs" data-as="c"><button type="button" onClick="{{c.pick}}" style="height: 44px; border-radius: 14px; border: 1.5px solid {{c.border}}; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">{{c.label}}</button></template>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #9A949E; font-weight: 600">Для кого
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px">
+<template data-for="fsegs" data-as="c"><button type="button" onClick="{{c.pick}}" style="min-height: 48px; border-radius: 14px; border: 1.5px solid {{c.border}}; background: {{c.bg}}; color: #FFFFFF; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; padding: 6px 10px; line-height: 1.2">{{c.label}}</button></template>
+</div>
+</div>
+<div style="position: relative; overflow: hidden; border-radius: 20px; padding: 16px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; flex-direction: column; gap: 4px">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.45), rgba(255,255,255,0))"></span>
+<span style="position: relative; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7">Так увидят клиенты</span>
+<span style="position: relative; font-size: 20px; font-weight: 700">{{fPreviewTitle}} −{{fPct}}%</span>
+<span style="position: relative; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/></svg>ещё {{fDur}} · {{fSegName}}</span>
+</div>
+<div style="font-size: 12px; color: #6F6A73; line-height: 1.4">Скидка по акции не сжигает личные скидки клиентов — берётся бо́льшая из двух.</div>
+<button type="button" onClick="{{launchNotify}}" style="height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 16px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">Запустить и уведомить</button>
+<button type="button" onClick="{{launchSilent}}" style="height: 46px; border-radius: 23px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">Запустить без уведомления</button>
+</div>
+</div>
+</template>
+
+</div>

@@ -7,9 +7,12 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    ports:
+      - "127.0.0.1:8095:8095"
     volumes:
       - ./data:/app/data
       - ./comp_prices:/comp_prices:ro
+      - ./webapp:/app/webapp:ro
 
   scraper:
     build: ./scraper

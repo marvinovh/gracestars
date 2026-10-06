@@ -1,0 +1,327 @@
+/* клиентские экраны: покупка, счет, доставлено, профиль, рефералы, рулетка */
+'use strict';
+
+const SEL = { border: '#FF9F30', bg: 'linear-gradient(165deg, rgba(255,140,39,0.30), rgba(252,184,37,0.06) 70%)', shadow: '0 10px 30px rgba(255,140,39,0.30), inset 0 1px 0 rgba(255,220,160,0.25)' };
+
+function volFactor(pr, n) {
+  if (!pr || !pr.vol) return 1;
+  const adj = n <= pr.small_max ? pr.small_adj : n >= pr.big_min ? pr.big_adj : 0;
+  return (1 + Math.max(1, pr.m + adj) / 100) / (1 + pr.m / 100);
+}
+
+class MainScreen extends Screen {
+  constructor(p) { super(p); this.state = { sel: 500, custom: '', to: 'self', username: '', prem: null, busy: false }; }
+  async load() { this.d = await api('/shop'); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d;
+    const customN = parseInt(String(st.custom).replace(/\D/g, ''), 10);
+    const prem = st.prem;
+    const useCustom = !prem && !isNaN(customN) && customN >= d.min;
+    const stars = useCustom ? Math.min(customN, d.max) : st.sel;
+    const sizes = { 50: [18], 100: [16, 22], 250: [16, 24, 16], 500: [18, 28, 18], 1000: [16, 22, 30, 22], 2500: [16, 24, 32, 24, 16] };
+    const priceOf = n => { const pk = d.packs.find(x => x.n === n); return pk ? pk.price : n * d.unit * volFactor(d.pricing, n); };
+    const packs = d.packs.map((pk, i) => {
+      const n = pk.n, on = !prem && !useCustom && st.sel === n;
+      return { label: F.money(n), price: F.money(pk.price), stars: sizes[n] || [18], hit: n === 500, delay: (-i * 0.7) + 's',
+        border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : '#141217', shadow: on ? SEL.shadow : 'none',
+        priceColor: on ? '#FFC46B' : '#9A949E', pick() { UI.haptic('select'); self.setState({ sel: n, custom: '', prem: null }); } };
+    });
+    const PP = {}; d.premium.forEach(p => { PP[p.m] = p.price; });
+    const prems = d.premium.map(p => {
+      const m = p.m, on = prem === m;
+      return { n: m, unit: F.plural(m, 'месяц', 'месяца', 'месяцев'), price: p.price ? F.money(p.price) : '—', best: m === 12,
+        border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : 'linear-gradient(165deg, rgba(140,110,255,0.10), #141217 60%)',
+        shadow: on ? SEL.shadow : 'none', priceColor: on ? '#FFC46B' : '#9A949E',
+        pick() { UI.haptic('select'); self.setState({ prem: on ? null : m, custom: '' }); } };
+    });
+    const isOther = st.to === 'other';
+    const u = st.username.replace(/^@/, '');
+    const total = prem ? (PP[prem] || 0) : priceOf(stars);
+    return {
+      g1: '#FF8C27', g2: '#FCB825', isAdmin: G.me && G.me.is_admin,
+      rangeText: 'от ' + F.int(d.min) + ' до ' + F.int(d.max),
+      packs, custom: st.custom,
+      customBorder: useCustom ? SEL.border : 'rgba(255,255,255,0.07)',
+      onCustom(e) { self.setState({ custom: e.target.value.replace(/[^\d ]/g, ''), prem: null }); },
+      isOther, username: st.username,
+      onUser(e) { self.setState({ username: e.target.value.replace(/\s/g, '') }); },
+      toSelf() { UI.haptic('select'); self.setState({ to: 'self' }); },
+      toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
+      thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
+      who: isOther ? (u ? 'в подарок @' + u : 'в подарок') : 'себе',
+      prems, buyText: st.busy ? 'Оформляем…' : 'Купить ' + (prem ? 'Premium ' + prem + ' мес' : F.money(stars) + ' ★'),
+      buyOp: st.busy ? '0.7' : '1', total: F.money(total),
+      async buy() {
+        if (st.busy) return;
+        if (d.paused) return UI.toast('продажи временно на паузе — fragment недоступен', 'err');
+        if (!prem && !isNaN(customN) && st.custom && (customN < d.min || customN > d.max)) return UI.toast('количество — от ' + F.int(d.min) + ' до ' + F.int(d.max), 'err');
+        if (isOther && !u) return UI.toast('укажите @username получателя', 'err');
+        UI.haptic('medium');
+        self.setState({ busy: true });
+        try {
+          const q = await api('/checkout', { body: prem ? { kind: 'premium', months: prem, to: isOther ? u : 'self' } : { kind: 'stars', amount: stars, to: isOther ? u : 'self' } });
+          App.go('Checkout', { quote: q });
+        } catch (e) { UI.err(e); }
+        if (self.alive) self.setState({ busy: false });
+      },
+    };
+  }
+}
+
+class CheckoutScreen extends Screen {
+  constructor(p) {
+    super(p);
+    this.q = p.quote;
+    this.state = { method: this.q && this.q.methods[0] ? this.q.methods[0].id : 'sbp', phase: 'select', order: null, url: null, crypto: null };
+  }
+  async load() { if (!this.q) throw new Error('заказ не найден'); }
+  async poll() {
+    if (!this.alive || !this.state.order) return;
+    try {
+      const s = await api('/order/' + this.state.order);
+      if (!this.alive) return;
+      if (s.status === 'done') { UI.haptic('success'); App.go('Done', { r: s }, { replace: true }); return; }
+      if (s.status === 'failed') { UI.toast(s.error || 'выдача не удалась — напишите в поддержку, деньги не потеряются', 'err'); this.setState({ phase: 'select', order: null }); return; }
+      if (s.status === 'expired') { UI.toast('счёт истёк — создайте новый', 'err'); this.setState({ phase: 'select', order: null, url: null }); return; }
+      if (s.status === 'delivering' && this.state.phase !== 'delivering') this.setState({ phase: 'delivering' });
+      if (s.paused && !this.pauseShown) { this.pauseShown = true; UI.toast('оплата получена, fragment временно недоступен — заказ выдастся автоматически'); }
+    } catch (e) { }
+    this.later(2000, () => this.poll());
+  }
+  renderVals() {
+    const self = this, st = this.state, q = this.q;
+    const price = F.money(q.price);
+    const PAY = { internal: 'Списать ' + price + ' ₽ с баланса', sbp: 'Оплатить через СБП · ' + price + ' ₽', bank_card: 'Оплатить картой · ' + price + ' ₽',
+      platega_crypto: 'Оплатить криптой · ' + price + ' ₽', platega_card: 'Оплатить картой · ' + price + ' ₽', cryptobot: 'Оплатить в CryptoBot · ' + price + ' ₽' };
+    const cur = q.methods.find(m => m.id === st.method) || q.methods[0];
+    const locked = st.phase !== 'select';
+    const methods = q.methods.map(m => {
+      const on = m.id === st.method;
+      return { title: m.title, sub: m.sub, badge: m.last, badgeText: 'В ПРОШЛЫЙ РАЗ',
+        isSbp: m.kind === 'sbp', isCard: m.kind === 'card', isCrypto: m.kind === 'crypto', isBalance: m.kind === 'balance',
+        pressed: on ? 'true' : 'false', border: on ? '#FF9F30' : 'rgba(255,255,255,0.07)',
+        bg: on ? 'linear-gradient(165deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05) 70%)' : '#141217',
+        shadow: on ? '0 10px 30px rgba(255,140,39,0.25)' : 'none',
+        iconBg: on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', iconFg: on ? '#1A0E00' : '#C9C3CC',
+        radio: on ? '#FFA53A' : '#4A4550', dot: on ? '#FFA53A' : 'transparent',
+        pick() { if (locked) return; UI.haptic('select'); self.setState({ method: m.id }); } };
+    });
+    const prem = q.kind === 'premium';
+    let payLabel = PAY[cur.id];
+    if (st.phase === 'paying') payLabel = 'Создаём счёт…';
+    if (st.phase === 'waiting') payLabel = 'Открыть оплату снова';
+    if (st.phase === 'delivering') payLabel = prem ? 'Подключаем Premium…' : 'Отправляем звёзды…';
+    return {
+      big: prem ? q.months : F.money(q.amount), bigSub: prem ? 'Telegram Premium для' : F.plural(q.amount, 'звезда', 'звезды', 'звёзд') + ' для', recipient: q.recipient,
+      r1l: prem ? 'Срок' : 'Количество', r1v: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount) + ' ★',
+      r2l: prem ? 'Подписка' : 'Цена за звезду', r2v: prem ? 'Telegram Premium' : F.num(q.unit, 2) + ' ₽' + (q.discount ? ' · −' + F.num(q.discount) + '%' : ''),
+      methodName: cur.name, total: price, methods, payLabel, provider: st.crypto ? cur.provider + ' · ' + st.crypto : cur.provider,
+      payOp: st.phase === 'paying' || st.phase === 'delivering' ? '0.7' : '1',
+      orderNo: st.order && st.order[0] === 'o' ? 'Заказ #' + st.order.slice(1) : 'Новый заказ',
+      waiting: st.phase === 'waiting' || st.phase === 'delivering',
+      waitText: st.phase === 'delivering' ? (prem ? 'оплата получена — подключаем premium' : 'оплата получена — отправляем звёзды') : 'ждём оплату — звёзды придут автоматически',
+      canCheck: st.phase === 'waiting',
+      async payNow() {
+        if (st.phase === 'paying' || st.phase === 'delivering') return;
+        if (st.phase === 'waiting' && st.url) { UI.open(st.url); return; }
+        UI.haptic('medium');
+        self.setState({ phase: 'paying' });
+        try {
+          const r = await api('/pay', { body: { kind: q.kind, amount: q.amount, months: q.months, to: q.recipient, method: cur.id } });
+          if (r.need_sub) {
+            self.setState({ phase: 'select' });
+            const go = await UI.sheet({ title: 'Подпишитесь на канал', text: 'Для покупки нужна подписка на наш новостной канал. Подпишитесь и нажмите «оплатить» ещё раз.', action: 'Подписаться на канал' });
+            if (go) UI.open(r.channel_url);
+            return;
+          }
+          self.setState({ order: r.order, url: r.pay_url || null, crypto: r.crypto || null, phase: r.method === 'internal' ? 'delivering' : 'waiting' });
+          if (r.pay_url) UI.open(r.pay_url);
+          self.poll();
+        } catch (e) { UI.err(e); self.setState({ phase: 'select' }); }
+      },
+      async checkPaid() {
+        try {
+          const r = await api('/order/' + st.order + '/check', { method: 'POST' });
+          UI.toast(r.paid ? 'оплата найдена — выдаём' : 'оплата ещё не поступила', r.paid ? '' : 'err');
+        } catch (e) { UI.err(e); }
+      },
+    };
+  }
+}
+
+class DoneScreen extends Screen {
+  renderVals() {
+    const r = this.params.r || {};
+    const prem = r.kind === 'premium';
+    const meta = r.tx ? r.tx : (r.sec != null ? '' : '');
+    return {
+      headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: r.recipient || '',
+      plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
+      hasMeta: !!r.tx || r.sec != null, metaTitle: r.tx ? 'Транзакция TON' : 'Время выдачи',
+      txText: r.tx ? r.tx + (r.sec != null ? '\nвыдано за ' + F.sec(r.sec) : '') : 'выдано за ' + F.sec(r.sec),
+    };
+  }
+}
+
+class ProfileScreen extends Screen {
+  async load() { this.d = await api('/profile'); }
+  renderVals() {
+    const d = this.d;
+    const name = d.first_name || (d.username ? '@' + d.username : 'вы');
+    const streak = d.streak || 0;
+    const bars = []; for (let i = 0; i < d.disc_days; i++) bars.push({ bg: i < streak ? 'linear-gradient(90deg, #FF8C27, #FCB825)' : '#221F26' });
+    const rw = (days, text) => {
+      const done = streak >= days;
+      return done ? { bg: 'rgba(50,215,75,0.1)', border: 'rgba(50,215,75,0.3)', color: '#4CE06A', label: days + ' ' + F.plural(days, 'день', 'дня', 'дней') + ' ✓', text }
+        : { bg: '#1D1A21', border: 'rgba(255,255,255,0.06)', color: '#FFC46B', label: days + ' ' + F.plural(days, 'день', 'дня', 'дней') + ' · ещё ' + (days - streak), text };
+    };
+    const ST = {
+      done: ['Доставлен', 'rgba(50,215,75,0.14)', '#4CE06A'], going: ['В пути', 'rgba(255,159,10,0.16)', '#FFB340'], wait: ['Ждёт оплаты', 'rgba(255,159,10,0.16)', '#FFB340'],
+      unpaid: ['Не оплачен', 'rgba(142,142,147,0.14)', '#9A949E'], delay: ['Задержка', 'rgba(255,105,97,0.16)', '#FF8A84'],
+    };
+    const orders = d.orders.map(o => {
+      const s = ST[o.st] || ST.done, red = o.st === 'delay';
+      return { title: o.title, sub: o.id + ' · ' + F.money(o.sum) + ' ₽ · ' + o.when, badge: o.kind === 'topup' ? 'Пополнение' : s[0], badgeBg: o.kind === 'topup' ? 'rgba(50,215,75,0.14)' : s[1], badgeFg: o.kind === 'topup' ? '#4CE06A' : s[2],
+        border: red ? 'rgba(255,105,97,0.25)' : 'rgba(255,255,255,0.06)', iconBg: red ? 'rgba(255,105,97,0.14)' : 'linear-gradient(140deg, rgba(255,140,39,0.3), rgba(252,184,37,0.1))',
+        iconFill: red ? '#FF6961' : 'url(#gsg)', delay: red };
+    });
+    return {
+      isAdmin: G.me && G.me.is_admin, initial: F.initial(name), name, handle: d.username ? '@' + d.username : 'без @username',
+      stars: F.int(d.stars), spent: F.money0(d.spent),
+      streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
+      rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
+      orders, noOrders: !orders.length, ordersCount: orders.length + ' ' + F.plural(orders.length, 'заказ', 'заказа', 'заказов'),
+      offerUrl: d.offer_url || '#', policyUrl: d.policy_url || '#',
+    };
+  }
+}
+
+class ReferralsScreen extends Screen {
+  constructor(p) { super(p); this.state = { copied: false }; }
+  async load() { this.d = await api('/referrals'); }
+  renderVals() {
+    const self = this, d = this.d, c = this.state.copied;
+    const refs = d.refs.map((r, i) => {
+      const first = !r.bought;
+      return { name: r.name, initial: F.initial(r.name), stars: F.int(r.stars), rate: (first ? d.first_pct : d.next_pct) + '%', bg: PAL[i % PAL.length],
+        tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
+    });
+    return {
+      isAdmin: G.me && G.me.is_admin, first: F.num(d.first_pct), next: F.num(d.next_pct), linkShort: d.link.replace('https://', ''),
+      refs, noRefs: !refs.length, refsCount: d.total > 30 ? 'последние 30 из ' + d.total : (d.total ? d.total + ' ' + F.plural(d.total, 'друг', 'друга', 'друзей') : ''),
+      footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.',
+      copied: c, notCopied: !c, copyText: c ? 'Готово' : 'Копировать',
+      copyBg: c ? 'rgba(50,215,75,0.18)' : '#221F26', copyFg: c ? '#4CE06A' : '#FFFFFF',
+      copy() {
+        const done = () => { UI.haptic('success'); self.setState({ copied: true }); self.later(1800, () => self.setState({ copied: false })); };
+        if (navigator.clipboard) navigator.clipboard.writeText(d.link).then(done, done); else done();
+      },
+      share() {
+        UI.haptic('medium');
+        UI.open('https://t.me/share/url?url=' + encodeURIComponent(d.link) + '&text=' + encodeURIComponent('Telegram Stars дешевле, чем в приложении — покупаю тут ⭐'));
+      },
+    };
+  }
+}
+
+/* ---------------- рулетка ---------------- */
+const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'VPN LTE', 'пусто'];
+
+class RouletteScreen extends Screen {
+  constructor(p) { super(p); this.state = { seq: this.makeSeq(null), pos: 5, anim: false, phase: 'ready', res: null }; }
+  async load() { this.d = await api('/roulette'); this.every(30000, () => this.refresh()); this.tickLeft(); }
+  async refresh() { if (this.state.phase === 'spinning') return; try { this.d = await api('/roulette'); App.schedule(); } catch (e) { } }
+  tickLeft() { this.every(1000, () => { if (this.d && this.d.free_in > 0) { this.d.free_in--; if (this.d.free_in === 0) this.d.free = true; App.schedule(); } }); }
+  makeSeq(target) {
+    const L = R_LABELS, seq = [];
+    for (let i = 0; i < 44; i++) {
+      const ch = L.filter(l => !seq.length || l !== seq[seq.length - 1]);
+      seq.push(ch[Math.floor(Math.random() * ch.length)]);
+    }
+    if (target) {
+      seq[38] = target;
+      [37, 39].forEach(j => { if (seq[j] === target) seq[j] = L.filter(l => l !== target)[Math.floor(Math.random() * 3)]; });
+    }
+    return seq;
+  }
+  /* щелчки и вибро синхронно с ячейками, проходящими под рамкой */
+  followStrip(onEnd) {
+    const strip = document.querySelector('[data-strip]');
+    if (!strip) return onEnd();
+    let last = null, lastT = performance.now(), done = false;
+    const finish = () => { if (done) return; done = true; onEnd(); };
+    const loop = now => {
+      if (done || !this.alive) return;
+      const m = new DOMMatrixReadOnly(getComputedStyle(strip).transform);
+      const idx = Math.floor((175 - m.m41) / 70);
+      if (last !== null && idx !== last) {
+        const dt = now - lastT; lastT = now;
+        Sfx.tick(Math.min(1, 60 / Math.max(dt, 16)));
+        if (dt > 45) UI.haptic('select');
+      }
+      last = idx;
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+    strip.addEventListener('transitionend', finish, { once: true });
+    setTimeout(finish, 3900);
+  }
+  renderVals() {
+    const self = this, st = this.state, d = this.d;
+    const cellStyle = (l, center) => {
+      const empty = l === 'пусто', good = /%|★/.test(l);
+      return { label: l, fs: l.length > 5 ? '12px' : '18px',
+        bg: center && st.phase === 'done' ? 'linear-gradient(140deg, #FF8C27, #FCB825)' : empty ? '#1A181D' : '#221F26',
+        fg: center && st.phase === 'done' ? '#1A0E00' : empty ? '#6F6A73' : good ? '#FFC46B' : '#E7E2E9' };
+    };
+    const cells = st.seq.map((l, i) => cellStyle(l, i === st.pos));
+    const blockedBy = !d.has_username ? 'Нужен @username в Telegram' : !d.sub ? 'Подпишитесь на канал' : d.lock ? 'Сначала используйте скидку' : null;
+    const canSpin = st.phase !== 'spinning' && !blockedBy && (d.free || d.bonus > 0);
+    const res = st.res;
+    const empty = res && res.label === 'пусто';
+    const SUBS = { 'VPN': 'стандартный тариф', 'VPN LTE': 'обход глушилок' };
+    const prizes = d.odds.map(o => {
+      const lbl = o.label === 'VPN LTE' ? 'LTE' : o.label;
+      const title = o.type === 'discount' ? 'Скидка ' + o.label : o.type === 'stars' ? o.val + ' звёзд на аккаунт' : o.type.indexOf('vpn') === 0 ? 'Подписка richvpn на месяц' : o.type === 'spin' ? 'Бонусный спин' : o.label;
+      const sub = o.type === 'stars' ? 'после первой покупки; новичкам — бонусный спин или скидка 7%' : (SUBS[o.label] || '');
+      return { label: lbl, title, sub, hasSub: !!sub, pct: F.num(o.chance) + '%', bg: 'rgba(255,140,39,0.16)', fg: '#FFC46B' };
+    });
+    prizes.push({ label: '—', title: 'Пустой сектор', sub: '', hasSub: false, pct: F.num(d.empty) + '%', bg: '#1A181D', fg: '#6F6A73' });
+    let btnText = st.phase === 'spinning' ? 'Крутим…' : canSpin ? (d.free ? 'Крутить рулетку' : 'Крутить бонусный спин') : (blockedBy || 'Следующий спин через ' + F.left(d.free_in));
+    return {
+      subOk: d.sub, subNo: !d.sub, channelUrl: d.channel_url, ttl: d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней'),
+      isAdmin: G.me && G.me.is_admin, cells,
+      tx: -(st.pos - 2) * 70, tr: st.anim ? 'transform 3.6s cubic-bezier(.12,.75,.15,1)' : 'none',
+      frameClass: st.phase === 'done' ? 'glow' : '',
+      note: st.phase === 'spinning' ? 'крутим…' : st.phase === 'done' ? 'выпало!' : 'испытайте удачу',
+      hasResult: st.phase === 'done' && !!res,
+      resLabel: res ? (res.label === 'VPN LTE' ? 'LTE' : res.label) : '', resTitle: res ? res.title : '', resText: res ? res.text : '',
+      resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
+      canSpin, disabled: !canSpin, btnText,
+      btnBg: canSpin ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin ? '#1A0E00' : '#9A949E',
+      btnShadow: canSpin ? '0 14px 36px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)' : 'none',
+      freeTxt: d.free ? 'доступен' : 'через ' + F.left(d.free_in), bonus: d.bonus, prizes,
+      async spin() {
+        if (!canSpin) { if (!d.sub) UI.open(d.channel_url); return; }
+        Sfx.init();
+        UI.haptic('heavy');
+        self.setState({ phase: 'spinning', res: null, anim: false, pos: 5, seq: self.makeSeq(null) });
+        let r;
+        try { r = await api('/roulette/spin', { method: 'POST' }); }
+        catch (e) { UI.err(e); self.setState({ phase: 'ready' }); return; }
+        if (r.need_sub) { self.setState({ phase: 'ready' }); d.sub = false; UI.open(r.channel_url); return; }
+        self.setState({ seq: self.makeSeq(r.label), pos: 5, anim: false });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          Sfx.whoosh();
+          self.setState({ pos: 38, anim: true });
+          requestAnimationFrame(() => self.followStrip(() => {
+            Object.assign(d, { free: r.free, free_in: r.free_in, bonus: r.bonus, lock: r.lock });
+            const lose = r.label === 'пусто';
+            if (lose) { Sfx.lose(); UI.haptic('warning'); } else { Sfx.win(r.type === 'stars' || r.type === 'vpn_bypass' || (r.type === 'discount' && r.val >= 10)); UI.haptic('success'); }
+            self.setState({ phase: 'done', res: r });
+          }));
+        }));
+      },
+    };
+  }
+}

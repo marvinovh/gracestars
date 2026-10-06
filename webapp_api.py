@@ -1,0 +1,1296 @@
+"""api для telegram mini app (grace.richvpn.fun).
+
+работает в том же процессе и event loop, что и бот: все данные и действия берутся из модуля бота (B),
+поэтому мини-апп и бот считают цены, скидки и выдают заказы одинаково.
+авторизация: в мини-аппе — initData (hmac по токену бота), в браузере — вход через бота (/start wl_<nonce>) и токен сессии.
+"""
+import asyncio
+import datetime
+import hashlib
+import hmac
+import html
+import json
+import logging
+import os
+import re
+import secrets
+import time
+import urllib.parse
+
+from aiohttp import web
+
+B = None                     # модуль бота, задается в start()
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
+PORT = int(os.getenv("WEBAPP_PORT", "8095"))
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://grace.richvpn.fun")
+INIT_DATA_TTL = 7 * 86400
+SESSION_TTL = 30 * 86400
+PACKS = [50, 100, 250, 500, 1000, 2500]
+
+jobs: dict[str, dict] = {}   # покупки с баланса: id -> статус выдачи
+
+
+# ---------------------------------------------------------------- база и утилиты
+
+def q1(sql, args=()):
+    return B.db_query(sql, args, fetchone=True)
+
+def qa(sql, args=()):
+    return B.db_query(sql, args, fetchall=True) or []
+
+def qc(sql, args=()):
+    B.db_query(sql, args, commit=True)
+
+def init_tables():
+    qc("CREATE TABLE IF NOT EXISTS web_sessions (token TEXT PRIMARY KEY, user_id INTEGER, created_at INTEGER, expires_at INTEGER)")
+    qc("CREATE TABLE IF NOT EXISTS web_logins (nonce TEXT PRIMARY KEY, created_at INTEGER, user_id INTEGER, token TEXT)")
+    cols = [r[1] for r in B.db_query("PRAGMA table_info(web_logins)", fetchall=True)]
+    for c in ("ip", "ua"):
+        if c not in cols:
+            qc(f"ALTER TABLE web_logins ADD COLUMN {c} TEXT")
+
+def uname_of(u_name, uid=None) -> str:
+    if u_name and str(u_name).startswith("@"):
+        return str(u_name)
+    return str(u_name) if u_name else f"ID:{uid}"
+
+def err(msg, status=400, **extra):
+    return web.json_response({"error": msg, **extra}, status=status)
+
+def ok(**data):
+    return web.json_response(data)
+
+async def body(request) -> dict:
+    try:
+        return await request.json()
+    except Exception:
+        return {}
+
+
+# ---------------------------------------------------------------- авторизация
+
+def check_init_data(init_data: str):
+    """проверка подписи telegram webapp initData; возвращает dict пользователя или None"""
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+    except ValueError:
+        return None
+    h = parsed.pop("hash", None)
+    if not h:
+        return None
+    dcs = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+    secret = hmac.new(b"WebAppData", B.BOT_TOKEN.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, h):
+        return None
+    if time.time() - int(parsed.get("auth_date", "0") or 0) > INIT_DATA_TTL:
+        return None
+    try:
+        return json.loads(parsed.get("user", "{}"))
+    except ValueError:
+        return None
+
+def auth(request):
+    """(user dict, is_admin) или (None, False)"""
+    init = request.headers.get("X-Init-Data", "")
+    if init:
+        u = check_init_data(init)
+        if u and u.get("id"):
+            return u, int(u["id"]) in B.ADMIN_IDS
+        return None, False
+    tok = request.headers.get("X-Session", "")
+    if tok:
+        row = q1("SELECT user_id, expires_at FROM web_sessions WHERE token = ?", (tok,))
+        if row and row[1] > time.time() and row[0] in B.ADMIN_IDS:
+            u = B.get_user(row[0])
+            name = u[1] if u else None
+            return {"id": row[0], "username": (name or "").lstrip("@") or None, "first_name": name or "админ"}, True
+    return None, False
+
+def need_user(handler):
+    async def wrap(request):
+        u, adm = auth(request)
+        if not u:
+            return err("unauthorized", 401)
+        request["user"], request["admin"] = u, adm
+        if B.block_reason(int(u["id"])) is not None:
+            return err("blocked", 403)
+        # первый заход в мини-апп без /start — заводим пользователя так же, как бот
+        if not B.get_user(int(u["id"])):
+            name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
+            B.register_user(int(u["id"]), name, None)
+            B.db_query("UPDATE users SET source = ? WHERE user_id = ?", ("мини-апп", int(u["id"])), commit=True)
+            B.track(int(u["id"]), "start", "мини-апп")
+        return await handler(request)
+    return wrap
+
+def need_admin(handler):
+    async def wrap(request):
+        u, adm = auth(request)
+        if not u or not adm:
+            return err("forbidden", 403)
+        request["user"], request["admin"] = u, adm
+        return await handler(request)
+    return wrap
+
+def uid_of(request) -> int:
+    return int(request["user"]["id"])
+
+
+# ---------------------------------------------------------------- вход в браузере через бота
+
+async def weblogin_start(request):
+    nonce = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:16]
+    qc("DELETE FROM web_logins WHERE created_at < ?", (int(time.time()) - 900,))
+    ip = request.headers.get("X-Real-IP") or request.remote or "?"
+    ua = (request.headers.get("User-Agent") or "?")[:200]
+    qc("INSERT INTO web_logins (nonce, created_at, ip, ua) VALUES (?, ?, ?, ?)", (nonce, int(time.time()), ip, ua))
+    return ok(nonce=nonce, link=f"https://t.me/{B.BOT_USERNAME}?start=wl_{nonce}")
+
+async def weblogin_poll(request):
+    nonce = request.match_info["nonce"]
+    row = q1("SELECT user_id, token, created_at FROM web_logins WHERE nonce = ?", (nonce,))
+    if not row or time.time() - row[2] > 900:
+        return err("expired", 410)
+    if not row[0]:
+        return ok(status="wait")
+    if row[0] not in B.ADMIN_IDS:
+        return ok(status="denied")
+    qc("DELETE FROM web_logins WHERE nonce = ?", (nonce,))
+    return ok(status="ok", token=row[1])
+
+def _browser(ua: str) -> str:
+    ua = ua or ""
+    br = next((n for k, n in (("Edg/", "edge"), ("OPR/", "opera"), ("YaBrowser", "яндекс браузер"), ("Firefox/", "firefox"), ("Chrome/", "chrome"), ("Safari/", "safari")) if k in ua), "браузер")
+    os_ = next((n for k, n in (("Windows", "windows"), ("Android", "android"), ("iPhone", "iphone"), ("iPad", "ipad"), ("Mac OS", "macos"), ("Linux", "linux")) if k in ua), "")
+    return f"{br}{', ' + os_ if os_ else ''}"
+
+async def approve_web_login(message, nonce: str):
+    """вызывается из /start wl_<nonce> в боте: админу показываем, откуда вход, и просим подтвердить кнопкой
+    (ссылку мог сгенерировать кто угодно и подсунуть админу — без подтверждения он отдал бы сессию чужому браузеру)"""
+    uid = message.from_user.id
+    row = q1("SELECT created_at, ip, ua FROM web_logins WHERE nonce = ?", (nonce,))
+    if not row or time.time() - row[0] > 900:
+        return await B.bot.send_message(uid, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ссылка для входа устарела. обновите страницу и попробуйте еще раз.")
+    if uid not in B.ADMIN_IDS:
+        qc("UPDATE web_logins SET user_id = ? WHERE nonce = ?", (uid, nonce))
+        return await B.bot.send_message(uid, "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вход в админку доступен только администраторам.")
+    kb = B.InlineKeyboardMarkup(inline_keyboard=[[
+        B.InlineKeyboardButton(text="подтвердить вход", callback_data=f"admin_wl_ok:{nonce}", icon_custom_emoji_id="5323615283401763691"),
+        B.InlineKeyboardButton(text="отклонить", callback_data=f"admin_wl_no:{nonce}", icon_custom_emoji_id="5323510593573923702"),
+    ]])
+    await B.bot.send_message(uid,
+        "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>запрос входа в веб-админку</b>\n\n"
+        f"ip: <code>{html.escape(row[1] or '?')}</code>\nбраузер: {html.escape(_browser(row[2]))}\n\n"
+        "подтверждайте, только если вы сами только что нажали «войти через Telegram» на grace.richvpn.fun. "
+        "если ссылку прислал кто-то другой — нажмите «отклонить».",
+        reply_markup=kb)
+
+async def confirm_web_login(callback, nonce: str, yes: bool):
+    uid = callback.from_user.id
+    row = q1("SELECT created_at, token FROM web_logins WHERE nonce = ?", (nonce,))
+    if uid not in B.ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    if not row or time.time() - row[0] > 900 or row[1]:
+        await callback.answer("запрос устарел", show_alert=True)
+        return await callback.message.edit_reply_markup(reply_markup=None)
+    if not yes:
+        qc("DELETE FROM web_logins WHERE nonce = ?", (nonce,))
+        await callback.answer()
+        return await callback.message.edit_text("<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> вход отклонен.")
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    qc("INSERT INTO web_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", (token, uid, now, now + SESSION_TTL))
+    qc("UPDATE web_logins SET user_id = ?, token = ? WHERE nonce = ?", (uid, token, nonce))
+    await callback.answer()
+    await callback.message.edit_text("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вход в админку подтвержден — вернитесь в браузер, страница откроется сама.")
+    await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> вход в веб-админку: админ {uid}", B.TOPIC_MAIN)
+
+async def logout(request):
+    tok = request.headers.get("X-Session", "")
+    if tok:
+        qc("DELETE FROM web_sessions WHERE token = ?", (tok,))
+    return ok()
+
+
+# ---------------------------------------------------------------- клиент: магазин
+
+def pricing_params(uid: int) -> dict:
+    """параметры для расчета цены N звезд на клиенте (как volume_factor в боте); сервер все равно пересчитывает при оплате"""
+    m = B.get_markup_percent(uid)
+    fixed = B.has_fixed_markup(uid) or B.get_low_balance_mode()
+    return {"m": m, "vol": not fixed, "small_max": B.VOL_SMALL_MAX, "small_adj": B.VOL_SMALL_ADJ, "big_min": B.VOL_BIG_MIN, "big_adj": B.VOL_BIG_ADJ}
+
+async def stars_price(uid: int, amount: int):
+    """цена N звезд для пользователя — та же формула, что в choose_payment_method"""
+    cost_ton = B.get_star_cost_ton_db()
+    ton_rub = (await B.get_rates())[0]
+    if ton_rub > 0:
+        price = amount * cost_ton * ton_rub * (1 + B.get_markup_percent(uid) / 100.0)
+    else:
+        price = amount * await B.get_dynamic_star_price()
+    price *= B.volume_factor(amount, uid)
+    d, src = B.current_discount_info(uid)
+    if d > 0:
+        price *= (1 - d / 100.0)
+    return price, d, src
+
+async def me(request):
+    u, adm = request["user"], request["admin"]
+    row = B.get_user(uid_of(request))
+    return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm,
+              balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME)
+
+async def shop(request):
+    uid = uid_of(request)
+    unit = await B.get_unit_price(uid)
+    d, src = B.current_discount_info(uid)
+    unit_eff = unit * (1 - d / 100.0)
+    pp = pricing_params(uid)
+    packs = []
+    for n in PACKS:
+        price, _, _ = await stars_price(uid, n)
+        packs.append({"n": n, "price": round(price, 2)})
+    prem = []
+    for m in B.PREMIUM_MONTHS:
+        p = await B.premium_price_rub(m)
+        prem.append({"m": m, "price": p})
+    fl = B.flash_best(uid)
+    row = B.get_user(uid)
+    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem,
+              min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
+              flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
+              paused=B.fragment_paused())
+
+async def custom_price(request):
+    uid = uid_of(request)
+    n = B.parse_int(str(request.query.get("n", "")), B.MIN_STARS, B.MAX_STARS)
+    if n is None:
+        return err(f"от {B.MIN_STARS} до {B.MAX_STARS}")
+    price, _, _ = await stars_price(uid, n)
+    return ok(n=n, price=round(price, 2))
+
+METHOD_INFO = {
+    "internal": ("balance", "С баланса", "Баланс", "списание с баланса"),
+    "sbp": ("sbp", "СБП", "СБП", "оплата через ЮKassa"),
+    "bank_card": ("card", "Карта РФ", "Карта РФ", "оплата через ЮKassa"),
+    "platega_crypto": ("crypto", "Криптовалюта", "Крипта", "оплата через Platega"),
+    "platega_card": ("card", "Иностранная карта", "Иностр. карта", "оплата через Platega"),
+    "cryptobot": ("crypto", "CryptoBot", "CryptoBot", "оплата через CryptoBot"),
+}
+
+def method_list(uid: int, balance: float, price: float) -> list:
+    ids = []
+    if balance >= price:
+        ids.append("internal")
+    ids += ["sbp", "bank_card"]
+    if B.PLATEGA_ENABLED:
+        ids += ["platega_crypto", "platega_card"]
+    if B.CRYPTOBOT_ENABLED:
+        ids.append("cryptobot")
+    row = q1("SELECT last_pay_method FROM users WHERE user_id = ?", (uid,))
+    last = row[0] if row and row[0] else None
+    fav = last if last in ids else "sbp"
+    ids.sort(key=lambda m: m != fav)
+    subs = {"internal": f"на балансе {balance:.2f} ₽", "sbp": "ЮKassa · через приложение банка", "bank_card": "ЮKassa · Мир, Visa, Mastercard",
+            "platega_crypto": "Platega", "platega_card": "Platega", "cryptobot": "TON в @CryptoBot"}
+    return [{"id": m, "kind": METHOD_INFO[m][0], "title": METHOD_INFO[m][1], "name": METHOD_INFO[m][2], "provider": METHOD_INFO[m][3],
+             "sub": subs[m], "last": m == last} for m in ids]
+
+async def resolve_recipient(request, data):
+    to = (data.get("to") or "self").strip()
+    if to == "self":
+        un = request["user"].get("username")
+        if not un:
+            return None, "у вас не установлен @username в Telegram — выберите «В подарок» и укажите получателя"
+        return f"@{un}", None
+    name = to if to.startswith("@") else f"@{to}"
+    if not B.USERNAME_RE.match(name):
+        return None, "введите корректный @username (5–32 символа: латиница, цифры, _)"
+    return name, None
+
+async def checkout(request):
+    """проверка заказа перед оплатой: цена, способы оплаты"""
+    uid = uid_of(request)
+    data = await body(request)
+    if B.fragment_paused():
+        return err("продажи временно приостановлены — fragment недоступен. попробуйте чуть позже")
+    recipient, e = await resolve_recipient(request, data)
+    if e:
+        return err(e)
+    row = B.get_user(uid)
+    balance = row[2] if row else 0
+    if data.get("kind") == "premium":
+        months = int(data.get("months") or 0)
+        if months not in B.PREMIUM_MONTHS:
+            return err("неверный срок")
+        okk, reason = await B.premium_eligible(recipient)
+        if not okk:
+            low = reason.lower()
+            if "not found" in low:
+                return err(f"аккаунт {recipient} не найден в Telegram — проверьте @username")
+            if "already" in low:
+                return err(f"у {recipient} уже есть активный Telegram Premium")
+            return err(f"premium сейчас нельзя подключить на {recipient}")
+        price = await B.premium_price_rub(months)
+        if not price:
+            return err("цена premium обновляется, попробуйте через минуту")
+        B.track(uid, "premium_open")
+        return ok(kind="premium", months=months, recipient=recipient, price=price, methods=method_list(uid, balance, price), balance=balance)
+    amount = B.parse_int(str(data.get("amount", "")), B.MIN_STARS, B.MAX_STARS)
+    if amount is None:
+        return err(f"количество звезд — от {B.MIN_STARS} до {B.MAX_STARS}")
+    price, d, src = await stars_price(uid, amount)
+    for st in ("buy_open", "amount", "recipient"):
+        B.track(uid, st, "мини-апп" if st != "amount" else str(amount))
+    return ok(kind="stars", amount=amount, recipient=recipient, price=round(price, 2), unit=round(price / amount, 4),
+              discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance)
+
+async def pay(request):
+    """создание счета (или списание с баланса) — та же логика, что у кнопок оплаты в боте"""
+    uid = uid_of(request)
+    data = await body(request)
+    method = data.get("method") or "sbp"
+    if method != "internal" and not B.pay_method_ok(method):
+        return err("этот способ оплаты недоступен")
+    if B.fragment_paused():
+        return err("продажи временно приостановлены — fragment недоступен")
+    recipient, e = await resolve_recipient(request, data)
+    if e:
+        return err(e)
+    kind = "premium" if data.get("kind") == "premium" else "stars"
+    if kind == "premium":
+        months = int(data.get("months") or 0)
+        if months not in B.PREMIUM_MONTHS:
+            return err("неверный срок")
+        price = await B.premium_price_rub(months)
+        if not price:
+            return err("цена premium обновляется, попробуйте через минуту")
+        amount = months
+    else:
+        amount = B.parse_int(str(data.get("amount", "")), B.MIN_STARS, B.MAX_STARS)
+        if amount is None:
+            return err("неверное количество")
+        price, d_pct, d_src = await stars_price(uid, amount)
+    # подписка на канал — как в боте
+    if not await B.check_subscription(uid):
+        B.create_sub_check(uid, amount, price, recipient, kind)
+        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+    B.pass_sub_check(uid)
+    B.track(uid, "pay_method", method)
+
+    if method == "internal":
+        user = B.get_user(uid)
+        if not user or user[2] < price:
+            return err("недостаточно средств на балансе")
+        jid = secrets.token_hex(8)
+        jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time()}
+        if kind == "premium":
+            B.track(uid, "premium_paid", "balance")
+            B.remember_pay_method(uid, "internal")
+            qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
+            asyncio.create_task(_job_premium(jid, uid, {"prem_months": amount, "prem_recipient": recipient}, price))
+        else:
+            prev_discount = user[8] if len(user) > 8 and user[8] else 0
+            prev_exp = B.discount_expires_at(uid)
+            eff_pct, eff_src = B.current_discount_info(uid)
+            flash_wins = bool(eff_src and str(eff_src).startswith("акция"))
+            B.track(uid, "invoice", "balance"); B.track(uid, "paid", "balance")
+            B.remember_pay_method(uid, "internal")
+            if flash_wins:
+                qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
+            else:
+                qc("UPDATE users SET balance = balance - ?, discount = 0 WHERE user_id = ?", (price, uid))
+            asyncio.create_task(_job_stars(jid, uid, {"amount": amount, "recipient": recipient}, price, prev_discount, prev_exp, eff_pct, eff_src))
+        return ok(order=f"j{jid}", method=method)
+
+    try:
+        payment = await B.create_yookassa_payment(price, "", method, user_id=uid)
+    except Exception as ex:
+        logging.error(f"webapp: не удалось создать счет ({method}): {ex}")
+        return err("не удалось создать счет — попробуйте другой способ оплаты")
+    if kind == "premium":
+        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?)",
+           (payment.id, uid, price, amount, recipient, int(time.time()), uid, method))
+        B.track(uid, "premium_invoice", method)
+    else:
+        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?)",
+           (payment.id, uid, price, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method))
+        B.track(uid, "invoice", method)
+    oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
+    return ok(order=f"o{oid}", pay_url=payment.confirmation.confirmation_url, method=method,
+              crypto=getattr(payment, "crypto_label", None))
+
+async def _job_stars(jid, uid, data, price, prev_discount, prev_exp, eff_pct, eff_src):
+    t0 = time.time()
+    try:
+        okk = await B.execute_star_delivery(None, data, uid, price, refund_discount=prev_discount, refund_discount_exp=prev_exp,
+                                            discount_src=eff_src, paid_ts=t0, applied_pct=eff_pct, applied_src=eff_src)
+    except Exception as ex:
+        logging.error(f"webapp job {jid}: {ex}")
+        okk = False
+    j = jobs.get(jid, {})
+    j["status"] = "done" if okk else "failed"
+    if okk:
+        tx = q1("SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+        j["tx"], j["sec"] = (tx[0], tx[1]) if tx else (None, time.time() - t0)
+    else:
+        j["error"] = "звезды не отправлены — деньги вернулись на баланс (если списались). попробуйте позже или напишите в поддержку"
+
+async def _job_premium(jid, uid, data, price):
+    t0 = time.time()
+    try:
+        await B.execute_premium_delivery(None, data, uid, price, t0)
+        last = q1("SELECT tx_hash, deliver_sec, created_at FROM transactions WHERE user_id = ? AND premium_months IS NOT NULL ORDER BY id DESC LIMIT 1", (uid,))
+        okk = bool(last and last[2] >= t0 - 5)
+    except Exception as ex:
+        logging.error(f"webapp job {jid}: {ex}")
+        okk, last = False, None
+    j = jobs.get(jid, {})
+    j["status"] = "done" if okk else "failed"
+    if okk:
+        j["tx"], j["sec"] = last[0], last[1]
+    else:
+        j["error"] = "premium не активирован — деньги вернулись на баланс. попробуйте позже или напишите в поддержку"
+
+def _order_state(uid, oid):
+    o = q1("SELECT id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, COALESCE(delivery_status, ''), COALESCE(paid_at, 0), payment_id, COALESCE(fail_reason, '') FROM orders WHERE id = ?", (oid,))
+    if not o or o[1] != uid:
+        return None
+    st = "waiting"
+    tx = None
+    if o[6] == "paid":
+        st = {"ok": "done", "failed": "failed"}.get(o[8], "delivering")
+        if st == "done":
+            col = "premium_months" if o[5] == "premium" else "stars"
+            r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id DESC LIMIT 1", (uid, o[3], o[9] - 5))
+            tx = r
+    elif time.time() - o[7] > 3600:
+        st = "expired"
+    return {"status": st, "kind": o[5], "amount": o[3], "recipient": o[4], "price": o[2], "id": o[0],
+            "tx": tx[0] if tx else None, "sec": tx[1] if tx else None, "paused": B.fragment_paused() and o[6] == "pending"}
+
+async def order_status(request):
+    uid = uid_of(request)
+    ref = request.match_info["ref"]
+    if ref.startswith("j"):
+        j = jobs.get(ref[1:])
+        if not j or j["uid"] != uid:
+            return err("не найдено", 404)
+        return ok(status=j["status"], kind=j["kind"], amount=j["amount"], recipient=j["recipient"], price=j["price"],
+                  tx=j.get("tx"), sec=j.get("sec"), error=j.get("error"))
+    if ref.startswith("o") and ref[1:].isdigit():
+        s = _order_state(uid, int(ref[1:]))
+        return ok(**s) if s else err("не найдено", 404)
+    return err("не найдено", 404)
+
+async def order_check(request):
+    """«я оплатил — проверить»: спрашиваем платежку сразу"""
+    uid = uid_of(request)
+    ref = request.match_info["ref"]
+    if not ref.startswith("o") or not ref[1:].isdigit():
+        return err("не найдено", 404)
+    o = q1("SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id, status FROM orders WHERE id = ?", (int(ref[1:]),))
+    if not o or o[2] != uid:
+        return err("не найдено", 404)
+    if o[9] == "pending":
+        try:
+            p = await B.check_yookassa_payment(o[1])
+            if p.status == "succeeded":
+                asyncio.create_task(B.process_successful_order(o[:9], B.payment_paid_ts(p)))
+                return ok(paid=True)
+        except Exception as ex:
+            logging.warning(f"webapp check {ref}: {ex}")
+        return ok(paid=False)
+    return ok(paid=True)
+
+
+# ---------------------------------------------------------------- клиент: профиль, рефералы
+
+def _when(ts) -> str:
+    if not ts:
+        return "—"
+    d = datetime.datetime.fromtimestamp(ts, B.MSK).date()
+    today = datetime.datetime.now(B.MSK).date()
+    if d == today:
+        return "сегодня"
+    if (today - d).days == 1:
+        return "вчера"
+    months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+    return f"{d.day} {months[d.month - 1]}"
+
+async def profile(request):
+    uid = uid_of(request)
+    u = request["user"]
+    row = q1("SELECT stars_bought, total_spent, balance FROM users WHERE user_id = ?", (uid,))
+    spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ?", (uid,))
+    own = f"@{u['username']}".lower() if u.get("username") else None
+    items = []
+    for it in B.build_order_history(uid)[:20]:
+        if it["kind"] == "topup":
+            if it["status"].startswith("оплачено"):
+                items.append({"title": f"+{it['amount']:.0f} ₽ на баланс", "id": f"#{it['id']}", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "topup"})
+            continue
+        recip = str(it.get("recipient") or "")
+        to = "себе" if own and recip.lower() == own else recip
+        what = f"Premium {it['stars']} мес" if it["kind"] == "premium" else f"{it['stars']} ★"
+        s = it["status"]
+        if s.startswith("выдано"):
+            st = "done"
+        elif s.startswith("ожидает"):
+            st = "wait"
+        elif s.startswith("не оплачен"):
+            st = "unpaid"
+        elif time.time() - it["ts"] < 900:
+            st = "going"
+        else:
+            st = "delay"
+        items.append({"title": f"{what} → {to}", "id": f"#{it['id']}" if it.get("id") else f"#T{it.get('tid')}", "sum": it["amount"],
+                      "when": _when(it["ts"]), "st": st, "kind": it["kind"], "tx": it.get("tx")})
+    streak = B.current_streak(uid)
+    return ok(first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
+              balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
+              disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL,
+              support_url="https://t.me/gracebot_support")
+
+async def referrals(request):
+    uid = uid_of(request)
+    refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (uid,))
+    total = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ?", (uid,))[0]
+    return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=B.REF_FIRST_PCT, next_pct=B.REF_NEXT_PCT, total=total,
+              refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2])} for r in refs])
+
+
+# ---------------------------------------------------------------- клиент: рулетка
+
+def _web_label(t, v) -> str:
+    if t == "discount": return f"{v:g}%"
+    if t == "stars": return f"{v}★"
+    if t == "spin": return "спин"
+    if t == "vpn_std": return "VPN"
+    if t == "vpn_bypass": return "VPN LTE"
+    return "пусто"
+
+def _roulette_state(uid):
+    res = q1("SELECT last_roulette_spin, bonus_spins FROM users WHERE user_id = ?", (uid,))
+    last, bonus = (res[0] or 0, res[1] or 0) if res else (0, 0)
+    left = max(0, int(last + 86400 - time.time()))
+    return left, bonus
+
+async def roulette(request):
+    uid = uid_of(request)
+    left, bonus = _roulette_state(uid)
+    odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
+    total = sum(c for _, _, c in B.ROULETTE_ODDS)
+    return ok(sub=await B.check_subscription(uid), channel_url=B.CHANNEL_URL, has_username=bool(request["user"].get("username")),
+              lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
+              ttl_days=B.DISCOUNT_TTL_DAYS)
+
+async def roulette_spin(request):
+    uid = uid_of(request)
+    username = request["user"].get("username")
+    if not username:
+        return err("для призов нужен @username в настройках Telegram")
+    if not await B.check_subscription(uid):
+        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+    lock = B.roulette_discount_lock(uid)
+    if lock:
+        return err(lock)
+    left, bonus = _roulette_state(uid)
+    if left > 0 and bonus <= 0:
+        return err("вы уже крутили рулетку сегодня")
+    if left > 0:
+        qc("UPDATE users SET bonus_spins = bonus_spins - 1 WHERE user_id = ?", (uid,))
+    else:
+        qc("UPDATE users SET last_roulette_spin = ? WHERE user_id = ?", (int(time.time()), uid))
+    u_row = B.get_user(uid)
+    ptype, pval = B.roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
+    qc("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (uid, ptype, pval, int(time.time())))
+    plog = f"подписка richvpn ({B.VPN_TIERS[ptype][1]})" if ptype in B.VPN_TIERS else f"{pval} {ptype}"
+    await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {uid} (@{username}) выиграл в рулетке (мини-апп): {plog}", B.TOPIC_ROULETTE)
+    title, text = "Пусто", "Не повезло — попробуйте завтра"
+    if ptype == "spin":
+        qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
+        title, text = "Бонусный спин", "Крутите ещё раз прямо сейчас"
+    elif ptype == "discount":
+        final_pct, granted = B.grant_discount(uid, pval)
+        title = f"Скидка {pval:g}%"
+        text = (f"Применится к следующей покупке, действует {B.DISCOUNT_TTL_DAYS} дн." if granted
+                else f"У вас уже есть скидка {final_pct:g}% — она больше, оставляем её")
+    elif ptype in B.VPN_TIERS:
+        tier, tier_name = B.VPN_TIERS[ptype]
+        got = B.take_vpn_coupon(tier, uid)
+        if not got:
+            qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
+            ptype, title, text = "spin", "Бонусный спин", "Крутите ещё раз прямо сейчас"
+        else:
+            code, link = got
+            try:
+                await B.bot.send_message(uid, f"<tg-emoji emoji-id='5443000311780255693'>🎲</tg-emoji> <b>ваш купон на подписку richvpn</b> ({tier_name} на месяц):\n\n<a href=\"{link}\">активировать подписку</a>\n\nнажмите на ссылку — откроется бот richvpn и подписка активируется. купон одноразовый.", disable_web_page_preview=True)
+            except Exception as ex:
+                logging.error(f"webapp vpn coupon {uid}: {ex}")
+            title = "VPN LTE на месяц" if ptype == "vpn_bypass" else "VPN на месяц"
+            text = f"Подписка richvpn, {tier_name} — купон пришёл в чат"
+            left_c = B.vpn_stock(tier)
+            if left_c in (10, 5, 0):
+                await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left_c}</b>", B.TOPIC_MAIN)
+    elif ptype == "stars":
+        okk = await B.issue_stars_via_fragment(f"@{username}", pval)
+        if okk:
+            title, text = f"{pval} звёзд!", f"Уже зачислены на @{username}"
+            asyncio.create_task(B.check_wallet_and_adjust_markup())
+        else:
+            title, text = f"{pval} звёзд", "Ошибка отправки — напишите в поддержку, мы выдадим вручную"
+    left, bonus = _roulette_state(uid)
+    return ok(type=ptype, val=pval, label=_web_label(ptype, pval), title=title, text=text, free=left == 0, free_in=left, bonus=bonus,
+              lock=B.roulette_discount_lock(uid))
+
+
+# ---------------------------------------------------------------- админка: сводка
+
+def _bounds(p: str):
+    now = datetime.datetime.now(B.MSK)
+    if p == "t":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        n, step = 12, 7200
+        st = int(start.timestamp())
+        return st, n, step, [f"{h:02d}" for h in range(0, 24, 4)]
+    if p == "7":
+        start = (now - datetime.timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
+        days = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+        return int(start.timestamp()), 7, 86400, [days[(start + datetime.timedelta(days=i)).weekday()] for i in range(7)]
+    if p == "30":
+        start = (now - datetime.timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
+        lbl = [(start + datetime.timedelta(days=i)).strftime("%d.%m") for i in range(0, 30, 6)]
+        return int(start.timestamp()), 15, 2 * 86400, lbl
+    first = q1("SELECT MIN(created_at) FROM transactions")[0] or int(time.time()) - 86400
+    span = max(86400, int(time.time()) - first)
+    n = 10
+    lbl = [datetime.datetime.fromtimestamp(first + span * i / 4, B.MSK).strftime("%d.%m") for i in range(5)]
+    return first, n, span / n, lbl
+
+async def admin_summary(request):
+    p = request.query.get("p", "7")
+    users = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0), COALESCE(SUM(stars_bought), 0), COALESCE(SUM(orders_count), 0), COALESCE(SUM(total_spent), 0) FROM users")
+    sub_total = q1("SELECT COUNT(*) FROM sub_checks")[0] or 0
+    sub_passed = q1("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'")[0] or 0
+    price = await B.get_unit_price()
+    base = B.get_base_markup(); hour = B.markup_adjust_now(); surge = B.surge_adjust_now()
+    normal = max(1.0, base + hour + surge)
+    comp = B.comp_adjust_now(normal)
+    cost_ton = B.get_star_cost_ton_db()
+    ton_rub = float(B._setting("last_ton_rub", 0) or 0) or (await B.get_rates())[0]
+    wallet = float(B._setting("last_wallet_ton", 0) or 0)
+    approx = int(max(0, wallet - 0.05) / cost_ton) if cost_ton > 0 else 0
+    run_days, rate = B.wallet_runway(wallet)
+    day_start = int(datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    _, _, profit_all = B.net_profit()
+    _, _, profit_today = B.net_profit(day_start)
+    problems = B.find_problem_orders()
+    since7 = B.period_start("7")
+    fc = B.funnel_counts(since7)
+    dl24 = [r[0] for r in qa("SELECT deliver_sec FROM transactions WHERE created_at >= ? AND deliver_sec IS NOT NULL", (int(time.time()) - 86400,))]
+    # период
+    st, n, step, xl = _bounds(p)
+    now = time.time()
+    prev_st = st - (now - st)
+    rev, prof = [], []
+    for i in range(n):
+        a, b = st + i * step, st + (i + 1) * step
+        r = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))[0]
+        c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (a, b))[0]
+        rev.append(round(r)); prof.append(round(r - c))
+    _, _, p_profit = B.net_profit(int(st))
+    pr_rev = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
+    pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
+    prev_profit = pr_rev - pr_cost
+    turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
+    topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ?", (st,))[0]
+    new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ?", (st,))[0]
+    sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ?", (st,))
+    pfc = B.funnel_counts(int(st))
+    recent = _orders_rows(limit=6)
+    return ok(
+        profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=users[2], orders_total=users[3],
+        turnover=users[4], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
+        price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
+        cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
+        ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,
+        problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
+                   "reason": o["reason"] or ("выдача не завершилась" if o["status"] != "failed" else "fragment отказал"), "ago": B.humanize_sec(time.time() - o["paid_at"])} for o in problems],
+        funnel7=(fc["paid"] / fc["start"] * 100) if fc.get("start") else 0,
+        median24=B._percentile(dl24, 0.5) if dl24 else None,
+        paused=B.fragment_paused(),
+        period={"rev": rev, "prof": prof, "xl": xl, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
+                "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
+        recent=recent)
+
+
+# ---------------------------------------------------------------- админка: воронка, выдача
+
+async def admin_funnel(request):
+    p = request.query.get("p", "7")
+    if p not in B.PERIOD_NAMES:
+        p = "7"
+    since = B.period_start(p)
+    c = B.funnel_counts(since)
+    na = B.NOT_ADMIN
+    repeat = q1("SELECT COUNT(*) FROM (SELECT user_id FROM transactions WHERE user_id NOT IN " + na + " GROUP BY user_id HAVING COUNT(*) >= 2 AND MAX(created_at) >= ?)", (since,))[0]
+    sg = q1("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'sub_gate' AND ts >= ? AND user_id NOT IN " + na, (since,))[0]
+    sp = q1("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'sub_pass' AND ts >= ? AND user_id NOT IN " + na, (since,))[0]
+    ns = B.nudge_stats(since)
+    src = []
+    for s, n in qa("SELECT COALESCE(source, 'не определен'), COUNT(*) FROM users WHERE COALESCE(created_at, 0) >= ? AND user_id NOT IN " + na + " GROUP BY 1 ORDER BY 2 DESC LIMIT 12", (since,)):
+        cond, args = ("u.source IS NULL", (since,)) if s == "не определен" else ("u.source = ?", (s, since))
+        b, r = q1(f"SELECT COUNT(DISTINCT t.user_id), COALESCE(SUM(t.amount_rub), 0) FROM users u JOIN transactions t ON t.user_id = u.user_id WHERE {cond} AND COALESCE(u.created_at, 0) >= ? AND u.user_id NOT IN {na}", args)
+        src.append({"src": s, "came": n, "bought": b, "rev": r})
+    since_ev = int(B._setting("events_since", 0) or 0)
+    return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
+              nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1")
+
+async def admin_funnel_toggle(request):
+    on = B._setting("funnel_nudges", "1") == "1"
+    B._set_setting("funnel_nudges", "0" if on else "1")
+    return ok(nudges_on=not on)
+
+async def admin_delivery(request):
+    per = request.query.get("p", "24")
+    span = {"24": 86400, "7": 7 * 86400, "30": 30 * 86400}.get(per, 86400)
+    since = int(time.time()) - span
+    att = qa("SELECT ok, kind, sec FROM fragment_attempts WHERE ts >= ?", (since,))
+    kinds = {}
+    for okk, kind, _ in att:
+        if not okk:
+            kinds[kind] = kinds.get(kind, 0) + 1
+    fsecs = [a[2] for a in att if a[0] and a[2] is not None]
+    dl = [r[0] for r in qa("SELECT deliver_sec FROM transactions WHERE created_at >= ? AND deliver_sec IS NOT NULL", (since,))]
+    P = B._percentile
+    return ok(n=len(dl), median=P(dl, 0.5) if dl else None, avg=sum(dl) / len(dl) if dl else None, p95=P(dl, 0.95) if dl else None, max=max(dl) if dl else None,
+              fast=sum(1 for d in dl if d <= 30), mid=sum(1 for d in dl if 30 < d <= 120), slow=sum(1 for d in dl if d > 120),
+              attempts=len(att), oks=sum(1 for a in att if a[0]), fails=sum(1 for a in att if not a[0]), kinds=kinds,
+              f_avg=sum(fsecs) / len(fsecs) if fsecs else None, f_med=P(fsecs, 0.5) if fsecs else None, f_p95=P(fsecs, 0.95) if fsecs else None,
+              problems=len(B.find_problem_orders()))
+
+
+# ---------------------------------------------------------------- админка: заказы
+
+PAY_NAMES = {"sbp": "СБП", "bank_card": "Карта РФ", "platega_crypto": "Platega · крипта", "platega_card": "Иностр. карта", "cryptobot": "CryptoBot", "internal": "Баланс"}
+
+def _pay_name(pid, method):
+    if method in PAY_NAMES:
+        return PAY_NAMES[method]
+    if str(pid).startswith("platega:"):
+        return "Platega"
+    if str(pid).startswith("cryptobot:"):
+        return "CryptoBot"
+    return "ЮKassa"
+
+def _orders_rows(limit=300, uid=None):
+    problems = {o["id"]: o for o in B.find_problem_orders()}
+    where, args = ("WHERE o.user_id = ?", (uid,)) if uid else ("", ())
+    rows = qa(f"SELECT o.id, o.user_id, u.username, o.amount_rub, o.stars, o.recipient, o.pay_type, o.status, o.created_at, COALESCE(o.delivery_status, ''), o.payment_id, COALESCE(o.pay_method, ''), COALESCE(o.paid_at, 0), COALESCE(o.fail_reason, ''), COALESCE(o.resolved, 0) "
+              f"FROM orders o LEFT JOIN users u ON u.user_id = o.user_id {where} ORDER BY o.created_at DESC LIMIT ?", args + (limit,))
+    out = []
+    now = time.time()
+    for oid, ouid, un, amt, stars, recip, ptype, status, created, dst, pid, pm, paid_at, freason, resolved in rows:
+        if ptype == "topup":
+            item, to = "Пополнение", "—"
+        elif ptype == "premium":
+            item, to = f"Premium {stars} мес", recip
+        else:
+            item, to = f"{stars:,} ★".replace(",", " "), recip
+        if status == "pending":
+            st = "pending" if now - created < 3600 else "canceled"
+        elif oid in problems:
+            st = "failed"
+        elif ptype == "topup" or dst == "ok" or resolved:
+            st = "completed"
+        elif dst == "failed":
+            st = "failed"
+        else:
+            st = "fulfilling" if now - (paid_at or created) < 900 else "completed"
+        reason = ""
+        if oid in problems:
+            reason = problems[oid]["reason"] or ("выдача не завершилась (бот перезапускался или не получил ответ)" if problems[oid]["status"] != "failed" else "fragment отказал")
+        out.append({"id": oid, "uid": ouid, "user": uname_of(un, ouid), "item": item, "to": to, "sum": amt, "st": st, "pay": _pay_name(pid, pm),
+                    "created": created, "paid_at": paid_at, "pid": pid, "reason": reason, "kind": ptype, "stars": stars})
+    if not uid:
+        for tid, tu, un, amt, stars, recip, created, h, pm, dsec in qa(
+                "SELECT t.id, t.user_id, u.username, t.amount_rub, t.stars, t.recipient, t.created_at, t.tx_hash, COALESCE(t.premium_months, 0), t.deliver_sec FROM transactions t LEFT JOIN users u ON u.user_id = t.user_id "
+                "WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = t.user_id AND o.status = 'paid' AND ABS(COALESCE(o.paid_at, o.created_at) - t.created_at) < 3600) ORDER BY t.created_at DESC LIMIT 60"):
+            out.append({"id": f"T{tid}", "uid": tu, "user": uname_of(un, tu), "item": f"Premium {pm} мес" if pm else f"{stars:,} ★".replace(",", " "), "to": recip or "—", "sum": amt,
+                        "st": "completed", "pay": "Баланс", "created": created, "paid_at": created, "pid": "—", "reason": "", "kind": "premium" if pm else "stars", "stars": pm or stars, "tx": h, "sec": dsec})
+        out.sort(key=lambda r: -r["created"])
+    return out[:limit]
+
+def _tx_for(row):
+    if row.get("tx") is not None or row["st"] != "completed" or row["kind"] == "topup":
+        return row.get("tx"), row.get("sec")
+    col = "premium_months" if row["kind"] == "premium" else "stars"
+    r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
+    return (r[0], r[1]) if r else (None, None)
+
+async def admin_orders(request):
+    rows = _orders_rows()
+    for r in rows[:120]:
+        r["tx"], r["sec"] = _tx_for(r)
+    return ok(rows=rows)
+
+async def admin_order(request):
+    oid = int(request.match_info["oid"])
+    o = next((r for r in _orders_rows(limit=2000) if r["id"] == oid), None)
+    if not o:
+        return err("заказ не найден", 404)
+    o["tx"], o["sec"] = _tx_for(o)
+    pb = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
+    o["problem"] = bool(pb)
+    return ok(**o)
+
+async def admin_order_action(request):
+    oid = int(request.match_info["oid"]); action = request.match_info["action"]
+    admin = uid_of(request)
+    o = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
+    if action == "resolve":
+        qc("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"закрыт вручную админом {admin} (мини-апп)", oid))
+        return ok(done=True)
+    if not o:
+        return err("заказ уже обработан")
+    if action == "refund":
+        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (o["amount"], o["user_id"]))
+        qc("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"возврат на баланс админом {admin}", oid))
+        try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
+        except Exception: pass
+        await B.log_to_group(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> админ {admin} вернул {o['amount']:.2f} руб. на баланс пользователя {o['user_id']} по заказу #{oid}", B.TOPIC_MAIN)
+        return ok(done=True)
+    if action == "redeliver":
+        lock = f"redeliver:{oid}"
+        if lock in B.payment_locks:
+            return err("уже выполняется")
+        B.payment_locks.add(lock)
+        try:
+            fctx = {}
+            prem = o.get("premium")
+            okk = await (B.issue_premium_via_fragment if prem else B.issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+            if not okk:
+                return err("fragment не выдал: " + str(fctx.get("err_text", "неизвестная ошибка"))[:150])
+            if prem:
+                B.update_user_stats_premium(o["user_id"], o["amount"])
+                qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                   (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]))
+                what = f"premium на {B.PREMIUM_NAMES.get(o['stars'], o['stars'])}"
+            else:
+                ref_id, bonus = B.update_user_stats(o["user_id"], o["amount"], o["stars"])
+                qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None))
+                what = f"{o['stars']} ⭐"
+                if bonus > 0:
+                    try: await B.bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+                    except Exception: pass
+            qc("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"выдано повторно админом {admin}", oid))
+            B.track(o["user_id"], "delivered", "повторно")
+            try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {what} для {html.escape(str(o['recipient']))} — заказ выдан! приносим извинения за задержку.")
+            except Exception: pass
+            await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} повторно выдал заказ #{oid}: {what} для {html.escape(str(o['recipient']))} (мини-апп)", B.TOPIC_MAIN)
+            return ok(done=True)
+        finally:
+            B.payment_locks.discard(lock)
+    return err("неизвестное действие")
+
+
+# ---------------------------------------------------------------- админка: клиенты
+
+async def admin_clients(request):
+    f = request.query.get("f", "all")
+    qtext = (request.query.get("q") or "").strip().lower()
+    susp_ids = {s["id"] for s in B.find_suspicious()}
+    rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
+    out = []
+    for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
+        name = uname_of(un, uid)
+        if f == "susp" and uid not in susp_ids:
+            continue
+        if f == "top" and (oc or 0) < 1:
+            continue
+        if qtext and qtext.lstrip("@") not in (name + str(uid)).lower():
+            continue
+        out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
+                    "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked)})
+    out.sort(key=lambda r: -(r["spent"] if f != "all" or not qtext else r["spent"]))
+    if f == "all":
+        out.sort(key=lambda r: -r["spent"])
+    total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
+    return ok(rows=out[:200], total=total[0], balances=total[1], susp=len(susp_ids))
+
+async def admin_user(request):
+    uid = int(request.match_info["uid"])
+    u = q1("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, COALESCE(source, '') FROM users WHERE user_id = ?", (uid,))
+    if not u:
+        return err("пользователь не найден", 404)
+    (_, name, balance, oc, sb, ref_id, refs_cnt, spent, discount, created, last_spin, fast_buy, streak, bonus, blocked, breason, src) = u
+    sold = q1("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), MAX(created_at) FROM transactions WHERE user_id = ?", (uid,))
+    topups = q1("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM orders WHERE user_id = ? AND pay_type = 'topup' AND status = 'paid'", (uid,))
+    spins = q1("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,))[0]
+    promos = [r[0] for r in qa("SELECT code FROM promo_uses WHERE user_id = ?", (uid,))]
+    alert = B.get_price_alert(uid)
+    ref = None
+    if ref_id:
+        ru = B.get_user(ref_id)
+        ref = {"id": ref_id, "name": uname_of(ru[1] if ru else None, ref_id)}
+    refs_income = sum(B._referral_income_estimate(r[0]) for r in qa("SELECT user_id FROM users WHERE referrer_id = ?", (uid,)))
+    exp = B.discount_expires_at(uid)
+    return ok(id=uid, name=uname_of(name, uid), balance=balance or 0, orders=oc or 0, stars=sb or 0, spent=spent or 0, created=created or 0,
+              sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
+              discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
+              promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income,
+              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, src=src or "не определен")
+
+async def admin_user_refs(request):
+    uid = int(request.match_info["uid"])
+    refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 50", (uid,))
+    return ok(rows=[{"id": r[0], "name": uname_of(r[1], r[0]), "orders": r[2] or 0, "stars": r[3] or 0, "income": B._referral_income_estimate(r[0])} for r in refs])
+
+async def admin_user_orders(request):
+    uid = int(request.match_info["uid"])
+    return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
+
+async def admin_user_action(request):
+    uid = int(request.match_info["uid"]); action = request.match_info["action"]
+    admin = uid_of(request)
+    d = await body(request)
+    if action == "balance":
+        try: amount = float(str(d.get("amount", "")).replace(",", "."))
+        except ValueError: return err("введите число")
+        if not amount:
+            return err("введите число")
+        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, uid))
+        nb = (B.get_user(uid) or [0, 0, 0])[2]
+        await B.log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> админ {admin} начислил {amount:g} руб. пользователю {uid} (мини-апп). новый баланс: {nb:.2f} руб.", B.TOPIC_MAIN)
+        if amount > 0:
+            try: await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> ваш баланс пополнен на <b>{amount:g} руб.</b> администратором!")
+            except Exception: pass
+        return ok(balance=nb)
+    if action == "gift":
+        text = (d.get("text") or "").strip()[:120] or "подарок от grace"
+        okk = await B.send_telegram_gift(uid, B.GIFT_BEAR_ID, text)
+        if okk:
+            await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} отправил подарок пользователю {uid} (мини-апп). текст: {html.escape(text)}", B.TOPIC_GIFT)
+        return ok(done=True) if okk else err("не удалось — проверьте баланс звезд бота")
+    if action == "message":
+        text = (d.get("text") or "").strip()
+        if not text:
+            return err("пустое сообщение")
+        try:
+            await B.bot.send_message(uid, html.escape(text))
+        except Exception as ex:
+            return err(f"не удалось отправить: {str(ex)[:120]}")
+        await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {admin} отправил сообщение пользователю {uid} (мини-апп)", B.TOPIC_MAIN)
+        return ok(done=True)
+    if uid in B.ADMIN_IDS:
+        return err("с админом так нельзя")
+    if action == "block":
+        reason = (d.get("reason") or "").strip()[:200]
+        if not reason:
+            return err("укажите причину")
+        qc("UPDATE users SET blocked = 1, block_reason = ?, blocked_at = ? WHERE user_id = ?", (reason, int(time.time()), uid))
+        B.live_home.pop(uid, None)
+        try: await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> ваш аккаунт заблокирован.\nпричина: {html.escape(reason)}\n\nесли это ошибка — напишите в поддержку.")
+        except Exception: pass
+        await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {admin} заблокировал пользователя {uid} (мини-апп). причина: {html.escape(reason)}", B.TOPIC_MAIN)
+        return ok(done=True)
+    if action == "unblock":
+        qc("UPDATE users SET blocked = 0, block_reason = NULL, blocked_at = NULL WHERE user_id = ?", (uid,))
+        try: await B.bot.send_message(uid, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> доступ к боту восстановлен. нажмите /start.")
+        except Exception: pass
+        await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} разблокировал пользователя {uid} (мини-апп)", B.TOPIC_MAIN)
+        return ok(done=True)
+    if action == "delete":
+        u = B.get_user(uid)
+        qc("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (uid,))
+        for tbl in ("users", "price_alerts", "reminders", "suspicious_seen", "live_home"):
+            col = "chat_id" if tbl == "live_home" else "user_id"
+            qc(f"DELETE FROM {tbl} WHERE {col} = ?", (uid,))
+        B.live_home.pop(uid, None)
+        await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {admin} удалил аккаунт пользователя {uid} ({html.escape(uname_of(u[1] if u else None, uid))}, баланс {u[2] if u else 0:.2f} руб.) (мини-апп)", B.TOPIC_MAIN)
+        return ok(done=True)
+    return err("неизвестное действие")
+
+
+# ---------------------------------------------------------------- админка: маркетинг
+
+def _seg_counts():
+    return {k: len(B.get_filtered_users_for_broadcast(k)) for k in ("all", "0", "1", "2plus")}
+
+async def admin_marketing(request):
+    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes ORDER BY rowid DESC")]
+    now = int(time.time())
+    flashes = []
+    for r in qa("SELECT id, title, pct, segment, starts_at, ends_at, active FROM flash_sales ORDER BY id DESC LIMIT 8"):
+        s = B.flash_stats(r[:6] + (0,))
+        flashes.append({"id": r[0], "title": r[1], "pct": r[2], "segment": r[3], "seg_name": B.FLASH_SEGMENTS.get(r[3], r[3]), "ends": r[5],
+                        "active": bool(r[6]) and r[5] > now, "orders": s["orders"], "revenue": s["revenue"]})
+    odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
+    return ok(promos=promos, flashes=flashes, segments=_seg_counts(), odds=odds, odds_default=[{"type": t, "val": v, "chance": c} for t, v, c in B.ROULETTE_ODDS_DEFAULT],
+              flash_segments=B.FLASH_SEGMENTS)
+
+async def admin_promo_create(request):
+    d = await body(request)
+    ptype = d.get("type")
+    if ptype not in ("balance", "discount", "stars"):
+        return err("неверный тип")
+    try:
+        val = float(str(d.get("value", "")).replace(",", "."))
+        uses = int(str(d.get("uses", "")))
+    except ValueError:
+        return err("проверьте значения")
+    code = re.sub(r"\s", "", str(d.get("code", ""))).lower()
+    if not code or not re.fullmatch(r"[a-z0-9_]{2,32}", code):
+        return err("код: латиница и цифры, без пробелов")
+    if uses <= 0 or val <= 0 or (ptype == "stars" and val < 50) or (ptype == "discount" and val > 90):
+        return err("проверьте значение и число активаций")
+    if q1("SELECT 1 FROM promocodes WHERE code = ?", (code,)):
+        return err("такой промокод уже есть")
+    qc("INSERT INTO promocodes (code, type, value, uses_left, used_count) VALUES (?, ?, ?, ?, 0)", (code, ptype, val, uses))
+    await B.log_to_group(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> админ {uid_of(request)} создал промокод {html.escape(code)} ({ptype} {val:g}, активаций {uses}) (мини-апп)", B.TOPIC_PROMO)
+    return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=promo_{code}")
+
+async def admin_flash_create(request):
+    d = await body(request)
+    title = (d.get("title") or "").strip()
+    try:
+        pct = float(d.get("pct")); hours = float(d.get("hours"))
+    except (TypeError, ValueError):
+        return err("проверьте скидку и длительность")
+    seg = d.get("segment", "all")
+    if not (2 <= len(title) <= 40):
+        return err("название от 2 до 40 символов")
+    if not (1 <= pct <= 60) or not (0.1 <= hours <= 168) or seg not in B.FLASH_SEGMENTS:
+        return err("скидка 1–60%, длительность до 168 ч")
+    now = int(time.time()); ends = now + int(hours * 3600)
+    if q1("SELECT 1 FROM flash_sales WHERE title = ? AND active = 1 AND ends_at > ?", (title, now)):
+        return err("акция с таким названием уже идет")
+    qc("INSERT INTO flash_sales (title, pct, segment, starts_at, ends_at, active, created_by) VALUES (?, ?, ?, ?, ?, 1, ?)", (title, pct, seg, now, ends, uid_of(request)))
+    sid = q1("SELECT MAX(id) FROM flash_sales")[0]
+    B._unit_price_cache["ts"] = 0.0
+    await B.log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>запущена акция «{html.escape(title)}»</b>: скидка {pct:g}% для «{B.FLASH_SEGMENTS[seg]}» до {B._fmt_dt(ends)} мск (админ {uid_of(request)}, мини-апп)", B.TOPIC_MAIN)
+    if d.get("notify"):
+        asyncio.create_task(B.broadcast_flash(sid))
+    return ok(id=sid)
+
+async def admin_flash_stop(request):
+    await B.close_flash_sale(int(request.match_info["sid"]), uid_of(request))
+    return ok(done=True)
+
+BC_BUTTONS = {"buy": ("купить звезды", "buy_menu", "5323490746530050167"), "roulette": ("рулетка", "roulette_menu", "5323561935612980423"), "ref": ("рефералы", "ref_menu", "5323449209901326661")}
+
+async def admin_broadcast(request):
+    d = await body(request)
+    text = (d.get("text") or "").strip()
+    seg = d.get("segment", "all")
+    if not text:
+        return err("пустое сообщение")
+    btn = BC_BUTTONS.get(d.get("button"))
+    data = {"bc_content_type": "text", "bc_text": html.escape(text), "bc_has_btn": bool(btn)}
+    if btn:
+        data.update(btn_text=btn[0], btn_type="callback", btn_target=btn[1], btn_icon=btn[2], btn_style="success")
+    users = B.get_filtered_users_for_broadcast(seg)
+    admin = uid_of(request)
+    async def run():
+        markup = B.build_bc_Generating_markup(data)
+        okn = 0
+        for (u,) in users:
+            try:
+                await B.send_broadcast_post(u, data, markup); okn += 1
+            except Exception:
+                pass
+            await asyncio.sleep(0.05)
+        await B.log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> рассылка из мини-аппа (админ {admin}) завершена: доставлено {okn} из {len(users)}", B.TOPIC_MAIN)
+    asyncio.create_task(run())
+    return ok(count=len(users))
+
+async def admin_odds(request):
+    d = await body(request)
+    if d.get("reset"):
+        B.ROULETTE_ODDS[:] = list(B.ROULETTE_ODDS_DEFAULT)
+    else:
+        ch = d.get("chances") or []
+        if len(ch) != len(B.ROULETTE_ODDS):
+            return err("список шансов устарел — обновите страницу")
+        try:
+            ch = [max(0.0, min(100.0, float(c))) for c in ch]
+        except (TypeError, ValueError):
+            return err("неверные значения")
+        if sum(ch) > 100.0001:
+            return err("сумма шансов больше 100%")
+        B.ROULETTE_ODDS[:] = [(t, v, c) for (t, v, _), c in zip(B.ROULETTE_ODDS, ch)]
+    B._save_odds()
+    await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {uid_of(request)} изменил шансы рулетки (мини-апп)", B.TOPIC_MAIN)
+    return ok(odds=[{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS])
+
+async def admin_roulette_history(request):
+    rows = qa("SELECT r.user_id, u.username, r.prize_type, r.prize_val, r.created_at FROM roulette_history r LEFT JOIN users u ON u.user_id = r.user_id ORDER BY r.created_at DESC LIMIT 60")
+    return ok(rows=[{"uid": r[0], "name": uname_of(r[1], r[0]), "label": _web_label(r[2], r[3]), "ts": r[4]} for r in rows])
+
+async def admin_roulette_reset(request):
+    d = await body(request)
+    try: target = int(str(d.get("user_id", "")).strip().lstrip("@") or 0)
+    except ValueError:
+        un = str(d.get("user_id", "")).strip()
+        row = q1("SELECT user_id FROM users WHERE lower(username) = lower(?)", (un if un.startswith("@") else "@" + un,))
+        if not row: return err("пользователь не найден")
+        target = row[0]
+    if target == 0:
+        qc("UPDATE users SET last_roulette_spin = 0")
+    else:
+        qc("UPDATE users SET last_roulette_spin = 0 WHERE user_id = ?", (target,))
+    await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> админ {uid_of(request)} сбросил кулдаун рулетки {'всем' if target == 0 else target} (мини-апп)", B.TOPIC_ROULETTE)
+    return ok(done=True)
+
+async def admin_fund(request):
+    d = await body(request)
+    amount = B.parse_int(str(d.get("amount", "")), 1, 10000)
+    if amount is None:
+        return err("от 1 до 10000 ⭐")
+    link = await B.bot.create_invoice_link(title="пополнение баланса бота", description=f"{amount} ⭐ на баланс бота grace (используются для подарков)",
+                                           payload=f"fund_bot_stars:{uid_of(request)}", provider_token="", currency="XTR",
+                                           prices=[B.LabeledPrice(label="звезды", amount=amount)])
+    return ok(link=link)
+
+
+# ---------------------------------------------------------------- админка: настройки
+
+async def admin_settings(request):
+    fields = {}
+    for k, (title, kind, lo, hi, scale, unit, grp) in B.CFG_FIELDS.items():
+        fields[k] = {"value": getattr(B, k) / scale, "min": lo, "max": hi, "unit": unit, "group": grp, "int": kind is int}
+    hours = [B.HOUR_MARKUP_ADJ.get(h, 0) for h in range(24)]
+    autos = B.load_auto_prices()
+    manual = {h: (p, t) for h, p, t in qa("SELECT handle, price, updated_at FROM competitors")}
+    now = time.time()
+    comps = []
+    for h in B.COMPETITORS:
+        a = autos.get(h) or {}
+        if a.get("price") and now - a.get("ts", 0) < B.COMP_AUTO_FRESH_SEC:
+            comps.append({"name": h, "price": a["price"], "src": "авто", "ts": a["ts"]})
+        elif h in manual and manual[h][0]:
+            comps.append({"name": h, "price": manual[h][0], "src": "вручную", "ts": manual[h][1] or 0})
+        else:
+            comps.append({"name": h, "price": None, "src": "нет", "ts": 0})
+    ton_rub = float(B._setting("last_ton_rub", 0) or 0)
+    methods = [["С баланса", "внутренний счёт", True], ["СБП", "ЮKassa", True], ["Карта РФ", "ЮKassa", True],
+               ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
+    return ok(fields=fields, base=B.get_base_markup(), hours=hours, hours_default=[B.HOUR_MARKUP_ADJ_DEFAULT.get(h, 0) for h in range(24)],
+              comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * ton_rub, methods=methods, paused=B.fragment_paused(),
+              low_balance=B.get_low_balance_mode())
+
+async def admin_settings_save(request):
+    d = await body(request)
+    admin = uid_of(request)
+    errors, changed = [], []
+    for k, v in (d.get("cfg") or {}).items():
+        if k not in B.CFG_FIELDS:
+            continue
+        val, e = B.cfg_validate(k, str(v))
+        if e:
+            errors.append(f"{k}: {e}"); continue
+        B.cfg_save(k, val); changed.append(k)
+    if "base" in d:
+        try:
+            nb = float(str(d["base"]).replace(",", "."))
+            if not (1 <= nb <= 100): raise ValueError
+            B.set_markup_percent(nb); B.set_saved_markup_percent(nb); changed.append("base")
+        except ValueError:
+            errors.append("базовая наценка: от 1 до 100")
+    if "hours" in d:
+        hs = d["hours"]
+        if isinstance(hs, list) and len(hs) == 24 and all(isinstance(x, (int, float)) and -10 <= x <= 10 for x in hs):
+            B.HOUR_MARKUP_ADJ.clear(); B.HOUR_MARKUP_ADJ.update({h: int(x) for h, x in enumerate(hs) if int(x)})
+            B._set_setting(B._cfg_key("HOUR_MARKUP_ADJ"), json.dumps({str(h): x for h, x in B.HOUR_MARKUP_ADJ.items()}))
+            changed.append("hours")
+        else:
+            errors.append("наценка по часам: целые числа от −10 до 10")
+    for h, p in (d.get("comps") or {}).items():
+        if h not in B.COMPETITORS:
+            continue
+        try:
+            pv = float(str(p).replace(",", "."))
+            if not (0.1 <= pv <= 100): raise ValueError
+            qc("INSERT OR REPLACE INTO competitors (handle, price, updated_at) VALUES (?, ?, ?)", (h, pv, int(time.time()))); changed.append(h)
+        except ValueError:
+            errors.append(f"{h}: введите цену, например 1.45")
+    B._unit_price_cache["ts"] = 0.0
+    B._comp_cache["ts"] = 0.0
+    if changed:
+        await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> админ {admin} изменил настройки в мини-аппе: {html.escape(', '.join(changed))}", B.TOPIC_MAIN)
+    return ok(errors=errors, changed=changed)
+
+
+# ---------------------------------------------------------------- сервер
+
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+async def index(request):
+    return web.FileResponse(os.path.join(WEB_DIR, "index.html"), headers=NO_CACHE)
+
+@web.middleware
+async def headers_mw(request, handler):
+    resp = await handler(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if request.path.startswith(("/js/", "/screens/", "/style.css")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+def make_app() -> web.Application:
+    app = web.Application(middlewares=[headers_mw], client_max_size=256 * 1024)
+    r = app.router
+    r.add_get("/", index)
+    r.add_post("/api/weblogin", weblogin_start)
+    r.add_get("/api/weblogin/{nonce}", weblogin_poll)
+    r.add_post("/api/logout", logout)
+    U, A = need_user, need_admin
+    r.add_get("/api/me", U(me))
+    r.add_get("/api/shop", U(shop))
+    r.add_get("/api/price", U(custom_price))
+    r.add_post("/api/checkout", U(checkout))
+    r.add_post("/api/pay", U(pay))
+    r.add_get("/api/order/{ref}", U(order_status))
+    r.add_post("/api/order/{ref}/check", U(order_check))
+    r.add_get("/api/profile", U(profile))
+    r.add_get("/api/referrals", U(referrals))
+    r.add_get("/api/roulette", U(roulette))
+    r.add_post("/api/roulette/spin", U(roulette_spin))
+    r.add_get("/api/admin/summary", A(admin_summary))
+    r.add_get("/api/admin/funnel", A(admin_funnel))
+    r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle))
+    r.add_get("/api/admin/delivery", A(admin_delivery))
+    r.add_get("/api/admin/orders", A(admin_orders))
+    r.add_get("/api/admin/order/{oid:\\d+}", A(admin_order))
+    r.add_post("/api/admin/order/{oid:\\d+}/{action}", A(admin_order_action))
+    r.add_get("/api/admin/clients", A(admin_clients))
+    r.add_get("/api/admin/user/{uid:\\d+}", A(admin_user))
+    r.add_get("/api/admin/user/{uid:\\d+}/refs", A(admin_user_refs))
+    r.add_get("/api/admin/user/{uid:\\d+}/orders", A(admin_user_orders))
+    r.add_post("/api/admin/user/{uid:\\d+}/{action}", A(admin_user_action))
+    r.add_get("/api/admin/marketing", A(admin_marketing))
+    r.add_post("/api/admin/promo", A(admin_promo_create))
+    r.add_post("/api/admin/flash", A(admin_flash_create))
+    r.add_post("/api/admin/flash/{sid:\\d+}/stop", A(admin_flash_stop))
+    r.add_post("/api/admin/broadcast", A(admin_broadcast))
+    r.add_post("/api/admin/odds", A(admin_odds))
+    r.add_get("/api/admin/roulette/history", A(admin_roulette_history))
+    r.add_post("/api/admin/roulette/reset", A(admin_roulette_reset))
+    r.add_post("/api/admin/fund", A(admin_fund))
+    r.add_get("/api/admin/settings", A(admin_settings))
+    r.add_post("/api/admin/settings", A(admin_settings_save))
+    for d in ("screens", "assets", "vendor", "js"):
+        r.add_static(f"/{d}/", os.path.join(WEB_DIR, d))
+    r.add_get("/style.css", lambda req: web.FileResponse(os.path.join(WEB_DIR, "style.css")))
+    return app
+
+async def start(bot_module):
+    global B
+    B = bot_module
+    init_tables()
+    runner = web.AppRunner(make_app(), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    logging.info(f"мини-апп api: порт {PORT}")

@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Grace Stars — рулетка</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08070A}
+a{color:#FFA53A}a:hover{color:#FFC46B}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(450%) skewX(-20deg)}}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.6) rotate(0deg)}50%{opacity:1;transform:scale(1) rotate(25deg)}}
+@keyframes pl{0%,100%{opacity:.6}50%{opacity:1}}
+@keyframes pop{0%{transform:scale(.85);opacity:0}60%{transform:scale(1.04)}100%{transform:scale(1);opacity:1}}
+@keyframes glow{0%,100%{box-shadow:0 0 0 0 rgba(255,140,39,0.0),inset 0 0 0 2px #FFB547}50%{box-shadow:0 0 30px 4px rgba(255,140,39,0.55),inset 0 0 0 2px #FFD27A}}
+.sh{animation:sh 3.4s ease-in-out infinite}
+.tw{animation:tw 2.4s ease-in-out infinite}
+.pl{animation:pl 1.4s ease-in-out infinite}
+.pop{animation:pop .45s cubic-bezier(.2,.9,.3,1.2) both}
+.glow{animation:glow 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.sh,.tw,.pl,.pop,.glow{animation:none}}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: 50%; top: 40px; width: 480px; height: 480px; margin-left: -240px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.3), rgba(255,140,39,0) 64%)"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700">Ежедневная рулетка</h1>
+<span style="height: 28px; padding: 0 10px; border-radius: 14px; background: rgba(50,215,75,0.14); color: #4CE06A; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 5px; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>подписка</span>
+</div>
+
+<div style="position: relative; border-radius: 26px; padding: 20px 0 18px; background: #141217; border: 0.5px solid rgba(255,190,110,0.3); box-shadow: 0 24px 60px rgba(255,140,39,0.18); display: flex; flex-direction: column; align-items: center; gap: 14px; overflow: hidden; flex: none">
+<svg class="tw" width="12" height="12" viewBox="0 0 24 24" style="position: absolute; left: 22px; top: 18px" fill="#FCB825"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<svg class="tw" width="9" height="9" viewBox="0 0 24 24" style="position: absolute; right: 28px; top: 26px; animation-delay: -1.2s" fill="#FFFFFF"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<svg width="18" height="12" viewBox="0 0 18 12" fill="url(#gsg)"><path d="M9 12L0 0h18z"/></svg>
+<div style="position: relative; width: 350px; height: 84px; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent); mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent)">
+<div style="position: absolute; left: 0; top: 0; height: 84px; display: flex; transform: translateX({{tx}}px); transition: {{tr}}">
+<sc-for list="{{cells}}" as="c" hint-placeholder-count="12">
+<div style="flex: none; width: 70px; height: 84px; padding: 4px; box-sizing: border-box">
+<div style="width: 100%; height: 100%; border-radius: 16px; background: {{c.bg}}; border: 0.5px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center; font-size: {{c.fs}}; font-weight: 700; color: {{c.fg}}; text-align: center; line-height: 1.05">{{c.label}}</div>
+</div>
+</sc-for>
+</div>
+<div class="{{frameClass}}" style="position: absolute; left: 140px; top: 0; width: 70px; height: 84px; border-radius: 18px; box-shadow: inset 0 0 0 2px #FFB547; pointer-events: none"></div>
+</div>
+<svg width="18" height="12" viewBox="0 0 18 12" fill="url(#gsg)"><path d="M9 0l9 12H0z"/></svg>
+<div style="font-size: 13px; color: #9A949E">{{note}}</div>
+</div>
+
+<sc-if value="{{hasResult}}" hint-placeholder-val="{{ false }}">
+<div class="pop" style="position: relative; overflow: hidden; border-radius: 22px; padding: 16px 18px; background: {{resBg}}; color: {{resFg}}; display: flex; align-items: center; gap: 14px; flex: none">
+<span style="font-size: 30px; font-weight: 700; min-width: 64px; text-align: center">{{resLabel}}</span>
+<span style="flex: 1; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 17px; font-weight: 700">{{resTitle}}</span><span style="font-size: 13px; opacity: 0.8; line-height: 1.35">{{resText}}</span></span>
+</div>
+</sc-if>
+
+<button type="button" onClick="{{spin}}" disabled="{{disabled}}" style="position: relative; overflow: hidden; height: 58px; border-radius: 29px; border: 0; background: {{btnBg}}; color: {{btnFg}}; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; box-shadow: {{btnShadow}}; flex: none">
+<sc-if value="{{canSpin}}" hint-placeholder-val="{{ true }}"><span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span></sc-if>
+<span style="position: relative">{{btnText}}</span></button>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #9A949E">Бесплатный спин</span><span style="font-size: 17px; font-weight: 700">{{freeTxt}}</span></div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #9A949E">Бонусные за серию</span><span style="font-size: 17px; font-weight: 700; color: #FFC46B">{{bonus}}</span></div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Призы и шансы</div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<sc-for list="{{prizes}}" as="p" hint-placeholder-count="9">
+<div style="min-height: 50px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="width: 50px; height: 34px; border-radius: 10px; background: {{p.bg}}; color: {{p.fg}}; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">{{p.label}}</span>
+<span style="flex: 1; display: flex; flex-direction: column; gap: 1px"><span style="font-size: 14px">{{p.title}}</span><sc-if value="{{p.hasSub}}" hint-placeholder-val="{{ false }}"><span style="font-size: 11px; color: #9A949E; line-height: 1.3">{{p.sub}}</span></sc-if></span>
+<span style="font-size: 14px; font-weight: 700; color: #FFC46B">{{p.pct}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+
+<div style="border-radius: 18px; background: rgba(255,179,64,0.07); border: 0.5px solid rgba(255,179,64,0.25); padding: 12px 14px; font-size: 13px; line-height: 1.5; color: #E7D6BC">Крутить можно раз в 24 часа. Скидка действует 3 дня, потом сгорает; пока она действует, крутить нельзя — сначала используйте её. Звёзды приходят моментально.</div>
+
+</div>
+
+<nav aria-label="Разделы" style="position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 5; height: 62px; padding: 4px; box-sizing: border-box; border-radius: 31px; display: flex; gap: 2px; background: rgba(36,32,40,0.5); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), inset 0 -1px 0 rgba(255,255,255,0.06), 0 12px 32px rgba(0,0,0,0.6)">
+<a href="Main.dc.html" aria-current="page" style="width: 74px; border-radius: 27px; background: rgba(255,140,39,0.16); box-shadow: inset 0 0.5px 0 rgba(255,210,140,0.4); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFA53A; text-decoration: none; font-size: 10px; font-weight: 700">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,140,39,0.3)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>Купить</a>
+<a href="Profile.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.6 4.3-5.5 7.5-5.5s6.1 1.9 7.5 5.5"/></svg>Профиль</a>
+<a href="Referrals.dc.html" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #E7E2E9; text-decoration: none; font-size: 10px; font-weight: 500">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><path d="M19 8v6M16 11h6"/></svg>Рефералы</a>
+<a href="admin/Home.dc.html" aria-label="Админка (видна только админам)" style="width: 74px; border-radius: 27px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #FFC46B; text-decoration: none; font-size: 10px; font-weight: 700; position: relative">
+<span style="position: absolute; top: 5px; right: 18px; width: 7px; height: 7px; border-radius: 4px; background: linear-gradient(135deg, #FF8C27, #FCB825); box-shadow: 0 0 8px rgba(255,140,39,0.9)"></span>
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Админка</a>
+</nav>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.L = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'VPN LTE', 'пусто'];
+    this.state = { seq: this.makeSeq(null), pos: 5, anim: false, phase: 'ready', result: null, free: true, bonus: 1 };
+  }
+  makeSeq(target) {
+    var L = this.L, seq = [];
+    for (var i = 0; i < 44; i++) {
+      var ch = L.filter(function (l) { return !seq.length || l !== seq[seq.length - 1]; });
+      seq.push(ch[Math.floor(Math.random() * ch.length)]);
+    }
+    if (target) {
+      seq[38] = target;
+      [37, 39].forEach(function (j) { if (seq[j] === target) seq[j] = L.filter(function (l) { return l !== target; })[0]; });
+    }
+    return seq;
+  }
+  roll() {
+    var odds = [['3%', 23], ['5%', 22], ['7%', 5], ['10%', 1], ['15%', 1], ['VPN', 5], ['VPN LTE', 1], ['50★', 2]];
+    var r = Math.random() * 100, acc = 0;
+    for (var i = 0; i < odds.length; i++) { acc += odds[i][1]; if (r < acc) return odds[i][0]; }
+    return 'пусто';
+  }
+  renderVals() {
+    var self = this, st = this.state;
+    var cellStyle = function (l, center) {
+      var empty = l === 'пусто', good = /%|★/.test(l);
+      return {
+        label: l, fs: l.length > 5 ? '12px' : '18px',
+        bg: center && st.phase === 'done' ? 'linear-gradient(140deg, #FF8C27, #FCB825)' : empty ? '#1A181D' : '#221F26',
+        fg: center && st.phase === 'done' ? '#1A0E00' : empty ? '#6F6A73' : good ? '#FFC46B' : '#E7E2E9'
+      };
+    };
+    var cells = st.seq.map(function (l, i) { return cellStyle(l, i === st.pos); });
+    var canSpin = st.phase !== 'spinning' && (st.free || st.bonus > 0);
+    var R = {
+      '3%': ['Скидка 3%', 'Применится к следующей покупке, действует 3 дня'], '5%': ['Скидка 5%', 'Применится к следующей покупке, действует 3 дня'],
+      '7%': ['Скидка 7%', 'Применится к следующей покупке, действует 3 дня'], '10%': ['Скидка 10%', 'Применится к следующей покупке, действует 3 дня'],
+      '15%': ['Скидка 15%', 'Применится к следующей покупке, действует 3 дня'], '50★': ['50 звёзд!', 'Уже зачислены на ваш аккаунт'],
+      'спин': ['Бонусный спин', 'Крутите ещё раз прямо сейчас'], 'VPN': ['VPN на месяц', 'Подписка richvpn, стандартный тариф — купон пришёл в чат'],
+      'VPN LTE': ['VPN LTE на месяц', 'Подписка richvpn, обход глушилок — купон пришёл в чат'], 'пусто': ['Пусто', 'Не повезло — попробуйте завтра']
+    };
+    var res = st.result;
+    var empty = res === 'пусто';
+    var prizesRaw = [['3%', 'Скидка 3%', '', 23], ['5%', 'Скидка 5%', '', 22], ['7%', 'Скидка 7%', '', 5], ['10%', 'Скидка 10%', '', 1], ['15%', 'Скидка 15%', '', 1], ['VPN', 'Подписка richvpn на месяц', 'стандартный тариф', 5], ['LTE', 'Подписка richvpn на месяц', 'обход глушилок', 1], ['50★', '50 звёзд на аккаунт', 'после первой покупки; новичкам — бонусный спин или скидка 7%', 2], ['—', 'Пустой сектор', '', 40]];
+    var prizes = prizesRaw.map(function (p) {
+      var e = p[0] === '—';
+      return { label: p[0], title: p[1], sub: p[2], hasSub: !!p[2], pct: p[3] + '%', bg: e ? '#1A181D' : 'rgba(255,140,39,0.16)', fg: e ? '#6F6A73' : '#FFC46B' };
+    });
+    var btnText = st.phase === 'spinning' ? 'Крутим…' : canSpin ? (st.free ? 'Крутить рулетку' : 'Крутить бонусный спин') : 'Следующий спин через 23 ч 59 мин';
+    return {
+      cells: cells,
+      tx: -(st.pos - 2) * 70,
+      tr: st.anim ? 'transform 3.6s cubic-bezier(.12,.75,.15,1)' : 'none',
+      frameClass: st.phase === 'done' ? 'glow' : '',
+      note: st.phase === 'spinning' ? 'крутим…' : st.phase === 'done' ? 'выпало!' : 'испытайте удачу',
+      hasResult: st.phase === 'done' && !!res,
+      resLabel: res === 'VPN LTE' ? 'LTE' : res, resTitle: res ? R[res][0] : '', resText: res ? R[res][1] : '',
+      resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
+      canSpin: canSpin, disabled: !canSpin,
+      btnText: btnText,
+      btnBg: canSpin ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin ? '#1A0E00' : '#9A949E',
+      btnShadow: canSpin ? '0 14px 36px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)' : 'none',
+      freeTxt: st.free ? 'доступен' : 'через 23 ч 59 мин', bonus: st.bonus,
+      prizes: prizes,
+      spin: function () {
+        if (!canSpin) return;
+        var prize = self.roll();
+        var useFree = st.free;
+        self.setState({ seq: self.makeSeq(prize), pos: 5, anim: false, phase: 'spinning', result: null });
+        setTimeout(function () { self.setState({ pos: 38, anim: true }); }, 60);
+        setTimeout(function () {
+          var extra = prize === 'спин' ? 1 : 0;
+          self.setState({ phase: 'done', result: prize, free: useFree ? false : self.state.free, bonus: (useFree ? self.state.bonus : self.state.bonus - 1) + extra });
+        }, 3750);
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

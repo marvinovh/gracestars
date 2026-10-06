@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Grace Stars Admin — проблемный заказ</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08070A}
+a{color:#FFA53A}a:hover{color:#FFC46B}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(450%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.5}50%{opacity:1}}
+.sh{animation:sh 3.6s ease-in-out infinite}
+.pl{animation:pl 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.sh,.pl{animation:none}}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; display: flex; flex-direction: column">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: 50%; top: -160px; width: 440px; height: 440px; margin-left: -220px; border-radius: 50%; background: radial-gradient(circle, rgba(255,69,58,0.2), rgba(255,69,58,0) 66%)"></div>
+
+<div style="position: relative; flex: 1; overflow-y: auto; padding: 16px 16px 20px; display: flex; flex-direction: column; gap: 16px">
+
+<div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 6px">
+<div style="height: 28px; padding: 0 12px; border-radius: 14px; background: rgba(255,105,97,0.16); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: #FF453A"></span>Оплачен, звёзды не выданы</div>
+<div style="font-size: 14px; color: #9A949E">Заказ #1031 · ЮKassa · СБП</div>
+<div style="display: flex; align-items: center; gap: 8px; font-size: 44px; font-weight: 700; letter-spacing: -0.03em">
+<svg width="34" height="34" viewBox="0 0 24 24" fill="url(#gsg)"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>500</div>
+<div style="font-size: 15px; color: #C9C3CC">для @friend · 709,00 ₽</div>
+</div>
+
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<a href="User.dc.html" style="min-height: 56px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; box-sizing: border-box; color: #FFFFFF; text-decoration: none; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="width: 36px; height: 36px; border-radius: 18px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center">I</span>
+<span style="flex: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">@ivan_p</span><span style="font-size: 12px; color: #9A949E; font-family: ui-monospace, 'SF Mono', monospace">58210443</span></span>
+<span style="font-size: 13px; color: #FFA53A; font-weight: 700">Карточка</span>
+</a>
+<div style="height: 46px; display: flex; align-items: center; padding: 0 16px; font-size: 14px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="flex: 1; color: #9A949E">Оплачен</span><span>вчера, 21:15 · 17 ч назад</span></div>
+<div style="padding: 12px 16px; display: flex; flex-direction: column; gap: 6px"><span style="font-size: 14px; color: #9A949E">Причина</span><span style="font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; line-height: 1.45; color: #FFB4AE">fragment отказал: not enough TON on wallet</span></div>
+</div>
+
+<div style="border-radius: 18px; background: rgba(255,179,64,0.08); border: 0.5px solid rgba(255,179,64,0.3); padding: 12px 14px; display: flex; gap: 10px; font-size: 13px; line-height: 1.45; color: #FFD9A0">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFB340" stroke-width="2.2" stroke-linecap="round" style="flex: none; margin-top: 1px"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><circle cx="12" cy="16.5" r="0.6" fill="#FFB340"/></svg>
+<span>Перед повторной выдачей убедитесь, что звёзды не дошли — спросите получателя. Иначе он получит их дважды.</span>
+</div>
+
+</div>
+
+<div style="position: relative; padding: 10px 16px 30px; display: flex; flex-direction: column; gap: 8px">
+<button type="button" style="position: relative; overflow: hidden; height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
+<span style="position: relative">Выдать повторно</span></button>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<button type="button" style="height: 46px; border-radius: 23px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Вернуть на баланс</button>
+<button type="button" style="height: 46px; border-radius: 23px; border: 0; background: #141217; color: #4CE06A; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Пометить решённым</button>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

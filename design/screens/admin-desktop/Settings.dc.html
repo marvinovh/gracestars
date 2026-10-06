@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Grace Stars Admin — настройки (десктоп)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08070A}
+a{color:#FFA53A}a:hover{color:#FFC46B}
+.nv:hover{background:rgba(255,255,255,0.05);color:#FFFFFF}
+.hb{cursor:pointer}.hb:hover{background:rgba(255,255,255,0.05)}
+input::placeholder{color:#6F6A73}input:focus{outline:none;border-color:rgba(255,165,58,0.7)!important}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes up{from{transform:translateY(30px);opacity:0}to{transform:translateY(0);opacity:1}}
+@keyframes pl{0%,100%{opacity:.45}50%{opacity:1}}
+.rise{animation:rise .7s cubic-bezier(.2,.9,.3,1) both}
+.up{animation:up .3s cubic-bezier(.2,.9,.3,1) both}
+.pl{animation:pl 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.rise,.up,.pl{animation:none}}
+</style>
+</helmet>
+<div style="min-height: 100vh; display: flex; flex-wrap: wrap; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+
+<aside style="flex: 1 1 248px; max-width: 100%; box-sizing: border-box; padding: 20px 16px; border-right: 0.5px solid rgba(255,255,255,0.06); background: #0C0B0E; display: flex; flex-direction: column; gap: 22px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 4px">
+<span style="width: 38px; height: 36px; border-radius: 11px; overflow: hidden; flex: none; box-shadow: 0 6px 18px rgba(255,140,39,0.45)"><img src="../../assets/logo.png" alt="Grace" style="width: 100%; height: 100%; object-fit: cover; transform: scale(1.08)"></span>
+<span style="display: flex; flex-direction: column; line-height: 1.15"><span style="font-size: 16px; font-weight: 700">Grace Stars</span><span style="font-size: 12px; color: #FFA53A; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em">админ-панель</span></span>
+</div>
+<nav aria-label="Разделы админки" style="display: flex; flex-direction: column; gap: 4px">
+<a class="nv" href="Dashboard.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="4" height="8" rx="1.2"/><rect x="10" y="7" width="4" height="13" rx="1.2"/><rect x="16" y="4" width="4" height="16" rx="1.2"/></svg>Сводка</a>
+<a class="nv" href="Orders.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Заказы<span style="margin-left: auto; min-width: 22px; height: 22px; padding: 0 7px; box-sizing: border-box; border-radius: 11px; background: rgba(255,105,97,0.2); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">2</span></a>
+<a class="nv" href="Clients.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>Клиенты</a>
+<a class="nv" href="Marketing.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>Маркетинг</a>
+<a href="Settings.dc.html" aria-current="page" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; background: linear-gradient(135deg, rgba(255,140,39,0.22), rgba(252,184,37,0.08)); box-shadow: inset 0 0 0 0.5px rgba(255,190,110,0.4); color: #FFC46B; text-decoration: none; font-size: 15px; font-weight: 700"><svg width="20" height="20" viewBox="0 0 24 24" fill="rgba(255,140,39,0.3)" stroke="url(#gsg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
+</nav>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<span style="display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: #4CE06A"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: #32D74B"></span>Продажи идут</span>
+<span style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Кошелёк</span><span style="font-weight: 700">412,6 TON</span></span>
+<span style="height: 5px; border-radius: 3px; background: #221F26; overflow: hidden"><span style="display: block; width: 38%; height: 100%; background: linear-gradient(90deg, #FF8C27, #FCB825)"></span></span>
+<span style="font-size: 12px; color: #FFB340">запаса ~9 дней</span>
+</div>
+<div style="margin-top: auto; display: flex; flex-direction: column; gap: 8px">
+<a class="nv" href="../Main.dc.html" style="height: 40px; border-radius: 12px; padding: 0 12px; display: flex; align-items: center; gap: 10px; color: #C9C3CC; text-decoration: none; font-size: 14px; font-weight: 600"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>В магазин</a>
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 4px 0; border-top: 0.5px solid rgba(255,255,255,0.06)">
+<span style="width: 34px; height: 34px; border-radius: 17px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-weight: 700; display: flex; align-items: center; justify-content: center">A</span>
+<span style="display: flex; flex-direction: column; line-height: 1.2"><span style="font-size: 14px; font-weight: 700">Andrew</span><span style="font-size: 12px; color: #9A949E">владелец</span></span>
+</div>
+</div>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; position: relative; padding: 28px 32px 100px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+<div style="position: absolute; left: 30%; top: -240px; width: 560px; height: 560px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.12), rgba(255,140,39,0) 68%); pointer-events: none"></div>
+
+<div style="position: relative; display: flex; flex-direction: column; gap: 2px"><h1 style="margin: 0; font-size: 30px; font-weight: 700">Настройки</h1><span style="font-size: 14px; color: #9A949E">значения хранятся в базе и применяются сразу, без пересборки</span></div>
+
+<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start">
+
+<section style="grid-column: 1 / -1; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+<h2 style="margin: 0; font-size: 17px; font-weight: 700">Наценка по часам</h2>
+<span style="display: flex; align-items: center; gap: 8px">
+<span style="font-size: 13px; color: #9A949E">{{hourLabel}}</span>
+<button type="button" onClick="{{hDec}}" aria-label="Уменьшить для выбранного часа" style="width: 32px; height: 32px; border-radius: 16px; border: 0; background: #221F26; color: #FFFFFF; font-size: 16px; cursor: pointer; padding: 0">−</button>
+<span style="min-width: 64px; text-align: center; font-size: 15px; font-weight: 700; color: #FFC46B">{{hourVal}}</span>
+<button type="button" onClick="{{hInc}}" aria-label="Увеличить для выбранного часа" style="width: 32px; height: 32px; border-radius: 16px; border: 0; background: #221F26; color: #FFFFFF; font-size: 16px; cursor: pointer; padding: 0">+</button>
+<button type="button" onClick="{{resetHours}}" style="height: 32px; padding: 0 12px; border-radius: 16px; border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer">Сбросить</button>
+</span>
+</div>
+<div style="height: 120px; display: flex; gap: 4px">
+<sc-for list="{{hours}}" as="h" hint-placeholder-count="24">
+<button type="button" class="hb" onClick="{{h.pick}}" aria-label="{{h.aria}}" style="flex: 1; min-width: 0; height: 120px; border: 0; padding: 0 1px; background: {{h.sel}}; border-radius: 6px; display: flex; flex-direction: column; justify-content: center; box-shadow: {{h.ring}}">
+<span style="height: 60px; display: flex; align-items: flex-end"><span class="rise" style="display: block; width: 100%; height: {{h.up}}; border-radius: 3px 3px 0 0; background: linear-gradient(180deg, #FCB825, #FF8C27); transform-origin: bottom; animation-delay: {{h.d}}; transition: height .25s"></span></span>
+<span style="height: 60px; display: flex; align-items: flex-start"><span class="rise" style="display: block; width: 100%; height: {{h.down}}; border-radius: 0 0 3px 3px; background: #4C82FF; transform-origin: top; animation-delay: {{h.d}}; transition: height .25s"></span></span>
+</button>
+</sc-for>
+</div>
+<div style="display: flex; gap: 4px; font-size: 10px; color: #6F6A73"><sc-for list="{{hours}}" as="h" hint-placeholder-count="24"><span style="flex: 1; text-align: center">{{h.lbl}}</span></sc-for></div>
+</section>
+
+<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; font-size: 17px; font-weight: 700">Базовая наценка</h2>
+<div style="display: flex; align-items: center; gap: 10px">
+<button type="button" onClick="{{baseDec}}" aria-label="Уменьшить" style="width: 48px; height: 48px; border-radius: 24px; border: 0; background: #221F26; color: #FFFFFF; font-size: 22px; font-weight: 700; cursor: pointer; flex: none">−</button>
+<label style="flex: 1; height: 64px; border-radius: 18px; background: #08070A; border: 1.5px solid {{baseBorder}}; display: flex; align-items: center; justify-content: center; gap: 4px"><input type="text" inputmode="decimal" value="{{base}}" onChange="{{onBase}}" aria-label="Базовая наценка" style="width: 110px; border: 0; background: transparent; font-family: inherit; font-size: 34px; font-weight: 700; text-align: right; padding: 0; color: #FFC46B"><span style="font-size: 22px; font-weight: 700; color: #FFC46B">%</span></label>
+<button type="button" onClick="{{baseInc}}" aria-label="Увеличить" style="width: 48px; height: 48px; border-radius: 24px; border: 0; background: #221F26; color: #FFFFFF; font-size: 22px; font-weight: 700; cursor: pointer; flex: none">+</button>
+</div>
+<div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Клиент видит сейчас</span><span style="font-weight: 700">{{priceNow}} ₽ / ★</span></div>
+<div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Себестоимость</span><span>1,2017 ₽ / ★</span></div>
+</section>
+
+
+<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 17px; font-weight: 700">Конкуренты</h2>
+<div style="display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; border-radius: 12px; background: rgba(255,140,39,0.1); font-size: 14px"><span style="flex: 1; font-weight: 700; color: #FFC46B">Grace Stars</span><span style="font-weight: 700; color: #FFC46B">{{priceNow}} ₽</span></div>
+<sc-for list="{{comps}}" as="c" hint-placeholder-count="3">
+<label style="display: flex; align-items: center; gap: 10px; font-size: 14px"><span style="flex: 1">{{c.name}}</span><span style="display: flex; align-items: center; gap: 6px"><input type="text" inputmode="decimal" value="{{c.v}}" onChange="{{c.on}}" aria-label="{{c.name}}" style="width: 80px; height: 38px; border-radius: 10px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; text-align: right; padding: 0 10px"><span style="color: #9A949E">₽</span></span></label>
+</sc-for>
+<span style="font-size: 12px; color: #6F6A73">Цены подтягиваются автоматически раз в 12 часов; здесь можно поправить вручную.</span>
+</section>
+
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="5">
+<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 4px">
+<h2 style="margin: 0 0 8px; font-size: 17px; font-weight: 700">{{g.name}}</h2>
+<sc-for list="{{g.items}}" as="it" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 8px; margin: 0 -8px; border-radius: 12px; background: {{it.rowBg}}">
+<span style="flex: 1; display: flex; flex-direction: column; gap: 1px"><span style="font-size: 14px; color: #E7E2E9; line-height: 1.25">{{it.title}}</span><span style="font-size: 11px; color: {{it.hintColor}}">{{it.hint}}</span></span>
+<sc-if value="{{it.isToggle}}" hint-placeholder-val="{{ false }}"><button type="button" role="switch" aria-checked="{{it.aria}}" aria-label="{{it.title}}" onClick="{{it.toggle}}" style="width: 51px; height: 31px; border-radius: 16px; border: 0; background: {{it.swBg}}; position: relative; cursor: pointer; padding: 0; flex: none"><span style="position: absolute; left: {{it.swKnob}}; top: 2px; width: 27px; height: 27px; border-radius: 14px; background: #FFFFFF; box-shadow: 0 2px 6px rgba(0,0,0,0.3); transition: left .25s"></span></button></sc-if>
+<sc-if value="{{it.isNum}}" hint-placeholder-val="{{ true }}"><span style="display: flex; align-items: center; gap: 6px; flex: none"><input type="text" inputmode="decimal" value="{{it.v}}" onChange="{{it.on}}" aria-label="{{it.title}}" style="width: 96px; height: 38px; border-radius: 10px; border: 1px solid {{it.border}}; background: #1D1A21; color: {{it.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; text-align: right; padding: 0 10px"><span style="width: 30px; font-size: 12px; color: #9A949E">{{it.u}}</span></span></sc-if>
+</div>
+</sc-for>
+</section>
+</sc-for>
+
+<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0 0 8px; font-size: 17px; font-weight: 700">Способы оплаты</h2>
+<sc-for list="{{methods}}" as="m" hint-placeholder-count="6">
+<div style="display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px"><span style="flex: 1">{{m.name}} <span style="color: #9A949E; font-size: 12px">· {{m.via}}</span></span><span style="height: 22px; padding: 0 8px; border-radius: 11px; background: rgba(50,215,75,0.14); color: #4CE06A; font-size: 11px; font-weight: 700; display: flex; align-items: center">подключено</span></div>
+</sc-for>
+<span style="font-size: 12px; color: #6F6A73; margin-top: 6px">Включаются ключами в .env. Авто-пауза продаж включится сама при сбое Fragment — сейчас <span style="color: #4CE06A">не активна</span>.</span>
+</section>
+
+</div>
+
+<sc-if value="{{dirty}}" hint-placeholder-val="{{ false }}">
+<div class="up" style="position: sticky; bottom: 20px; z-index: 5; align-self: center; display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 20px; border-radius: 28px; background: rgba(36,32,40,0.6); backdrop-filter: blur(24px) saturate(190%); -webkit-backdrop-filter: blur(24px) saturate(190%); border: 0.5px solid rgba(255,255,255,0.18); box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 16px 40px rgba(0,0,0,0.6)">
+<span style="display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700"><span class="pl" style="width: 8px; height: 8px; border-radius: 4px; background: #FF8C27"></span>{{dirtyText}}</span>
+<button type="button" onClick="{{revert}}" style="height: 40px; padding: 0 16px; border-radius: 20px; border: 0; background: transparent; color: #C9C3CC; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Отменить</button>
+<button type="button" onClick="{{save}}" style="height: 40px; padding: 0 20px; border-radius: 20px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; opacity: {{saveOp}}">Сохранить</button>
+</div>
+</sc-if>
+<sc-if value="{{saved}}" hint-placeholder-val="{{ false }}">
+<div class="up" style="position: sticky; bottom: 20px; z-index: 5; align-self: center; height: 44px; padding: 0 18px; border-radius: 22px; background: rgba(36,32,40,0.6); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border: 0.5px solid rgba(255,255,255,0.18); display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>Сохранено · применяется сразу</div>
+</sc-if>
+
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1260}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    var F = this.fields(), v = {};
+    Object.keys(F).forEach(function (k) { v[k] = String(F[k].def).replace('.', ','); });
+    this.defHours = [-2, -2, -3, -3, -3, -2, -1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 1, 0];
+    this.snap = { v: v, base: '15', hours: this.defHours.slice(), comps: ['1,43', '1,49', '1,52'] };
+    this.state = { v: Object.assign({}, v), base: '15', hours: this.defHours.slice(), comps: ['1,43', '1,49', '1,52'], hsel: 19, saved: 0 };
+  }
+  fields() {
+    return {
+      NEWBIE_MARKUP: { t: 'Наценка новичков (0 заказов)', min: 1, max: 60, u: '%', g: 'markup', def: 11 },
+      SURGE_MIN_ORDERS: { t: 'Всплеск: заказов за окно', min: 2, max: 200, u: 'шт', g: 'markup', def: 5 },
+      SURGE_WINDOW: { t: 'Всплеск: размер окна', min: 5, max: 240, u: 'мин', g: 'markup', def: 30 },
+      SURGE_HOLD: { t: 'Всплеск: сколько держится надбавка', min: 10, max: 720, u: 'мин', g: 'markup', def: 60 },
+      SURGE_PCT: { t: 'Всплеск: размер надбавки', min: 0.5, max: 20, u: 'п.п.', g: 'markup', def: 1 },
+      VOL_SMALL_MAX: { t: 'Мелкий заказ: до скольки звёзд', min: 50, max: 1000, u: '★', g: 'markup', def: 99 },
+      VOL_SMALL_ADJ: { t: 'Мелкий заказ: поправка к наценке', min: -10, max: 10, u: 'п.п.', g: 'markup', def: 1.5 },
+      VOL_BIG_MIN: { t: 'Крупный заказ: от скольки звёзд', min: 100, max: 100000, u: '★', g: 'markup', def: 500 },
+      VOL_BIG_ADJ: { t: 'Крупный заказ: поправка к наценке', min: -10, max: 10, u: 'п.п.', g: 'markup', def: -1 },
+      PREMIUM_MARKUP: { t: 'Наценка на Telegram Premium', min: 0, max: 60, u: '%', g: 'markup', def: 10 },
+      COMP_ADJ_ON: { t: 'Подстройка под конкурентов', toggle: true, g: 'comp', def: 1 },
+      COMP_UNDERCUT: { t: 'Быть дешевле самого дешёвого на', min: 0, max: 0.5, u: '₽', g: 'comp', def: 0.01 },
+      COMP_MAX_DOWN: { t: 'Подстройка: максимум вниз', min: 0, max: 10, u: 'п.п.', g: 'comp', def: 1 },
+      COMP_MIN_MARKUP: { t: 'Ниже этой наценки не опускаем', min: 1, max: 50, u: '%', g: 'comp', def: 8 },
+      REF_FIRST_PCT: { t: '% с первой покупки друга', min: 0, max: 50, u: '%', g: 'ref', def: 15 },
+      REF_NEXT_PCT: { t: '% с остальных покупок', min: 0, max: 50, u: '%', g: 'ref', def: 5 },
+      DISCOUNT_TTL_DAYS: { t: 'Срок жизни скидки (рулетка и серия)', min: 1, max: 30, u: 'дн', g: 'streak', def: 3 },
+      STREAK_SPIN_DAYS: { t: 'Дней подряд до бонусного спина', min: 2, max: 14, u: 'дн', g: 'streak', def: 3 },
+      STREAK_DISCOUNT_DAYS: { t: 'Дней подряд до скидки', min: 3, max: 30, u: 'дн', g: 'streak', def: 5 },
+      STREAK_DISCOUNT_PCT: { t: 'Размер скидки за серию', min: 1, max: 50, u: '%', g: 'streak', def: 10 },
+      MIN_STARS: { t: 'Минимум звёзд в заказе', min: 50, max: 1000, u: '★', g: 'limits', def: 50 },
+      MAX_STARS: { t: 'Максимум звёзд в заказе', min: 100, max: 1000000, u: '★', g: 'limits', def: 50000 },
+      MIN_TOPUP: { t: 'Минимум пополнения баланса', min: 10, max: 100000, u: '₽', g: 'limits', def: 50 },
+      MAX_TOPUP: { t: 'Максимум пополнения баланса', min: 100, max: 1000000, u: '₽', g: 'limits', def: 50000 },
+      LOW_STARS_LIMIT: { t: 'Алерт, если звёзд у бота меньше', min: 0, max: 10000, u: '★', g: 'limits', def: 50 },
+      RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька меньше', min: 1, max: 60, u: 'дн', g: 'limits', def: 3 }
+    };
+  }
+  num(s) { return parseFloat(String(s).replace(',', '.').replace(/[^\d.\-]/g, '')); }
+  renderVals() {
+    var self = this, st = this.state, F = this.fields(), snap = this.snap;
+    var changed = 0, bad = 0;
+    var GN = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги' };
+    var fmtN = function (n) { return String(n).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' '); };
+    var groups = ['markup', 'comp', 'ref', 'streak', 'limits'].map(function (g) {
+      return { name: GN[g], items: Object.keys(F).filter(function (k) { return F[k].g === g; }).map(function (k) {
+        var f = F[k], raw = st.v[k], ch = raw !== snap.v[k];
+        if (ch) changed++;
+        if (f.toggle) {
+          var on = raw === '1';
+          return { title: f.t, hint: on ? 'включена' : 'выключена', hintColor: '#9A949E', isToggle: true, isNum: false, aria: on ? 'true' : 'false', swBg: on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#3A3540', swKnob: on ? '22px' : '2px', rowBg: ch ? 'rgba(255,140,39,0.07)' : 'transparent',
+            toggle: function () { var nv = Object.assign({}, st.v); nv[k] = on ? '0' : '1'; self.setState({ v: nv, saved: 0 }); } };
+        }
+        var n = self.num(raw), err = isNaN(n) || n < f.min || n > f.max;
+        if (err) bad++;
+        return { title: f.t, hint: err ? 'допустимо ' + fmtN(f.min) + ' – ' + fmtN(f.max) : 'от ' + fmtN(f.min) + ' до ' + fmtN(f.max), hintColor: err ? '#FF8A84' : '#6F6A73', isToggle: false, isNum: true, v: raw, u: f.u,
+          border: err ? '#FF6961' : ch ? 'rgba(255,165,58,0.7)' : 'rgba(255,255,255,0.1)', fg: ch ? '#FFC46B' : '#FFFFFF', rowBg: ch ? 'rgba(255,140,39,0.07)' : 'transparent',
+          on: function (e) { var nv = Object.assign({}, st.v); nv[k] = e.target.value; self.setState({ v: nv, saved: 0 }); } };
+      }) };
+    });
+    var baseN = this.num(st.base), baseBad = isNaN(baseN) || baseN < 1 || baseN > 100;
+    if (st.base !== snap.base) changed++;
+    if (baseBad) bad++;
+    var hourCh = st.hours.some(function (h, i) { return h !== snap.hours[i]; });
+    if (hourCh) changed++;
+    st.comps.forEach(function (c, i) { if (c !== snap.comps[i]) changed++; });
+    var setBase = function (d) { var b = isNaN(baseN) ? 15 : baseN; self.setState({ base: String(Math.round((b + d) * 2) / 2).replace('.', ','), saved: 0 }); };
+    var hours = st.hours.map(function (v, i) {
+      var on = i === st.hsel;
+      return { up: (v > 0 ? Math.min(v, 5) / 5 * 100 : 0) + '%', down: (v < 0 ? Math.min(-v, 5) / 5 * 100 : 0) + '%', d: (i * 0.02) + 's', lbl: i % 3 === 0 ? (i < 10 ? '0' : '') + i : '',
+        sel: on ? 'rgba(255,140,39,0.14)' : 'transparent', ring: on ? 'inset 0 0 0 1.5px rgba(255,165,58,0.7)' : 'none', aria: i + ':00, ' + (v > 0 ? '+' : '') + v + ' п.п.', pick: function () { self.setState({ hsel: i }); } };
+    });
+    var hv = st.hours[st.hsel];
+    var setH = function (d) { var h = st.hours.slice(); h[st.hsel] = Math.max(-5, Math.min(5, Math.round((h[st.hsel] + d) * 2) / 2)); self.setState({ hours: h, saved: 0 }); };
+    var names = ['@competitor_1', '@competitor_2', '@competitor_3'];
+    var comps = st.comps.map(function (c, i) { return { name: names[i], v: c, on: function (e) { var cc = st.comps.slice(); cc[i] = e.target.value; self.setState({ comps: cc, saved: 0 }); } }; });
+    var mult = 1 + (isNaN(baseN) ? 15 : baseN) / 100 + st.hours[new Date().getHours()] / 100;
+    var M = [['С баланса', 'внутренний счёт'], ['СБП', 'ЮKassa'], ['Карта РФ', 'ЮKassa'], ['Криптовалюта', 'Platega'], ['Иностранная карта', 'Platega'], ['CryptoBot', 'Crypto Pay API']];
+    var plural = function (n) { var m = n % 10, h = n % 100; return m === 1 && h !== 11 ? 'параметр' : (m >= 2 && m <= 4 && (h < 12 || h > 14)) ? 'параметра' : 'параметров'; };
+    return {
+      base: st.base, onBase: function (e) { self.setState({ base: e.target.value, saved: 0 }); }, baseDec: function () { setBase(-0.5); }, baseInc: function () { setBase(0.5); },
+      baseBorder: baseBad ? '#FF6961' : st.base !== snap.base ? 'rgba(255,165,58,0.8)' : 'rgba(255,165,58,0.35)',
+      priceNow: (1.2017 * mult).toFixed(3).replace('.', ','),
+      hours: hours, hourLabel: 'Час ' + (st.hsel < 10 ? '0' : '') + st.hsel + ':00', hourVal: (hv > 0 ? '+' : hv < 0 ? '−' : '') + String(Math.abs(hv)).replace('.', ',') + ' п.п.',
+      hDec: function () { setH(-0.5); }, hInc: function () { setH(0.5); }, resetHours: function () { self.setState({ hours: self.defHours.slice(), saved: 0 }); },
+      comps: comps, groups: groups, methods: M.map(function (m) { return { name: m[0], via: m[1] }; }),
+      dirty: changed > 0, dirtyText: 'Изменено ' + changed + ' ' + plural(changed) + (bad ? ' · есть ошибки' : ''), saveOp: bad ? '0.45' : '1',
+      revert: function () { self.setState({ v: Object.assign({}, snap.v), base: snap.base, hours: snap.hours.slice(), comps: snap.comps.slice() }); },
+      save: function () {
+        if (bad) return;
+        self.snap = { v: Object.assign({}, st.v), base: st.base, hours: st.hours.slice(), comps: st.comps.slice() };
+        var id = Date.now(); self.setState({ saved: id });
+        setTimeout(function () { if (self.state.saved === id) self.setState({ saved: 0 }); }, 2200);
+      },
+      saved: !!st.saved && changed === 0
+    };
+  }
+}
+</script>
+</body>
+</html>
