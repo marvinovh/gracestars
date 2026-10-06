@@ -37,7 +37,7 @@ const TabBar = {
   init() {
     const el = this.el = document.createElement('nav');
     el.id = 'tabbar'; el.className = 'hide'; el.setAttribute('aria-label', 'разделы');
-    document.body.appendChild(el);
+    document.getElementById('app').appendChild(el);
     el.addEventListener('pointerdown', e => this.down(e));
     el.addEventListener('pointermove', e => this.move(e));
     el.addEventListener('pointerup', e => this.up(e));
@@ -49,6 +49,7 @@ const TabBar = {
   build(group, force) {
     const set = TABSETS[group].filter(t => t[3] !== 'admin' || (G.me && G.me.is_admin));
     if (!force && this.group === group && this.items.length === set.length) return;
+    clearTimeout(this.t);
     this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1;
     this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px"><i></i></span>' + set.map((t, i) =>
       '<div role="tab" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
@@ -62,6 +63,7 @@ const TabBar = {
   select(i, animate) {
     if (!this.lens) return;
     const prev = this.idx;
+    clearTimeout(this.t);
     this.idx = i; this.mark(i);
     this.lens.style.opacity = i < 0 ? '0' : '1';
     if (i < 0) return;
@@ -72,7 +74,8 @@ const TabBar = {
     // «жидкая» линза: на ходу вытягивается, потом пружинит на место
     const dist = Math.abs(i - prev);
     this.place(this.xOf(i), 1 + Math.min(0.5, 0.24 * dist), 0.88);
-    clearTimeout(this.t); this.t = setTimeout(() => this.place(this.xOf(i)), 190);
+    const lens = this.lens;
+    this.t = setTimeout(() => { if (this.lens === lens && this.idx === i && !this.drag) this.place(this.xOf(i)); }, 190);
   },
   show(group, name, animate) {
     if (!this.el) return;
@@ -93,6 +96,7 @@ const TabBar = {
   move(e) {
     const d = this.drag; if (!d) return;
     if (!d.moved && Math.abs(e.clientX - d.x0) < 6) return;
+    if (!d.moved) clearTimeout(this.t);
     d.moved = true;
     this.lens.classList.add('drag'); this.lens.style.opacity = '1';
     const x = Math.max(4, Math.min(this.xOf(this.items.length - 1), e.clientX - d.left - this.w / 2));
@@ -108,7 +112,7 @@ const TabBar = {
     const i = d.moved ? d.hover : this.hit(e.clientX - d.left);
     this.goTo(i);
   },
-  cancel() { if (!this.drag) return; this.drag = null; this.lens.classList.remove('press', 'drag'); this.select(this.idx, false); },
+  cancel() { if (!this.drag) return; clearTimeout(this.t); this.drag = null; this.lens.classList.remove('press', 'drag'); this.select(this.idx, false); },
   goTo(i) {
     const t = this.items[i];
     if (!t) return;

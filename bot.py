@@ -345,6 +345,8 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE orders ADD COLUMN via TEXT")  # 'miniapp' — заказ из мини-аппа, иначе бот
+    except sqlite3.OperationalError: pass
 
     for col in ("streak_count INTEGER DEFAULT 0", "streak_last TEXT", "bonus_spins INTEGER DEFAULT 0", "discount_expires INTEGER"):
         try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col}")
@@ -2029,6 +2031,14 @@ async def _slow_notice(chat_id: int, msg_id: int, what: str, kb, delay: int = 12
     await asyncio.sleep(delay)
     await edit_or_send_screen(chat_id, msg_id, progress_text(what, 3, "отправляем — дольше обычного", "мы в курсе, заказ не потерян. сообщение придет сразу после выдачи."), kb)
 
+def order_via(oid) -> str:
+    r = db_query("SELECT via FROM orders WHERE id = ?", (oid,), fetchone=True)
+    return (r[0] if r and r[0] else "bot")
+
+def via_line(src: str) -> str:
+    """строка в лог продажи: где куплено"""
+    return "\nгде: <b>мини-апп</b>" if src == "miniapp" else "\nгде: <b>бот</b>"
+
 FIRST_PURCHASE_LINE = "\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>первая покупка</b> этого пользователя!"
 
 async def process_successful_order(order_tuple, paid_ts: float | None = None):
@@ -2102,6 +2112,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 asyncio.create_task(ask_review(user_id, chat_id or user_id))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
                 log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
+                            + via_line(order_via(oid))
                             + discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None)
                             + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
                 attach_purchase_log(user_id, await log_to_group(log_text, TOPIC_BUY), log_text)
@@ -3462,6 +3473,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         asyncio.create_task(ask_review(buyer_id))
         
         log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
+                    + via_line("miniapp" if event is None else "bot")
                     + discount_log_line(price_rub, log_pct, log_src)
                     + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
         attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
@@ -3599,7 +3611,7 @@ def update_user_stats_premium(user_id: int, amount_rub: float):
     """покупка premium считается покупкой, но без реферального бонуса и без звезд"""
     db_query("UPDATE users SET orders_count = orders_count + 1, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
 
-async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str):
+async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot"):
     """запись продажи premium: статистика, транзакция, лог, подарок за первую покупку. возвращает секунды от оплаты до выдачи"""
     user_before = get_user(buyer_id)
     buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
@@ -3610,7 +3622,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
     plog = (f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> успешная продажа: telegram premium на {PREMIUM_NAMES[months]} для {html.escape(recipient)}.\n"
-            f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + (FIRST_PURCHASE_LINE if is_first else ""))
+            f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + via_line(src) + (FIRST_PURCHASE_LINE if is_first else ""))
     attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
     if is_first:
         await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
@@ -3631,7 +3643,7 @@ async def execute_premium_delivery(event, data: dict, buyer_id: int, price: floa
         await notice
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     if ok:
-        sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса")
+        sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса", "miniapp" if event is None else "bot")
         asyncio.create_task(ask_review(buyer_id))
         return await render_screen(event, premium_done_text(months, recipient, sec), kb)
     u = get_user(buyer_id)
@@ -3656,7 +3668,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
     slow.cancel()
     await notice
     if ok:
-        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему")
+        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid))
         db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
         await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
         asyncio.create_task(ask_review(user_id, chat_id or user_id))

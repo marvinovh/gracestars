@@ -418,6 +418,7 @@ async def pay(request):
            (payment.id, uid, price, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method))
         B.track(uid, "invoice", method)
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
+    qc("UPDATE orders SET via = 'miniapp' WHERE id = ?", (oid,))
     return ok(order=f"o{oid}", pay_url=payment.confirmation.confirmation_url, method=method,
               crypto=getattr(payment, "crypto_label", None))
 
