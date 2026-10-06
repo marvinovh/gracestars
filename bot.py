@@ -23,7 +23,7 @@ from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
 import json
 import contextvars
 from aiogram.fsm.state import StatesGroup, State
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
@@ -347,7 +347,7 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
-    try: cursor.execute("ALTER TABLE users ADD COLUMN gift_alerts INTEGER DEFAULT 0")  # 1 — подписан на «радар новых подарков»
+    try: cursor.execute("ALTER TABLE users ADD COLUMN gift_alerts INTEGER DEFAULT 0")  # устарело: радар теперь шлет всем
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN home_mode TEXT")  # 'lite' — без rich-сообщений, черновиков и live-правок (на части клиентов android/windows они роняют telegram)
     except sqlite3.OperationalError: pass
@@ -2786,12 +2786,11 @@ async def process_profile(callback: types.CallbackQuery):
         f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>серия покупок:</b> {current_streak(callback.from_user.id)} дн. подряд\n"
         f"{STREAK_SPIN_DAYS} дня подряд — бонусный спин рулетки, {STREAK_DISCOUNT_DAYS} дней подряд — скидка {STREAK_DISCOUNT_PCT}%\n\n"
         f"<tg-emoji emoji-id='5323573209902130357'>❤️</tg-emoji> <b>быстрая покупка:</b> функция активирует возможность просто отправлять боту число от 50 в чат — бот сразу пришлет счет СБП на оплату, и после оплаты звезды отправятся автоматически (нажимать «проверить» не нужно).\n\n"
-        f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> бот напишет сразу, как telegram выпустит новый подарок — пока его не раскупили."
+        f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> когда telegram выпускает новый подарок, бот сам напишет об этом — пока его не раскупили."
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"{fb_mark} быстрая покупка", callback_data="toggle_fast_buy")],
         [InlineKeyboardButton(text="пополнить баланс", callback_data="topup_start", icon_custom_emoji_id="5323467815699655644")],
-        [InlineKeyboardButton(text=("✅" if gift_alerts_on(callback.from_user.id) else "❌") + " радар новых подарков", callback_data="toggle_gift_alerts")],
         [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
          InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
         [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
@@ -5029,6 +5028,55 @@ def gift_amount(star_count: int) -> int:
     """сколько звезд предложить купить под подарок: не меньше минимального заказа"""
     return max(MIN_STARS, int(star_count or 0))
 
+def _render_gift_png(data: bytes, kind: str) -> bytes:
+    """картинка подарка на белом фоне 1000×1000: из анимированного стикера (tgs) берется самый «полный» кадр"""
+    from PIL import Image
+    import io
+    S = 1000
+    bg = Image.new("RGBA", (S, S), (255, 255, 255, 255))
+    if kind == "tgs":
+        from rlottie_python import LottieAnimation
+        tmp = f"/tmp/gift_{int(time.time() * 1000)}.tgs"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        try:
+            anim = LottieAnimation.from_tgs(tmp)
+            n = max(1, anim.lottie_animation_get_totalframe())
+            best, best_area = None, -1
+            for fr in (0, n // 8, n // 4, n // 2):
+                im = anim.render_pillow_frame(frame_num=min(fr, n - 1), width=760, height=760).convert("RGBA")
+                area = sum(1 for a in im.getchannel("A").getdata() if a > 40)
+                if area > best_area:
+                    best, best_area = im, area
+        finally:
+            try: os.remove(tmp)
+            except OSError: pass
+        im = best
+    else:
+        im = Image.open(io.BytesIO(data)).convert("RGBA")
+        im.thumbnail((760, 760))
+    bg.alpha_composite(im, ((S - im.width) // 2, (S - im.height) // 2))
+    out = io.BytesIO()
+    bg.convert("RGB").save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+async def gift_image(g: dict):
+    """PNG подарка на белом фоне или None (тогда оповещение уйдет текстом)"""
+    st = g.get("sticker") or {}
+    try:
+        if st.get("is_video"):
+            fid, kind = (st.get("thumbnail") or {}).get("file_id"), "img"
+        else:
+            fid, kind = st.get("file_id"), ("tgs" if st.get("is_animated") else "img")
+        if not fid:
+            return None
+        f = await bot.get_file(fid)
+        buf = await bot.download_file(f.file_path)
+        return await asyncio.to_thread(_render_gift_png, buf.read(), kind)
+    except Exception as e:
+        logging.warning(f"gift_image: {e}")
+        return None
+
 async def _gift_alert_text(g: dict) -> tuple[str, "InlineKeyboardMarkup"]:
     price = int(g.get("star_count") or 0)
     amt = gift_amount(price)
@@ -5043,25 +5091,30 @@ async def _gift_alert_text(g: dict) -> tuple[str, "InlineKeyboardMarkup"]:
             "новые подарки раскупают за минуты — успейте пополнить звезды.")
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"купить {amt}⭐", url=f"https://t.me/{BOT_USERNAME}?start=buy_{amt}", style="success", icon_custom_emoji_id="5323490746530050167")],
-        [InlineKeyboardButton(text="отключить радар", callback_data="toggle_gift_alerts", icon_custom_emoji_id="5323458882167676451")],
     ])
     return text, kb
 
 async def send_gift_alerts(new_gifts: list) -> tuple[int, int]:
-    """рассылка подписанным (gift_alerts = 1, не заблокированным); возвращает (отправлено, всего)"""
-    rows = db_query("SELECT user_id FROM users WHERE gift_alerts = 1 AND COALESCE(blocked, 0) = 0", fetchall=True) or []
+    """рассылка ВСЕМ пользователям бота (кроме заблокированных нами); возвращает (отправлено, всего)"""
+    rows = db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) or []
     ids = [r[0] for r in rows]
     sent = 0
     for g in new_gifts:
         text, kb = await _gift_alert_text(g)
+        png = await gift_image(g)
+        photo_id = None   # после первой отправки используем file_id — картинка заливается один раз
         async def one(uid):
+            nonlocal photo_id
             try:
-                await bot.send_message(uid, text, reply_markup=kb)
+                if png:
+                    m = await bot.send_photo(uid, photo_id or BufferedInputFile(png, filename="gift.png"), caption=text, reply_markup=kb)
+                    if not photo_id and m.photo:
+                        photo_id = m.photo[-1].file_id
+                else:
+                    await bot.send_message(uid, text, reply_markup=kb)
                 return True
             except Exception as e:
-                low = str(e).lower()
-                if "blocked" in low or "deactivated" in low or "chat not found" in low:
-                    db_query("UPDATE users SET gift_alerts = 0 WHERE user_id = ?", (uid,), commit=True)
+                logging.info(f"gift alert {uid}: {e}")
                 return False
         for i in range(0, len(ids), 20):
             res = await asyncio.gather(*(one(u) for u in ids[i:i + 20]))
@@ -5096,23 +5149,6 @@ async def gift_radar_scheduler():
         except Exception as e:
             logging.error(f"gift_radar: {e}")
         await asyncio.sleep(GIFT_RADAR_INTERVAL)
-
-def gift_alerts_on(user_id: int) -> bool:
-    r = db_query("SELECT gift_alerts FROM users WHERE user_id = ?", (user_id,), fetchone=True)
-    return bool(r and r[0])
-
-@dp.callback_query(F.data == "toggle_gift_alerts")
-async def process_toggle_gift_alerts(callback: types.CallbackQuery):
-    if not get_user(callback.from_user.id):
-        return await callback.answer("нажмите /start", show_alert=True)
-    new = 0 if gift_alerts_on(callback.from_user.id) else 1
-    db_query("UPDATE users SET gift_alerts = ? WHERE user_id = ?", (new, callback.from_user.id), commit=True)
-    await callback.answer("радар подарков включен" if new else "радар подарков выключен")
-    if callback.message.text and "вышел новый подарок" in callback.message.text:
-        try: await callback.message.edit_reply_markup(reply_markup=None)
-        except Exception: pass
-        return
-    await process_profile(callback)
 
 # --- проблемные заказы: оплачено, но звезды не выданы ---
 

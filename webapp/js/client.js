@@ -231,8 +231,6 @@ class ProfileScreen extends Screen {
     });
     return {
       isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
-      giftBg: d.gift_alerts ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#3A3540', giftKnob: d.gift_alerts ? '22px' : '2px', giftAria: d.gift_alerts ? 'true' : 'false',
-      async toggleGift() { UI.haptic('select'); d.gift_alerts = !d.gift_alerts; App.schedule(); try { const r = await api('/gift-alerts', { method: 'POST' }); d.gift_alerts = r.on; UI.toast(r.on ? 'радар подарков включен' : 'радар подарков выключен'); } catch (e) { d.gift_alerts = !d.gift_alerts; UI.err(e); } App.schedule(); },
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
