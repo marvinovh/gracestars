@@ -11,11 +11,17 @@ def num(s: str) -> float:
     return float(re.sub(r"[^\d.,]", "", s).replace(",", "."))
 
 def last_num(pattern, t):
-    return num(re.findall(pattern, t)[-1]) / AMOUNT
+    found = re.findall(pattern, t)
+    if not found:
+        raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
+    return num(found[-1]) / AMOUNT
 
 # все цены берутся с последнего экрана перед оплатой (страница платёжки / кнопка «оплатить»), платёж не создаётся
-def parse_colt(t):   # страница kassa.ai: «Сумма: 699.93 RUB»
-    return last_num(r"Сумма:\s*([\d\s.,]+)\s*RUB", t)
+def parse_colt(t):   # «СБП 2» → antilopay: «Общая сумма 722,25 ₽»; запасные: platega «Сумма к оплате», kassa.ai «Сумма: 699.93 RUB»
+    for pat in (r"Общая сумма\s*([\d\s.,]+)\s*₽", r"Сумма к оплате\s*([\d\s.,]+)\s*₽", r"Сумма:\s*([\d\s.,]+)\s*RUB"):
+        if re.search(pat, t):
+            return last_num(pat, t)
+    raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 def parse_fish(t):   # кнопка «Pay 749.45 RUB»
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
 def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
@@ -24,8 +30,8 @@ def parse_lame(t):   # страница платёжки: «Сумма к опл
     return last_num(r"Сумма к оплате\s*([\d\s.,]+)\s*₽", t)
 
 BOTS = {
-    "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 1", "url:Оплатить"], parse_colt),
-    "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 1", "url:Оплатить"], parse_colt),
+    "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
+    "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
     "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_npm),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП", "Создать заказ", "url:Оплатить"], parse_lame),
