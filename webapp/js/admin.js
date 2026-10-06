@@ -428,7 +428,7 @@ const CFG_DEF = {
   MIN_TOPUP: { t: 'Минимум пополнения баланса', step: 10, g: 'limits' },
   MAX_TOPUP: { t: 'Максимум пополнения баланса', step: 1000, g: 'limits' },
   LOW_STARS_LIMIT: { t: 'Алерт, если звёзд у бота меньше', step: 50, g: 'limits' },
-  RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька меньше', step: 1, g: 'limits' },
+  RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька не больше', step: 1, g: 'limits' },
 };
 const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги' };
 function cfgFmt(n) { const neg = n < 0; n = Math.abs(n); const s = (Math.round(n * 100) / 100).toString().split('.'); return (neg ? '−' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (s[1] ? ',' + s[1] : ''); }

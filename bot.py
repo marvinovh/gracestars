@@ -4743,17 +4743,17 @@ def runway_text(balance_ton: float) -> str:
     d = f"{days:.1f}" if days < 10 else f"{days:.0f}"
     return f"~{d} дн. (продается ~{rate:.0f} ⭐/день за 7 дн.)"
 
-RUNWAY_ALERT_DAYS = 3
+RUNWAY_ALERT_DAYS = 1
 
 async def check_wallet_runway_alert():
-    """раз в сутки предупреждаем в инфо, если запаса кошелька меньше RUNWAY_ALERT_DAYS дней"""
+    """раз в сутки предупреждаем в инфо, если запаса кошелька не больше RUNWAY_ALERT_DAYS дней (по умолчанию 1)"""
     if not WALLET_ADDRESS:
         return
     bal = await get_ton_balance_raw(WALLET_ADDRESS)
     if bal is None or bal <= 0:
         return
     days, rate = wallet_runway(bal)
-    if days is None or days >= RUNWAY_ALERT_DAYS:
+    if days is None or days > RUNWAY_ALERT_DAYS:
         return
     if time.time() - float(_setting("runway_alert_ts", 0)) < 86400:
         return
@@ -5252,7 +5252,7 @@ CFG_FIELDS = {
     "MIN_TOPUP": ("минимум пополнения баланса", int, 10, 100000, 1, "руб", "limits"),
     "MAX_TOPUP": ("максимум пополнения баланса", int, 100, 1000000, 1, "руб", "limits"),
     "LOW_STARS_LIMIT": ("алерт, если звезд на балансе бота меньше", int, 0, 10000, 1, "⭐", "limits"),
-    "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька меньше", int, 1, 60, 1, "дн", "limits"),
+    "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька не больше", int, 1, 60, 1, "дн", "limits"),
     "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
     "VOL_SMALL_MAX": ("мелкий заказ: до скольки звезд", int, 50, 1000, 1, "⭐", "markup"),
     "VOL_SMALL_ADJ": ("мелкий заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
