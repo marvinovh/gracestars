@@ -224,7 +224,7 @@ class ReferralsScreen extends Screen {
       copyBg: c ? 'rgba(50,215,75,0.18)' : '#221F26', copyFg: c ? '#4CE06A' : '#FFFFFF',
       copy() {
         const done = () => { UI.haptic('success'); self.setState({ copied: true }); self.later(1800, () => self.setState({ copied: false })); };
-        if (navigator.clipboard) navigator.clipboard.writeText(d.link).then(done, done); else done();
+        UI.copy(d.link, 'ссылка скопирована').then(ok => { if (ok) done(); });
       },
       share() {
         UI.haptic('medium');

@@ -325,6 +325,24 @@ const UI = {
       if (first) setTimeout(() => first.focus(), 350);
     });
   },
+  /* копирование с запасными путями (в webview telegram clipboard API часто молча не работает, особенно после await);
+     возвращает true только если реально скопировали, иначе показываем окно со ссылкой — выделить и скопировать вручную */
+  async copy(text, okMsg) {
+    let ok = false;
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; } } catch (e) { }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;font-size:16px';
+        document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+        ok = document.execCommand('copy'); ta.remove();
+      } catch (e) { }
+    }
+    if (ok) { UI.toast(okMsg || 'скопировано'); return true; }
+    UI.sheet({ title: 'скопируйте вручную', text: 'автоматически скопировать не вышло — зажмите ссылку, выделите и скопируйте',
+      html: '<div data-raw style="user-select:text;-webkit-user-select:text;word-break:break-all;border-radius:14px;background:#1D1A21;padding:14px;font-size:15px;font-weight:700;color:#FFC46B">' + F.esc(text) + '</div>' });
+    return false;
+  },
   open(url) {
     if (!url) return;
     if (IN_TG) {

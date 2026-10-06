@@ -298,8 +298,8 @@ const Mk = {
     if (!code || isNaN(pv) || isNaN(uses)) return UI.toast('заполните сумму, активации и код', 'err');
     try {
       const r = await api('/admin/promo', { body: { type: st.ptype, value: pv, uses, code } });
-      try { await navigator.clipboard.writeText(r.link); } catch (e) { }
-      UI.toast('промокод создан, ссылка скопирована');
+      UI.toast('промокод создан');
+      UI.copy(r.link, 'ссылка на промокод скопирована');
       scr.setState({ sheet: null, pval: '', puses: '', pcode: '' });
       scr.d = await api('/admin/marketing'); App.schedule();
       return true;
@@ -374,7 +374,7 @@ class AdminMarketing extends Screen {
       tabs: ['promo', 'flash', 'bc', 'roul'].map(k => ({ label: labels[k], bg: k === st.tab ? GRAD : 'transparent', fg: k === st.tab ? '#1A0E00' : '#C9C3CC', pick() { UI.haptic('select'); self.setState({ tab: k }); } })),
       isPromo: st.tab === 'promo', isFlash: st.tab === 'flash', isBc: st.tab === 'bc', isRoul: st.tab === 'roul',
       promos: d.promos.map(p => ({ code: p.code.toUpperCase(), val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%',
-        open() { const link = 'https://t.me/' + G.me.bot_username + '?start=promo_' + p.code; if (navigator.clipboard) navigator.clipboard.writeText(link); UI.toast('ссылка на промокод скопирована'); } })),
+        open() { const link = 'https://t.me/' + G.me.bot_username + '?start=promo_' + p.code; UI.copy(link, 'ссылка на промокод скопирована'); } })),
       promoStats() { Mk.promoStats(d); },
       flashActive: !!act, noFlash: !act, fTitle: act ? act.title + ' −' + F.num(act.pct) + '%' : '',
       fSub: act ? act.seg_name + ' · ещё ' + F.left(act.ends - now) + ' · ' + act.orders + ' ' + F.plural(act.orders, 'покупка', 'покупки', 'покупок') : '',
