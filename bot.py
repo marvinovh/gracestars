@@ -345,6 +345,8 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN home_mode TEXT")  # 'lite' — без rich-сообщений, черновиков и live-правок (на части клиентов android/windows они роняют telegram)
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN via TEXT")  # 'miniapp' — заказ из мини-аппа, иначе бот
     except sqlite3.OperationalError: pass
 
@@ -1175,11 +1177,37 @@ def html_stream_steps(src: str, steps: int = STREAM_STEPS) -> list[str]:
 
 STREAM_DRAFTS = True   # False — полностью отключить анимацию печати (если на каком-то клиенте остается пустое место под сообщением)
 
+_start_hist: dict = {}   # user_id -> времена последних /start (для автоопределения вылетающего клиента)
+_lite_cache: dict = {}
+
+def is_lite(user_id) -> bool:
+    """упрощенный режим главного экрана: обычная картинка + текст, без rich, черновиков и правок каждые 10 с"""
+    if user_id not in _lite_cache:
+        r = db_query("SELECT home_mode FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+        _lite_cache[user_id] = bool(r and r[0] == "lite")
+    return _lite_cache[user_id]
+
+def set_lite(user_id: int, on: bool):
+    db_query("UPDATE users SET home_mode = ? WHERE user_id = ?", ("lite" if on else None, user_id), commit=True)
+    _lite_cache[user_id] = on
+
+async def maybe_auto_lite(user_id: int):
+    """клиент, который падает на rich-сообщении, перезапускают и снова жмут /start. два /start за 3 минуты
+    (при том что человек не из админов) → переводим его в упрощенный режим. у остальных ничего не меняется."""
+    if user_id in ADMIN_IDS or is_lite(user_id):
+        return
+    now = time.time()
+    h = [t for t in _start_hist.get(user_id, []) if now - t < 180] + [now]
+    _start_hist[user_id] = h[-5:]
+    if len(h) >= 2:
+        set_lite(user_id, True)
+        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> пользователю {user_id} включен упрощенный главный экран (два /start подряд — похоже, клиент падает на rich-сообщении). вернуть: /rich от его имени или кнопка «полная версия».", TOPIC_MAIN)
+
 async def stream_draft(chat_id: int, html_text: str, rich: bool = False, delay: float = STREAM_DELAY):
     """плавно «печатает» сообщение черновиком (как официальный бот с кодами).
     работает только в личных чатах; любая ошибка просто молча отключает анимацию —
     итоговое сообщение все равно отправляется обычным способом."""
-    if not STREAM_DRAFTS or not chat_id or chat_id < 0:
+    if not STREAM_DRAFTS or not chat_id or chat_id < 0 or is_lite(chat_id):
         return
     html_text = re.sub(r"<img[^>]*/>", "", html_text)  # картинка в черновике не нужна (делает его высоким)
     try:
@@ -1327,6 +1355,26 @@ def _home_key(unit: float, user_id: int):
     d = get_user_discount(user_id)
     return (round(unit * (1 - d / 100.0), 2), d)
 
+async def show_home_lite(event, promo_msg: str, kb):
+    """упрощенный главный экран: фото + обычный текст со ценой (без rich, таблицы и живых обновлений)"""
+    is_cb = isinstance(event, types.CallbackQuery)
+    chat_id = event.message.chat.id if is_cb else event.chat.id
+    user_id = event.from_user.id
+    unit = await get_unit_price(user_id)
+    d = get_user_discount(user_id)
+    price = unit * (1 - d / 100.0)
+    lines = "\n".join(f"{STAR_EMOJI} {n} — {n * price * volume_factor(n, user_id):.2f} ₽" for n in sorted(LIVE_PACKS))
+    text = home_plain_text(promo_msg) + f"\n\n<b>цены:</b>\n{lines}"
+    rows = list(kb.inline_keyboard) + [[InlineKeyboardButton(text="полная версия", callback_data="home_rich", icon_custom_emoji_id="5323266149805240687")]]
+    kb2 = InlineKeyboardMarkup(inline_keyboard=rows)
+    try:
+        await bot.send_photo(chat_id, FSInputFile("stars.jpg"), caption=text, reply_markup=kb2)
+        if is_cb:
+            try: await event.message.delete()
+            except Exception: pass
+    except Exception as e:
+        logging.error(f"show_home_lite error: {e}")
+
 async def show_home(event, promo_msg: str = ""):
     """главный экран: rich-сообщение с live-таблицей цен.
     из rich-экрана переходим правкой на месте (без удаления/отправки — нет «прыжка» чата),
@@ -1338,6 +1386,8 @@ async def show_home(event, promo_msg: str = ""):
     kb = main_menu_kb(is_admin, user_id)
 
     live_home.pop(chat_id, None)
+    if is_lite(user_id):
+        return await show_home_lite(event, promo_msg, kb)
     unit = await get_unit_price(user_id)
     await get_home_photo_id()
     html_text = build_home_rich_html(unit, promo_msg, get_user_discount(user_id), user_id=user_id)
@@ -2509,6 +2559,28 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+@dp.message(Command("lite"))
+async def cmd_lite(message: types.Message):
+    try: await message.delete()
+    except Exception: pass
+    set_lite(message.from_user.id, True)
+    await show_home(message)
+
+@dp.message(Command("rich"))
+async def cmd_rich(message: types.Message):
+    try: await message.delete()
+    except Exception: pass
+    set_lite(message.from_user.id, False)
+    _start_hist.pop(message.from_user.id, None)
+    await show_home(message)
+
+@dp.callback_query(F.data == "home_rich")
+async def cb_home_rich(callback: types.CallbackQuery):
+    set_lite(callback.from_user.id, False)
+    _start_hist.pop(callback.from_user.id, None)
+    await callback.answer()
+    await show_home(callback)
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
     try: await message.delete()
@@ -2520,6 +2592,7 @@ async def cmd_start(message: types.Message, state: FSMContext):
         caught_up_start.add(message.from_user.id)
     await state.clear()
     args = message.text.split()
+    await maybe_auto_lite(message.from_user.id)
     if len(args) > 1 and args[1].startswith("wl_"):   # вход в веб-админку через бота
         return await webapp_api.approve_web_login(message, args[1][3:])
     referrer_id = None
@@ -2950,7 +3023,10 @@ async def process_roulette_spin(callback: types.CallbackQuery):
     rich_id = None
     classic_msg = None
 
-    res, err = await tg_api("sendRichMessage", {"chat_id": chat_id, "rich_message": home_rich_message(roulette_frame_html(seq[0:5]))})
+    if is_lite(chat_id):
+        res, err = None, "lite"
+    else:
+        res, err = await tg_api("sendRichMessage", {"chat_id": chat_id, "rich_message": home_rich_message(roulette_frame_html(seq[0:5]))})
     if res:
         rich_id = res["message_id"]
         try: await old_msg.delete()
