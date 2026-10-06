@@ -51,6 +51,8 @@ KYC_ACTIVE = bool(FRAGMENT_COOKIES)
 PLATEGA_MERCHANT_ID = (os.getenv("PLATEGA_MERCHANT_ID") or "").strip()
 PLATEGA_SECRET = (os.getenv("PLATEGA_SECRET") or "").strip()
 PLATEGA_ENABLED = bool(PLATEGA_MERCHANT_ID and PLATEGA_SECRET)
+# иностранная карта (метод 12) требует EUR-баланс мерчанта в platega — включать PLATEGA_CARD=1 в .env, когда он настроен
+PLATEGA_CARD_ENABLED = PLATEGA_ENABLED and os.getenv("PLATEGA_CARD", "0") == "1"
 PLATEGA_URL = "https://app.platega.io"
 CRYPTOBOT_TOKEN = (os.getenv("CRYPTOBOT_TOKEN") or "").strip()          # Crypto Pay API token из @CryptoBot → Crypto Pay → My Apps
 CRYPTOBOT_ENABLED = bool(CRYPTOBOT_TOKEN)
@@ -1631,7 +1633,7 @@ async def check_platega_payment(payment_id: str):
 # --- cryptobot (Crypto Pay API): счет в рублях, пользователь платит любой монетой ---
 
 def pay_method_ok(method: str) -> bool:
-    return method in ("sbp", "bank_card") or (PLATEGA_ENABLED and method in PLATEGA_METHODS) or (CRYPTOBOT_ENABLED and method == "cryptobot")
+    return method in ("sbp", "bank_card") or (PLATEGA_ENABLED and method in PLATEGA_METHODS and (method != "platega_card" or PLATEGA_CARD_ENABLED)) or (CRYPTOBOT_ENABLED and method == "cryptobot")
 
 async def create_cryptobot_payment(amount_rub: float, description: str):
     """счет в CryptoBot сразу в TON: сумма = рублевая цена (с наценкой) / курс TON/RUB, который знает бот; совместим с платежом юkassa"""
@@ -3428,7 +3430,9 @@ def payment_method_rows(user_id: int, balance: float, price: float, cb) -> list:
         items.append(("internal", f"списать с баланса ({balance:.2f} руб.)", money))
     items += [("sbp", "оплатить через СБП", money), ("bank_card", "оплатить картой РФ", card)]
     if PLATEGA_ENABLED:
-        items += [("platega_crypto", "оплатить криптой", money), ("platega_card", "иностранной картой", card)]
+        items.append(("platega_crypto", "оплатить криптой", money))
+    if PLATEGA_CARD_ENABLED:
+        items.append(("platega_card", "иностранной картой", card))
     if CRYPTOBOT_ENABLED:
         items.append(("cryptobot", "оплатить через cryptobot", money))
     row = db_query("SELECT last_pay_method FROM users WHERE user_id = ?", (user_id,), fetchone=True)

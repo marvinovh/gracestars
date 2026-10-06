@@ -2,6 +2,8 @@
 'use strict';
 
 // получатель «@user» — с лимитом длины, как везде
+// логотипы платежных систем (platega — синий, cryptobot — свой)
+const LOGOS = { platega_crypto: '/assets/platega.svg', platega_card: '/assets/platega.svg', cryptobot: '/assets/cryptobot.png' };
 // аватар без фото: яркий градиент (цвет — по id, у каждого свой) с бликом
 const AV_GRAD = [['#FF6A3D', '#C2185B'], ['#7B5CFF', '#C05CFF'], ['#18B3A3', '#2F7FD8'], ['#FF4F8B', '#FF9A3C'], ['#3A8DFF', '#6C4BFF'], ['#2EC27E', '#0E8F6E']];
 function avatarBg(id) { const g = AV_GRAD[Math.abs(Number(id) || 0) % AV_GRAD.length]; return 'linear-gradient(140deg, ' + g[0] + ', ' + g[1] + ')'; }
@@ -108,11 +110,11 @@ class CheckoutScreen extends Screen {
     const methods = q.methods.map(m => {
       const on = m.id === st.method;
       return { title: m.title, sub: m.sub, badge: m.last, badgeText: 'В ПРОШЛЫЙ РАЗ',
-        isSbp: m.kind === 'sbp', isCard: m.kind === 'card', isCrypto: m.kind === 'crypto', isBalance: m.kind === 'balance',
+        isSbp: m.kind === 'sbp', isCard: m.kind === 'card' && !LOGOS[m.id], isCrypto: m.kind === 'crypto' && !LOGOS[m.id], isBalance: m.kind === 'balance', logo: LOGOS[m.id] || '',
         pressed: on ? 'true' : 'false', border: on ? '#FF9F30' : 'rgba(255,255,255,0.07)',
         bg: on ? 'linear-gradient(165deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05) 70%)' : '#141217',
         shadow: on ? '0 10px 30px rgba(255,140,39,0.25)' : 'none',
-        iconBg: m.kind === 'sbp' ? '#FFFFFF' : on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', iconFg: on ? '#1A0E00' : '#C9C3CC',
+        iconBg: LOGOS[m.id] ? 'transparent' : m.kind === 'sbp' ? '#FFFFFF' : on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', iconFg: on ? '#1A0E00' : '#C9C3CC',
         radio: on ? '#FFA53A' : '#4A4550', dot: on ? '#FFA53A' : 'transparent',
         pick() { if (locked) return; UI.haptic('select'); self.setState({ method: m.id }); } };
     });

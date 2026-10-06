@@ -304,7 +304,9 @@ def method_list(uid: int, balance: float, price: float) -> list:
         ids.append("internal")
     ids += ["sbp", "bank_card"]
     if B.PLATEGA_ENABLED:
-        ids += ["platega_crypto", "platega_card"]
+        ids.append("platega_crypto")
+        if B.PLATEGA_CARD_ENABLED:
+            ids.append("platega_card")
     if B.CRYPTOBOT_ENABLED:
         ids.append("cryptobot")
     row = q1("SELECT last_pay_method FROM users WHERE user_id = ?", (uid,))
@@ -1233,7 +1235,7 @@ async def admin_settings(request):
             comps.append({"name": h, "price": None, "src": "нет", "ts": 0})
     ton_rub = float(B._setting("last_ton_rub", 0) or 0)
     methods = [["С баланса", "внутренний счёт", True], ["СБП", "ЮKassa", True], ["Карта РФ", "ЮKassa", True],
-               ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
+               ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_CARD_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
     return ok(fields=fields, base=B.get_base_markup(), hours=hours, hours_default=[B.HOUR_MARKUP_ADJ_DEFAULT.get(h, 0) for h in range(24)],
               comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * ton_rub, methods=methods, paused=B.fragment_paused(),
               low_balance=B.get_low_balance_mode())
