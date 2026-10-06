@@ -32,8 +32,39 @@ const TABSETS = {
   admin: [['admin/Home', 'сводка', 'bars'], ['admin/Orders', 'заказы', 'receipt'], ['admin/Clients', 'клиенты', 'people'], ['admin/Marketing', 'маркетинг', 'mega'], ['admin/Settings', 'настройки', 'sliders']],
 };
 
+/* линза — пружина на JS (как у Apple): сохраняет скорость при смене цели, растягивается от собственной скорости,
+   при нажатии мягко «надувается». один слой, без css-переходов — нет рывков и двоения */
+const Spring = {
+  el: null, x: 0, v: 0, tx: 0, p: 0, pv: 0, tp: 0, k: 380, z: 0.8, run: false, last: 0, onFrame: null,
+  attach(el, x) { this.el = el; this.x = this.tx = x; this.v = 0; this.p = this.pv = this.tp = 0; this.draw(); },
+  to(tx, k) { this.tx = tx; if (k) this.k = k; this.kick(); },
+  jump(x) { this.x = this.tx = x; this.v = 0; this.draw(); },
+  press(on) { this.tp = on ? 1 : 0; this.kick(); },
+  kick() { if (this.run || !this.el) return; this.run = true; this.last = performance.now(); requestAnimationFrame(t => this.step(t)); },
+  step(t) {
+    const dt = Math.min(0.032, Math.max(0.001, (t - this.last) / 1000)); this.last = t;
+    const k = this.k, c = 2 * Math.sqrt(k) * this.z, kp = 520, cp = 2 * Math.sqrt(kp) * 0.62, n = 4, h = dt / n;
+    for (let i = 0; i < n; i++) {
+      this.v += (-k * (this.x - this.tx) - c * this.v) * h; this.x += this.v * h;
+      this.pv += (-kp * (this.p - this.tp) - cp * this.pv) * h; this.p += this.pv * h;
+    }
+    const rest = Math.abs(this.x - this.tx) < 0.15 && Math.abs(this.v) < 2 && Math.abs(this.p - this.tp) < 0.003 && Math.abs(this.pv) < 0.02;
+    if (rest) { this.x = this.tx; this.v = 0; this.p = this.tp; this.pv = 0; }
+    this.draw();
+    if (this.onFrame) this.onFrame(this.x);
+    if (rest) { this.run = false; return; }
+    requestAnimationFrame(tt => this.step(tt));
+  },
+  draw() {
+    if (!this.el) return;
+    const st = Math.min(0.2, Math.abs(this.v) / 4200);   // растяжение от скорости
+    const sx = 1 + st + this.p * 0.1, sy = 1 - st * 0.4 + this.p * 0.14;
+    this.el.style.transform = 'translate3d(' + this.x.toFixed(2) + 'px,0,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')';
+  },
+};
+
 const TabBar = {
-  el: null, lens: null, group: null, items: [], idx: -1, w: 74, drag: null, t: 0,
+  el: null, lens: null, group: null, items: [], idx: -1, w: 74, drag: null, hover: -1,
   init() {
     const el = this.el = document.createElement('nav');
     el.id = 'tabbar'; el.className = 'hide'; el.setAttribute('aria-label', 'разделы');
@@ -42,81 +73,81 @@ const TabBar = {
     el.addEventListener('pointermove', e => this.move(e));
     el.addEventListener('pointerup', e => this.up(e));
     el.addEventListener('pointercancel', () => this.cancel());
+    el.addEventListener('lostpointercapture', () => this.cancel());
     el.addEventListener('click', e => e.preventDefault());
     el.addEventListener('dragstart', e => e.preventDefault());
     el.addEventListener('contextmenu', e => e.preventDefault());
+    Spring.onFrame = x => { if (this.drag && this.drag.moved) this.mark(this.near(x)); };
   },
   build(group, force) {
     const set = TABSETS[group].filter(t => t[3] !== 'admin' || (G.me && G.me.is_admin));
     if (!force && this.group === group && this.items.length === set.length) return;
-    clearTimeout(this.t);
-    this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1;
-    this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px"><i></i></span>' + set.map((t, i) =>
+    this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1; this.drag = null;
+    this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px;opacity:0"></span>' + set.map((t, i) =>
       '<div role="tab" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
       '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICON[t[2]] + '</svg><span>' + t[1] + '</span></div>').join('');
     this.lens = this.el.querySelector('.lg-lens');
+    Spring.attach(this.lens, this.xOf(0));
   },
   xOf(i) { return 4 + i * (this.w + 2); },
-  hit(x) { return Math.max(0, Math.min(this.items.length - 1, Math.floor((x - 4) / (this.w + 2)))); },
-  place(x, sx, sy) { this.lens.style.transform = 'translateX(' + x + 'px)' + (sx ? ' scale(' + sx + ',' + sy + ')' : ''); },
-  mark(i) { this.el.querySelectorAll('.lg-tab').forEach((a, k) => a.classList.toggle('on', k === i)); },
+  maxX() { return this.xOf(this.items.length - 1); },
+  near(x) { return Math.max(0, Math.min(this.items.length - 1, Math.round((x - 4) / (this.w + 2)))); },
+  hit(px) { return Math.max(0, Math.min(this.items.length - 1, Math.floor((px - 4) / (this.w + 2)))); },
+  mark(i) { if (i === this.hover) return; this.hover = i; this.el.querySelectorAll('.lg-tab').forEach((a, k) => a.classList.toggle('on', k === i)); },
   select(i, animate) {
     if (!this.lens) return;
-    const prev = this.idx;
-    clearTimeout(this.t);
+    const first = this.idx < 0;
     this.idx = i; this.mark(i);
     this.lens.style.opacity = i < 0 ? '0' : '1';
     if (i < 0) return;
-    if (prev < 0 || !animate || prev === i) {
-      this.lens.classList.add('nt'); this.place(this.xOf(i)); void this.lens.offsetWidth; this.lens.classList.remove('nt');
-      return;
-    }
-    // «жидкая» линза: на ходу вытягивается, потом пружинит на место
-    const dist = Math.abs(i - prev);
-    this.place(this.xOf(i), 1 + Math.min(0.5, 0.24 * dist), 0.88);
-    const lens = this.lens;
-    this.t = setTimeout(() => { if (this.lens === lens && this.idx === i && !this.drag) this.place(this.xOf(i)); }, 190);
+    if (first || !animate) Spring.jump(this.xOf(i)); else Spring.to(this.xOf(i), 380);
   },
   show(group, name, animate) {
     if (!this.el) return;
     this.build(group);
     const i = this.items.findIndex(t => t[0] === name);
+    if (this.drag) return;
     this.select(i, animate && !this.el.classList.contains('hide'));
     this.el.classList.remove('hide');
   },
   refresh() { if (this.group) { const cur = this.idx >= 0 && this.items[this.idx] ? this.items[this.idx][0] : null; this.build(this.group, true); this.select(this.items.findIndex(t => t[0] === cur), false); } },
   hide() { if (this.el) this.el.classList.add('hide'); },
   down(e) {
-    if (!this.items.length) return;
+    if (!this.items.length || e.button > 0) return;
     const r = this.el.getBoundingClientRect();
-    this.drag = { x0: e.clientX, left: r.left, moved: false, hover: this.hit(e.clientX - r.left) };
+    this.drag = { x0: e.clientX, left: r.left, moved: false, grab: Spring.x, vx: 0, lx: e.clientX, lt: performance.now() };
     try { this.el.setPointerCapture(e.pointerId); } catch (err) { }
-    this.lens.classList.add('press');
+    this.lens.style.opacity = '1';
+    Spring.press(true);
   },
   move(e) {
     const d = this.drag; if (!d) return;
-    if (!d.moved && Math.abs(e.clientX - d.x0) < 6) return;
-    if (!d.moved) clearTimeout(this.t);
-    d.moved = true;
-    this.lens.classList.add('drag'); this.lens.style.opacity = '1';
-    const x = Math.max(4, Math.min(this.xOf(this.items.length - 1), e.clientX - d.left - this.w / 2));
-    const v = Math.min(0.18, Math.abs(e.movementX || 0) / 60);
-    this.place(x, 1 + v, 1 - v / 2);
-    const i = this.hit(e.clientX - d.left);
-    if (i !== d.hover) { d.hover = i; this.mark(i); UI.haptic('select'); }
+    const now = performance.now();
+    d.vx = 0.7 * d.vx + 0.3 * ((e.clientX - d.lx) / Math.max(1, now - d.lt) * 1000); d.lx = e.clientX; d.lt = now;
+    if (!d.moved && Math.abs(e.clientX - d.x0) < 5) return;
+    if (!d.moved) { d.moved = true; d.grab = Spring.x; d.x0 = e.clientX; }
+    // линза идет за пальцем (жесткая пружина — плавно, но без отставания); за краями — с сопротивлением
+    let x = d.grab + (e.clientX - d.x0);
+    const lo = 4, hi = this.maxX();
+    if (x < lo) x = lo - Math.pow(lo - x, 0.7); else if (x > hi) x = hi + Math.pow(x - hi, 0.7);
+    Spring.to(x, 1400);
+    const i = this.near(x);
+    if (i !== d.hv) { if (d.hv != null) UI.haptic('select'); d.hv = i; }
   },
   up(e) {
     const d = this.drag; if (!d) return;
     this.drag = null;
-    this.lens.classList.remove('press', 'drag');
-    const i = d.moved ? d.hover : this.hit(e.clientX - d.left);
+    Spring.press(false);
+    let i;
+    if (d.moved) i = this.near(Spring.x + (Math.abs(d.vx) > 350 ? Math.max(-34, Math.min(34, d.vx * 0.05)) : 0));   // легкая инерция броска
+    else i = this.hit(e.clientX - d.left);
     this.goTo(i);
   },
-  cancel() { if (!this.drag) return; clearTimeout(this.t); this.drag = null; this.lens.classList.remove('press', 'drag'); this.select(this.idx, false); },
+  cancel() { if (!this.drag) return; this.drag = null; Spring.press(false); if (this.idx >= 0) { this.mark(this.idx); Spring.to(this.xOf(this.idx), 380); } },
   goTo(i) {
     const t = this.items[i];
     if (!t) return;
-    if (i === this.idx && App.curName === t[0]) { this.mark(i); this.place(this.xOf(i)); return; }
+    if (i === this.idx && App.curName === t[0]) { this.mark(i); Spring.to(this.xOf(i), 380); return; }
     UI.haptic('light');
     const dir = this.idx < 0 ? 1 : (i > this.idx ? 1 : -1);
     this.select(i, true);
@@ -303,10 +334,12 @@ const App = {
       } catch (e) { }
       // профиль и первый экран грузим параллельно
       const meP = api('/me').then(m => { G.me = m; }).catch(() => { G.me = null; });
+      // кнопки бота открывают мини-апп сразу на нужной странице: ?page=roulette|profile|referrals (или start_param)
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
-      const first = sp === 'roulette' ? 'Roulette' : 'Main';
+      const pg = new URLSearchParams(location.search).get('page') || sp;
+      const first = { roulette: 'Roulette', profile: 'Profile', referrals: 'Referrals' }[pg] || 'Main';
       const firstP = this.go(first, {});
-      if (sp === 'roulette') this.stack = [{ name: 'Main', params: {} }, { name: 'Roulette', params: {} }];
+      if (first === 'Roulette') { this.stack = [{ name: 'Main', params: {} }, { name: 'Roulette', params: {} }]; this.syncBack(); }
       await meP;
       TabBar.refresh(); this.schedule();
       await firstP;

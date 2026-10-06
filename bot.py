@@ -23,7 +23,7 @@ from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
 import json
 import contextvars
 from aiogram.fsm.state import StatesGroup, State
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, LabeledPrice, PreCheckoutQuery
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
@@ -2481,6 +2481,14 @@ def last_other_recipient(user_id: int, own_username: str | None):
             return r
     return None
 
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://grace.richvpn.fun").rstrip("/")
+
+def app_btn(text: str, page: str, fallback_cb: str, icon: str) -> InlineKeyboardButton:
+    """кнопка, открывающая мини-апп сразу на нужной странице (WEBAPP_URL пустой — обычный callback)"""
+    if WEBAPP_URL:
+        return InlineKeyboardButton(text=text, web_app=WebAppInfo(url=f"{WEBAPP_URL}/?page={page}"), icon_custom_emoji_id=icon)
+    return InlineKeyboardButton(text=text, callback_data=fallback_cb, icon_custom_emoji_id=icon)
+
 def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     buttons = [
         [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
@@ -2489,10 +2497,10 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     if last_n:
         buttons.append([InlineKeyboardButton(text=f"купить {last_n}⭐ еще раз", callback_data="repeat_buy", icon_custom_emoji_id="5323528744105716520")])
     buttons += [
-        [InlineKeyboardButton(text="рулетка", callback_data="roulette_menu", icon_custom_emoji_id="5323561935612980423"),
+        [app_btn("рулетка", "roulette", "roulette_menu", "5323561935612980423"),
          InlineKeyboardButton(text="premium", callback_data="premium_menu", icon_custom_emoji_id="5323623654293023163")],
-        [InlineKeyboardButton(text="профиль", callback_data="profile_menu", icon_custom_emoji_id="5323623654293023163"),
-         InlineKeyboardButton(text="рефералы", callback_data="ref_menu", icon_custom_emoji_id="5323449209901326661")],
+        [app_btn("профиль", "profile", "profile_menu", "5323623654293023163"),
+         app_btn("рефералы", "referrals", "ref_menu", "5323449209901326661")],
         [InlineKeyboardButton(text="RICH VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
     ]
     if is_admin:
