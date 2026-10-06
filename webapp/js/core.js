@@ -3,8 +3,30 @@
    логика — классы Screen с state/setState/renderVals, как в макетах. DOM обновляется морфингом, поэтому css-переходы и анимации не сбиваются. */
 'use strict';
 
-const TG = window.Telegram && window.Telegram.WebApp;
-const IN_TG = !!(TG && TG.initData);
+let TG = window.Telegram && window.Telegram.WebApp;
+/* initData: из telegram-web-app.js, а если скрипт не отработал (блокировки, сбой webview на windows) — напрямую из адреса запуска
+   (#tgWebAppData=…) или из sessionStorage, куда его кладет telegram. иначе клиент считался «браузером» и просил войти как админ */
+function launchInitData() {
+  try { if (TG && TG.initData) return TG.initData; } catch (e) { }
+  try {
+    const h = new URLSearchParams(location.hash.replace(/^#/, '')).get('tgWebAppData');
+    if (h) return h;
+  } catch (e) { }
+  try {
+    const v = JSON.parse(sessionStorage.getItem('__telegram__initParams') || 'null');
+    if (v && v.tgWebAppData) return v.tgWebAppData;
+  } catch (e) { }
+  return '';
+}
+const INIT_DATA = launchInitData();
+const IN_TG = !!INIT_DATA;
+if (IN_TG && !TG) {   // скрипт telegram не загрузился — минимальная заглушка, чтобы мини-апп работал
+  const q = new URLSearchParams(INIT_DATA); let user = null; try { user = JSON.parse(q.get('user') || 'null'); } catch (e) { }
+  const noop = () => { };
+  TG = { initData: INIT_DATA, initDataUnsafe: { user, start_param: q.get('start_param') || '' }, ready: noop, expand: noop, setHeaderColor: noop, setBackgroundColor: noop,
+    BackButton: { show: noop, hide: noop, onClick: noop }, HapticFeedback: { notificationOccurred: noop, selectionChanged: noop, impactOccurred: noop },
+    openLink: u => window.open(u, '_blank'), openTelegramLink: u => window.open(u, '_blank'), onEvent: noop };
+}
 const G = { me: null, session: null, cache: {} };
 
 /* ---------------- форматирование ---------------- */
@@ -76,7 +98,7 @@ function lcTree(node) {
 async function api(path, opts) {
   opts = opts || {};
   const headers = { 'Content-Type': 'application/json' };
-  if (IN_TG) headers['X-Init-Data'] = TG.initData;
+  if (IN_TG) headers['X-Init-Data'] = INIT_DATA;
   else if (G.session) headers['X-Session'] = G.session;
   let res;
   try {
