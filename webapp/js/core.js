@@ -41,8 +41,8 @@ const F = {
     return F.dm(ts) + ', ' + hm;
   },
   ago(ts) { return ts ? F.sec(Date.now() / 1000 - ts) + ' назад' : '—'; },
-  // юзернейм длиннее 10 символов → первые 10 + «...»
-  uname(u) { u = String(u || '').replace(/^@/, ''); return '@' + (u.length > 10 ? u.slice(0, 10) + '...' : u); },
+  // юзернейм длиннее 16 символов → первые 16 + «...»
+  uname(u) { u = String(u || '').replace(/^@/, ''); return '@' + (u.length > 16 ? u.slice(0, 16) + '...' : u); },
   initial(name) { name = String(name || '?'); return name.charAt(name.charAt(0) === '@' ? 1 : 0).toUpperCase() || '?'; },
   esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
 };
