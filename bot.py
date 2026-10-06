@@ -2516,7 +2516,6 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}")
     dp = _delta(profit, prev_profit).strip(" ()")
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>" + (f" ({', '.join(x for x in ([f'маржа {profit / rev * 100:.1f}%'] if rev else []) + ([dp] if dp else []))})" if (rev or dp) else ""))
-    L.append(f"<i>прибыль = выручка − закупка на fragment; комиссии юkassa/platega и реф. бонусы не вычтены</i>")
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
     L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
     if prem_rows:
@@ -2525,12 +2524,6 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
 
     L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
     L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
-    L.append(f"купили: <b>{buyers}</b> (впервые {first_buyers}, повторно {max(0, buyers - first_buyers)})")
-    if users_new:
-        L.append(f"из новых купили в тот же день: {new_bought} ({new_bought / users_new * 100:.0f}%)")
-    L.append(f"оплата: юkassa {n_yoo} · баланс {n_bal}" + (f" · platega/cryptobot {n_plat}" if n_plat else "") + f" · пополнений {top_n} на {_rub(top_sum)}")
-    if d_n:
-        L.append(f"скидок отдано: {_rub(d_sum)} в {d_n} заказах")
     r_n, r_avg = q("SELECT COUNT(*), COALESCE(AVG(rating), 0) FROM reviews WHERE rating IS NOT NULL AND rated_at >= ? AND rated_at < ? AND user_id NOT IN " + NOT_ADMIN, (start_ts, end_ts))
     if r_n:
         t_avg, t_n = reviews_summary()
@@ -2564,8 +2557,11 @@ async def send_daily_report():
     except Exception as e:
         logging.error(f"build_daily_report: {e}")
         return
-    await log_to_group(text, TOPIC_MAIN)
-    await send_db_backup(yesterday.strftime('%d.%m.%Y'))
+    # отчет и бэкап базы — одним сообщением: файл с отчетом в подписи (лимит подписи 1024 видимых символа; длиннее — отчет отдельным текстом)
+    fits = len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 1000
+    ok = await send_db_backup(yesterday.strftime('%d.%m.%Y'), caption=text if fits else None)
+    if not ok or not fits:
+        await log_to_group(text, TOPIC_MAIN)
 
 async def daily_stats_scheduler():
     while True:
@@ -4235,24 +4231,23 @@ def _make_db_backup(path_gz: str):
         shutil.copyfileobj(fi, fo)
     os.remove(tmp)
 
-async def send_db_backup(day_label: str):
+async def send_db_backup(day_label: str, caption: str | None = None) -> bool:
+    """бэкап базы файлом в инфо; caption — подпись (отчет за день). True — файл отправлен"""
     if not LOG_GROUP_ID:
-        return
+        return False
     path = f"/tmp/grace_db_{day_label}.db.gz"
     try:
         await asyncio.to_thread(_make_db_backup, path)
-        users = db_query("SELECT COUNT(*) FROM users", fetchone=True)[0]
-        orders = db_query("SELECT COUNT(*) FROM orders", fetchone=True)[0]
-        caption = (f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>бэкап базы</b> на {day_label}: {os.path.getsize(path) / 1024:.0f} КБ, "
-                   f"{users} пользователей, {orders} заказов\n<i>восстановить: распаковать (gunzip) и положить как data/database.db, затем перезапустить бота</i>")
         doc = FSInputFile(path, filename=f"grace_db_{day_label}.db.gz")
         try:
             await bot.send_document(LOG_GROUP_ID, doc, caption=caption, message_thread_id=TOPIC_MAIN)
         except Exception:
             await bot.send_document(LOG_GROUP_ID, FSInputFile(path, filename=f"grace_db_{day_label}.db.gz"), caption=caption)
+        return True
     except Exception as e:
         logging.error(f"send_db_backup: {e}")
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch не удалось сделать бэкап базы: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
+        return False
     finally:
         try: os.remove(path)
         except OSError: pass
