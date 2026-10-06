@@ -138,11 +138,6 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; justify-content: space-between; font-size: 12px; color: #9A949E"><span>до 30 с · {{p1}}</span><span>до 2 мин · {{p2}}</span><span>дольше · {{p3}}</span></div>
 </div>
 
-<div style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,105,97,0.3); padding: 20px; display: flex; flex-direction: column; gap: 12px">
-<div style="display: flex; align-items: baseline; justify-content: space-between"><span style="font-size: 17px; font-weight: 700">Проблемные заказы</span><span style="min-width: 24px; height: 24px; padding: 0 8px; box-sizing: border-box; border-radius: 12px; background: rgba(255,105,97,0.2); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{probN}}</span></div>
-<template data-for="probs" data-as="p"><a href="Orders.dc.html?sel={{p.id}}" class="tr" style="border-radius: 14px; padding: 10px 12px; background: rgba(255,105,97,0.06); display: flex; flex-direction: column; gap: 3px; color: #FFFFFF; text-decoration: none"><span style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 700"><span>#{{p.id}} · {{p.item}} → {{p.to}}</span><span>{{p.sum}} ₽</span></span><span style="font-size: 12px; color: #FF8A84">{{p.reason}} · {{p.ago}}</span></a></template><template data-if="noProbs"><div style="border-radius: 14px; padding: 12px; background: rgba(50,215,75,0.06); color: #4CE06A; font-size: 14px; font-weight: 700">Все оплаченные заказы выданы</div></template>
-<span style="font-size: 12px; color: #9A949E; line-height: 1.4">Перед повторной выдачей уточните у получателя, что звёзды не дошли.</span>
-</div>
 
 </div>
 

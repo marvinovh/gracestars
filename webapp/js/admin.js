@@ -79,14 +79,17 @@ class AdminHome extends Screen {
 }
 
 class AdminFunnel extends Screen {
-  constructor(p) { super(p); this.state = { p: '7' }; }
-  async load() { this.d = await api('/admin/funnel?p=' + this.state.p); }
-  async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/funnel?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
+  constructor(p) { super(p); this.state = { p: 't', v: 'all' }; }
+  url() { return '/admin/funnel?p=' + this.state.p + '&v=' + this.state.v; }
+  async load() { this.d = await api(this.url()); }
+  async pick(k) { this.setState({ p: k }); try { this.d = await api(this.url()); App.schedule(); } catch (e) { UI.err(e); } }
+  async pickV(v) { this.setState({ v }); try { this.d = await api(this.url()); App.schedule(); } catch (e) { UI.err(e); } }
   renderVals() {
     const self = this, d = this.d, c = d.counts, top = Math.max(1, c[0]);
     let worst = null;
-    const steps = FUNNEL_NAMES.map((name, i) => {
-      if (i > 0 && c[i - 1] > 0) { const r = c[i] / c[i - 1]; if (!worst || r < worst.r) worst = { r, from: FUNNEL_NAMES[i - 1], to: name, lost: c[i - 1] - c[i], i }; }
+    const names = FUNNEL_NAMES.slice(); if (this.state.v === 'miniapp') names[0] = 'Открыли мини-апп';
+    const steps = names.map((name, i) => {
+      if (i > 0 && c[i - 1] > 0) { const r = c[i] / c[i - 1]; if (!worst || r < worst.r) worst = { r, from: names[i - 1], to: name, lost: c[i - 1] - c[i], i }; }
       return { name, n: F.int(c[i]), conv: i === 0 ? '' : (c[i - 1] ? Math.round(c[i] / c[i - 1] * 100) + '%' : '—'), w: Math.max(2, c[i] / top * 100) + '%', delay: (i * 0.07) + 's' };
     });
     steps.forEach((s, i) => {
@@ -99,6 +102,7 @@ class AdminFunnel extends Screen {
     const nn = ['Брошенная покупка', 'Истёкший счёт', 'Не открывшим бота'];
     return {
       periods: ['t', '7', '30', 'a'].map(k => ({ label: labels[k], bg: k === self.state.p ? GRAD : 'transparent', fg: k === self.state.p ? '#1A0E00' : '#C9C3CC', pick() { UI.haptic('select'); self.pick(k); } })),
+      vias: [['all', 'Всё'], ['bot', 'Бот'], ['miniapp', 'Мини-апп']].map(([k, l]) => ({ label: l, bg: k === self.state.v ? 'rgba(255,140,39,0.18)' : 'transparent', fg: k === self.state.v ? '#FFC46B' : '#9A949E', pick() { UI.haptic('select'); self.pickV(k); } })),
       steps, conv: c[0] ? (c[6] / c[0] * 100).toFixed(1).replace('.', ',') + '%' : '—', repeat: F.int(d.repeat),
       worstFrom: worst ? worst.from : '—', worstTo: worst ? worst.to : '—', worstLost: worst ? F.int(worst.lost) : '0', worstConv: worst ? Math.round(worst.r * 100) + '%' : '—',
       subGate: F.int(d.sub_gate), subPass: F.int(d.sub_pass), subConv: d.sub_gate ? Math.round(d.sub_pass / d.sub_gate * 100) + '%' : '—',

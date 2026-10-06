@@ -58,7 +58,7 @@ class DeskLogin extends Screen {
 }
 
 class DeskDashboard extends Screen {
-  constructor(p) { super(p); this.state = { p: '7' }; }
+  constructor(p) { super(p); this.state = { p: 't' }; }
   async load() {
     const [s, dl] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), loadSidebar()]);
     this.d = s; this.dl = dl; SB.d = SB.d || s;

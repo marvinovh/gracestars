@@ -280,6 +280,10 @@ const App = {
   },
   /* заранее грузим шаблоны и данные вкладок — переключение без ожидания */
   async prefetch(names) {
+    this.prefetching = true;
+    try { await this._prefetch(names); } finally { this.prefetching = false; }
+  },
+  async _prefetch(names) {
     for (const n of names) {
       if (!ROUTES[n]) continue;
       try {

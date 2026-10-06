@@ -374,6 +374,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS fragment_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ok INTEGER, kind TEXT, sec REAL, err TEXT)")
     cursor.execute("CREATE TABLE IF NOT EXISTS flash_sales (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, pct REAL, segment TEXT, starts_at INTEGER, ends_at INTEGER, active INTEGER DEFAULT 1, notified INTEGER DEFAULT 0, created_by INTEGER, closed_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, step TEXT, ts INTEGER, meta TEXT)")
+    try: cursor.execute("ALTER TABLE events ADD COLUMN via TEXT")  # 'miniapp' — событие из мини-аппа, NULL — бот
+    except sqlite3.OperationalError: pass
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_step_ts ON events (step, ts)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, ts)")
     cursor.execute("CREATE TABLE IF NOT EXISTS funnel_nudges (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, ts INTEGER)")
@@ -771,12 +773,12 @@ async def get_network_fee_ton() -> float:
 # действия админов (тесты) в воронку не попадают: не пишутся и исключаются при чтении
 NOT_ADMIN = "(" + (",".join(str(a) for a in ADMIN_IDS) or "0") + ")"
 
-def track(user_id: int, step: str, meta: str | None = None):
-    """журнал событий воронки"""
+def track(user_id: int, step: str, meta: str | None = None, via: str | None = None):
+    """журнал событий воронки; via='miniapp' — действие в мини-аппе (иначе бот)"""
     if user_id in ADMIN_IDS:
         return
     try:
-        db_query("INSERT INTO events (user_id, step, ts, meta) VALUES (?, ?, ?, ?)", (user_id, step, int(time.time()), meta), commit=True)
+        db_query("INSERT INTO events (user_id, step, ts, meta, via) VALUES (?, ?, ?, ?, ?)", (user_id, step, int(time.time()), meta, via if via == "miniapp" else None), commit=True)
     except Exception as e:
         logging.error(f"track error: {e}")
 
@@ -2067,7 +2069,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
         if pay_type in ("stars", "premium"):
             remember_pay_method(user_id, (db_query("SELECT pay_method FROM orders WHERE id = ?", (oid,), fetchone=True) or [None])[0])
         if pay_type == "stars":
-            track(user_id, "paid", "platega" if str(payment_id).startswith("platega:") else "cryptobot" if str(payment_id).startswith("cryptobot:") else "yookassa")
+            track(user_id, "paid", "platega" if str(payment_id).startswith("platega:") else "cryptobot" if str(payment_id).startswith("cryptobot:") else "yookassa", via=order_via(oid))
         
         user_before = get_user(user_id)
         buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
@@ -2101,7 +2103,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             if success:
                 ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
                 await register_purchase_day(user_id)
-                track(user_id, "delivered")
+                track(user_id, "delivered", via=order_via(oid))
                 asyncio.create_task(check_surge())
                 deliver_sec = time.time() - paid_ts
                 d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
@@ -3472,7 +3474,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
     if success:
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
         await register_purchase_day(buyer_id)
-        track(buyer_id, "delivered")
+        track(buyer_id, "delivered", via="miniapp" if event is None else None)
         asyncio.create_task(check_surge())
         deliver_sec = time.time() - paid_ts
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -3625,7 +3627,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
     is_first = bool(user_before and user_before[3] == 0)
     update_user_stats_premium(buyer_id, price)
-    track(buyer_id, "premium_delivered")
+    track(buyer_id, "premium_delivered", via=src)
     deliver_sec = time.time() - paid_ts
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
@@ -4585,10 +4587,17 @@ def backfill_events():
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('events_backfilled', '1')", commit=True)
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('events_since', ?)", (str(int(time.time())),), commit=True)
 
-def funnel_counts(since: int) -> dict:
+FUNNEL_VIA = {"all": "всё", "bot": "бот", "miniapp": "мини-апп"}
+
+def funnel_counts(since: int, via: str | None = None) -> dict:
+    """via: None/'all' — все, 'bot' — только бот, 'miniapp' — только мини-апп (первый шаг = открыли мини-апп)"""
     out = {}
+    cond = " AND COALESCE(via, 'bot') = 'bot'" if via == "bot" else " AND via = 'miniapp'" if via == "miniapp" else ""
     for step, _ in FUNNEL_STEPS:
-        out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (step, since), fetchone=True)[0]
+        if via == "miniapp" and step == "start":
+            out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE via = 'miniapp' AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (since,), fetchone=True)[0]
+            continue
+        out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN + cond, (step, since), fetchone=True)[0]
     return out
 
 def _pct(a, b) -> str:
@@ -4602,9 +4611,9 @@ def nudge_stats(since: int) -> dict:
         res[kind] = (len(rows), paid)
     return res
 
-def funnel_text(p: str) -> str:
+def funnel_text(p: str, via: str = "all") -> str:
     since = period_start(p)
-    c = funnel_counts(since)
+    c = funnel_counts(since, via)
     top = max(c["start"], 1)
     since_ev = int(_setting("events_since", 0) or 0)
     lines = []
@@ -4612,6 +4621,8 @@ def funnel_text(p: str) -> str:
     worst = None
     for step, name in FUNNEL_STEPS:
         n = c[step]
+        if via == "miniapp" and step == "start":
+            name = "открыли мини-апп"
         if since < since_ev and step in _FUNNEL_MID and n == 0:  # шаг начали записывать позже, чем начинается период
             lines.append(f"{name}: <i>нет данных</i>")
             prev = None
@@ -4630,7 +4641,7 @@ def funnel_text(p: str) -> str:
     repeat = db_query("SELECT COUNT(*) FROM (SELECT user_id FROM transactions WHERE user_id NOT IN " + NOT_ADMIN + " GROUP BY user_id HAVING COUNT(*) >= 2 AND MAX(created_at) >= ?)", (since,), fetchone=True)[0]
     ns = nudge_stats(since)
     on = _setting("funnel_nudges", "1") == "1"
-    text = (f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>воронка продаж — {PERIOD_NAMES[p]}</b>\n\n" + "\n".join(lines) + "\n\n"
+    text = (f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>воронка продаж — {PERIOD_NAMES[p]}" + (f" · {FUNNEL_VIA[via]}" if via != "all" else "") + "</b>\n\n" + "\n".join(lines) + "\n\n"
             f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> старт → оплата: <b>{_pct(c['paid'], c['start'])}</b> · купили повторно: <b>{repeat}</b>\n"
             f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> подписка на канал: дошли {sg}, прошли {sp} ({_pct(sp, sg)})\n")
     if worst:
@@ -4641,11 +4652,14 @@ def funnel_text(p: str) -> str:
         text += f"\n\n<i>шаги «открыли купить» … «способ оплаты» записываются с {_fmt_dt(since_ev)[:10]}, раньше их не фиксировали — за более ранний период они занижены.</i>"
     return text
 
-def funnel_kb(p: str) -> InlineKeyboardMarkup:
+_funnel_via = {}  # админ → выбранный канал воронки
+
+def funnel_kb(p: str, via: str = "all") -> InlineKeyboardMarkup:
     per = [InlineKeyboardButton(text=("• " if p == k else "") + name, callback_data=f"admin_funnel_{k}") for k, name in PERIOD_NAMES.items()]
+    vrow = [InlineKeyboardButton(text=("• " if via == k else "") + name, callback_data=f"admin_funnelvia_{k}_{p}") for k, name in FUNNEL_VIA.items()]
     on = _setting("funnel_nudges", "1") == "1"
     return InlineKeyboardMarkup(inline_keyboard=[
-        per[:2], per[2:],
+        per[:2], per[2:], vrow,
         [InlineKeyboardButton(text="по источникам", callback_data=f"admin_funnel_src_{p}", icon_custom_emoji_id="5323449209901326661"),
          InlineKeyboardButton(text="авто-напоминания: " + ("выкл" if on else "вкл"), callback_data=f"admin_funnel_nudge_{p}", icon_custom_emoji_id="5323617336396130060")],
         [InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
@@ -4655,7 +4669,16 @@ async def admin_funnel(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS:
         return await callback.answer("нет доступа", show_alert=True)
     p = callback.data.rsplit("_", 1)[1]
-    await render_screen(callback, funnel_text(p), funnel_kb(p))
+    via = _funnel_via.get(callback.from_user.id, "all")
+    await render_screen(callback, funnel_text(p, via), funnel_kb(p, via))
+
+@dp.callback_query(F.data.regexp(r"^admin_funnelvia_(all|bot|miniapp)_(t|7|30|a)$"))
+async def admin_funnel_via(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    _, _, via, p = callback.data.split("_")
+    _funnel_via[callback.from_user.id] = via
+    await render_screen(callback, funnel_text(p, via), funnel_kb(p, via))
 
 @dp.callback_query(F.data.regexp(r"^admin_funnel_nudge_(t|7|30|a)$"))
 async def admin_funnel_nudge_toggle(callback: types.CallbackQuery):
@@ -4664,7 +4687,8 @@ async def admin_funnel_nudge_toggle(callback: types.CallbackQuery):
     p = callback.data.rsplit("_", 1)[1]
     _set_setting("funnel_nudges", "0" if _setting("funnel_nudges", "1") == "1" else "1")
     await callback.answer("авто-напоминания " + ("включены" if _setting("funnel_nudges") == "1" else "выключены"))
-    await render_screen(callback, funnel_text(p), funnel_kb(p))
+    via = _funnel_via.get(callback.from_user.id, "all")
+    await render_screen(callback, funnel_text(p, via), funnel_kb(p, via))
 
 @dp.callback_query(F.data.regexp(r"^admin_funnel_src_(t|7|30|a)$"))
 async def admin_funnel_sources(callback: types.CallbackQuery):

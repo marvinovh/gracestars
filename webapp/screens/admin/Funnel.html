@@ -21,6 +21,12 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </template>
 </div>
 
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 16px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06)">
+<template data-for="vias" data-as="v">
+<button type="button" onClick="{{v.pick}}" style="height: 34px; border-radius: 12px; border: 0; background: {{v.bg}}; color: {{v.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; transition: background .25s, color .25s">{{v.label}}</button>
+</template>
+</div>
+
 <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
 <div style="border-radius: 18px; padding: 14px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 14px 34px rgba(255,140,39,0.3)">
 <span style="font-size: 12px; font-weight: 700; opacity: 0.7">Старт → оплата</span>

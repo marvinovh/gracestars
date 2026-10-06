@@ -120,7 +120,7 @@ def need_user(handler):
             name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
             B.register_user(int(u["id"]), name, None)
             B.db_query("UPDATE users SET source = ? WHERE user_id = ?", ("мини-апп", int(u["id"])), commit=True)
-            B.track(int(u["id"]), "start", "мини-апп")
+            B.track(int(u["id"]), "start", "мини-апп", via="miniapp")
         return await handler(request)
     return wrap
 
@@ -259,6 +259,9 @@ def hit_pack() -> int:
 
 async def shop(request):
     uid = uid_of(request)
+    # главный экран мини-аппа = «купить»: открытие пишем в воронку не чаще раза в 30 мин на человека
+    if request.query.get("open") and not q1("SELECT 1 FROM events WHERE user_id = ? AND step = 'buy_open' AND via = 'miniapp' AND ts > ?", (uid, int(time.time()) - 1800)):
+        B.track(uid, "buy_open", "мини-апп", via="miniapp")
     unit = await B.get_unit_price(uid)
     d, src = B.current_discount_info(uid)
     unit_eff = unit * (1 - d / 100.0)
@@ -351,14 +354,13 @@ async def checkout(request):
         price = await B.premium_price_rub(months)
         if not price:
             return err("цена premium обновляется, попробуйте через минуту")
-        B.track(uid, "premium_open")
+        B.track(uid, "premium_open", via="miniapp")
         return ok(kind="premium", months=months, recipient=recipient, price=price, methods=method_list(uid, balance, price), balance=balance)
     amount = B.parse_int(str(data.get("amount", "")), B.MIN_STARS, B.MAX_STARS)
     if amount is None:
         return err(f"количество звезд — от {B.MIN_STARS} до {B.MAX_STARS}")
     price, d, src = await stars_price(uid, amount)
-    for st in ("buy_open", "amount", "recipient"):
-        B.track(uid, st, "мини-апп" if st != "amount" else str(amount))
+    B.track(uid, "amount", str(amount), via="miniapp"); B.track(uid, "recipient", "мини-апп", via="miniapp")
     return ok(kind="stars", amount=amount, recipient=recipient, price=round(price, 2), unit=round(price / amount, 4),
               discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance)
 
@@ -393,7 +395,7 @@ async def pay(request):
         B.create_sub_check(uid, amount, price, recipient, kind)
         return ok(need_sub=True, channel_url=B.CHANNEL_URL)
     B.pass_sub_check(uid)
-    B.track(uid, "pay_method", method)
+    B.track(uid, "pay_method", method, via="miniapp")
 
     if method == "internal":
         user = B.get_user(uid)
@@ -402,7 +404,7 @@ async def pay(request):
         jid = secrets.token_hex(8)
         jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time()}
         if kind == "premium":
-            B.track(uid, "premium_paid", "balance")
+            B.track(uid, "premium_paid", "balance", via="miniapp")
             B.remember_pay_method(uid, "internal")
             qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
             asyncio.create_task(_job_premium(jid, uid, {"prem_months": amount, "prem_recipient": recipient}, price))
@@ -411,7 +413,7 @@ async def pay(request):
             prev_exp = B.discount_expires_at(uid)
             eff_pct, eff_src = B.current_discount_info(uid)
             flash_wins = bool(eff_src and str(eff_src).startswith("акция"))
-            B.track(uid, "invoice", "balance"); B.track(uid, "paid", "balance")
+            B.track(uid, "invoice", "balance", via="miniapp"); B.track(uid, "paid", "balance", via="miniapp")
             B.remember_pay_method(uid, "internal")
             if flash_wins:
                 qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
@@ -428,11 +430,11 @@ async def pay(request):
     if kind == "premium":
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?)",
            (payment.id, uid, price, amount, recipient, int(time.time()), uid, method))
-        B.track(uid, "premium_invoice", method)
+        B.track(uid, "premium_invoice", method, via="miniapp")
     else:
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?)",
            (payment.id, uid, price, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method))
-        B.track(uid, "invoice", method)
+        B.track(uid, "invoice", method, via="miniapp")
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
     qc("UPDATE orders SET via = 'miniapp' WHERE id = ?", (oid,))
     return ok(order=f"o{oid}", pay_url=payment.confirmation.confirmation_url, method=method,
@@ -750,7 +752,10 @@ async def admin_funnel(request):
     if p not in B.PERIOD_NAMES:
         p = "7"
     since = B.period_start(p)
-    c = B.funnel_counts(since)
+    via = request.query.get("v", "all")
+    if via not in B.FUNNEL_VIA:
+        via = "all"
+    c = B.funnel_counts(since, via)
     na = B.NOT_ADMIN
     repeat = q1("SELECT COUNT(*) FROM (SELECT user_id FROM transactions WHERE user_id NOT IN " + na + " GROUP BY user_id HAVING COUNT(*) >= 2 AND MAX(created_at) >= ?)", (since,))[0]
     sg = q1("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'sub_gate' AND ts >= ? AND user_id NOT IN " + na, (since,))[0]
@@ -762,7 +767,7 @@ async def admin_funnel(request):
         b, r = q1(f"SELECT COUNT(DISTINCT t.user_id), COALESCE(SUM(t.amount_rub), 0) FROM users u JOIN transactions t ON t.user_id = u.user_id WHERE {cond} AND COALESCE(u.created_at, 0) >= ? AND u.user_id NOT IN {na}", args)
         src.append({"src": s, "came": n, "bought": b, "rev": r})
     since_ev = int(B._setting("events_since", 0) or 0)
-    return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
+    return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], via=via, mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
               nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1")
 
 async def admin_funnel_toggle(request):

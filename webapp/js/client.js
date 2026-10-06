@@ -17,7 +17,7 @@ function volFactor(pr, n) {
 
 class MainScreen extends Screen {
   constructor(p) { super(p); this.state = { sel: null, custom: '', to: 'self', username: '', prem: null, busy: false }; }
-  async load() { this.d = await api('/shop'); if (this.d.premium.some(p => !p.price)) this.reloadSoon(); }
+  async load() { this.d = await api('/shop' + (App.prefetching ? '' : '?open=1')); if (this.d.premium.some(p => !p.price)) this.reloadSoon(); }
   reloadSoon() { if (this._rl) return; this._rl = this.later(2500, async () => { this._rl = null; try { this.d = await api('/shop'); App.schedule(); } catch (e) { } }); }
   renderVals() {
     const self = this, st = this.state, d = this.d;
