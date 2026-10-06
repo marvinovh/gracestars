@@ -1,6 +1,9 @@
 /* клиентские экраны: покупка, счет, доставлено, профиль, рефералы, рулетка */
 'use strict';
 
+// получатель «@user» — с лимитом длины, как везде
+function shortRcpt(r) { r = String(r || ''); return r.charAt(0) === '@' ? F.uname(r) : r; }
+
 const SEL = { border: '#FF9F30', bg: 'linear-gradient(165deg, rgba(255,140,39,0.30), rgba(252,184,37,0.06) 70%)', shadow: '0 10px 30px rgba(255,140,39,0.30), inset 0 1px 0 rgba(255,220,160,0.25)' };
 
 function volFactor(pr, n) {
@@ -11,7 +14,8 @@ function volFactor(pr, n) {
 
 class MainScreen extends Screen {
   constructor(p) { super(p); this.state = { sel: 500, custom: '', to: 'self', username: '', prem: null, busy: false }; }
-  async load() { this.d = await api('/shop'); }
+  async load() { this.d = await api('/shop'); if (this.d.premium.some(p => !p.price)) this.reloadSoon(); }
+  reloadSoon() { if (this._rl) return; this._rl = this.later(2500, async () => { this._rl = null; try { this.d = await api('/shop'); App.schedule(); } catch (e) { } }); }
   renderVals() {
     const self = this, st = this.state, d = this.d;
     const customN = parseInt(String(st.custom).replace(/\D/g, ''), 10);
@@ -29,7 +33,7 @@ class MainScreen extends Screen {
     const PP = {}; d.premium.forEach(p => { PP[p.m] = p.price; });
     const prems = d.premium.map(p => {
       const m = p.m, on = prem === m;
-      return { n: m, unit: F.plural(m, 'месяц', 'месяца', 'месяцев'), price: p.price ? F.money(p.price) : '—', best: m === 12,
+      return { n: m, unit: F.plural(m, 'месяц', 'месяца', 'месяцев'), price: p.price ? F.money(p.price) : '…', best: m === 12,
         border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : 'linear-gradient(165deg, rgba(140,110,255,0.10), #141217 60%)',
         shadow: on ? SEL.shadow : 'none', priceColor: on ? '#FFC46B' : '#9A949E',
         pick() { UI.haptic('select'); self.setState({ prem: on ? null : m, custom: '' }); } };
@@ -48,14 +52,15 @@ class MainScreen extends Screen {
       toSelf() { UI.haptic('select'); self.setState({ to: 'self' }); },
       toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
-      who: isOther ? (u ? 'в подарок @' + u : 'в подарок') : 'себе',
+      who: isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе',
       prems, buyText: st.busy ? 'Оформляем…' : 'Купить ' + (prem ? 'Premium ' + prem + ' мес' : F.money(stars) + ' ★'),
-      buyOp: st.busy ? '0.7' : '1', total: F.money(total),
+      buyOp: st.busy ? '0.7' : '1', total: prem && !PP[prem] ? '…' : F.money(total),
       async buy() {
         if (st.busy) return;
         if (d.paused) return UI.toast('продажи временно на паузе — fragment недоступен', 'err');
         if (!prem && !isNaN(customN) && st.custom && (customN < d.min || customN > d.max)) return UI.toast('количество — от ' + F.int(d.min) + ' до ' + F.int(d.max), 'err');
         if (isOther && !u) return UI.toast('укажите @username получателя', 'err');
+        if (prem && !PP[prem]) { self.reloadSoon(); return UI.toast('цена premium еще загружается — попробуйте через пару секунд', 'err'); }
         UI.haptic('medium');
         self.setState({ busy: true });
         try {
@@ -102,7 +107,7 @@ class CheckoutScreen extends Screen {
         pressed: on ? 'true' : 'false', border: on ? '#FF9F30' : 'rgba(255,255,255,0.07)',
         bg: on ? 'linear-gradient(165deg, rgba(255,140,39,0.24), rgba(252,184,37,0.05) 70%)' : '#141217',
         shadow: on ? '0 10px 30px rgba(255,140,39,0.25)' : 'none',
-        iconBg: on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', iconFg: on ? '#1A0E00' : '#C9C3CC',
+        iconBg: m.kind === 'sbp' ? '#FFFFFF' : on ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', iconFg: on ? '#1A0E00' : '#C9C3CC',
         radio: on ? '#FFA53A' : '#4A4550', dot: on ? '#FFA53A' : 'transparent',
         pick() { if (locked) return; UI.haptic('select'); self.setState({ method: m.id }); } };
     });
@@ -112,7 +117,7 @@ class CheckoutScreen extends Screen {
     if (st.phase === 'waiting') payLabel = 'Открыть оплату снова';
     if (st.phase === 'delivering') payLabel = prem ? 'Подключаем Premium…' : 'Отправляем звёзды…';
     return {
-      big: prem ? q.months : F.money(q.amount), bigSub: prem ? 'Telegram Premium для' : F.plural(q.amount, 'звезда', 'звезды', 'звёзд') + ' для', recipient: q.recipient,
+      big: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount), bigSub: prem ? 'Telegram Premium для' : F.plural(q.amount, 'звезда', 'звезды', 'звёзд') + ' для', recipient: shortRcpt(q.recipient),
       r1l: prem ? 'Срок' : 'Количество', r1v: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount) + ' ★',
       r2l: prem ? 'Подписка' : 'Цена за звезду', r2v: prem ? 'Telegram Premium' : F.num(q.unit, 2) + ' ₽' + (q.discount ? ' · −' + F.num(q.discount) + '%' : ''),
       methodName: cur.name, total: price, methods, payLabel, provider: st.crypto ? cur.provider + ' · ' + st.crypto : cur.provider,
@@ -155,7 +160,7 @@ class DoneScreen extends Screen {
     const prem = r.kind === 'premium';
     const meta = r.tx ? r.tx : (r.sec != null ? '' : '');
     return {
-      headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: r.recipient || '',
+      headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
       plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
       hasMeta: !!r.tx || r.sec != null, metaTitle: r.tx ? 'Транзакция TON' : 'Время выдачи',
       txText: r.tx ? r.tx + (r.sec != null ? '\nвыдано за ' + F.sec(r.sec) : '') : 'выдано за ' + F.sec(r.sec),

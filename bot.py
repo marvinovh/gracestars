@@ -956,7 +956,31 @@ async def get_ton_balance(address: str) -> float:
         return _bal_cache["val"]
     return 0.0
 
+_rates_cache = {"ts": 0.0, "val": (0.0, 0.0)}
+_rates_lock = asyncio.Lock()
+
 async def get_rates() -> tuple[float, float]:
+    """курс TON (rub, usd); удачный ответ кэшируется на 30 с — раньше каждый вызов ходил в tonapi (мини-апп грузился ~0.8 с).
+    курс старше 30 с, но не старше 10 мин отдаем сразу и обновляем в фоне"""
+    age = time.time() - _rates_cache["ts"]
+    if _rates_cache["val"][0] > 0 and age < 30:
+        return _rates_cache["val"]
+    if _rates_cache["val"][0] > 0 and age < 600:
+        if not _rates_lock.locked():
+            asyncio.create_task(_refresh_rates())
+        return _rates_cache["val"]
+    return await _refresh_rates()
+
+async def _refresh_rates() -> tuple[float, float]:
+    async with _rates_lock:
+        if time.time() - _rates_cache["ts"] < 30 and _rates_cache["val"][0] > 0:
+            return _rates_cache["val"]
+        val = await _fetch_rates()
+        if val[0] > 0:
+            _rates_cache.update(ts=time.time(), val=val)
+        return val
+
+async def _fetch_rates() -> tuple[float, float]:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get("https://tonapi.io/v2/rates?tokens=ton&currencies=rub,usd") as resp:
@@ -1966,8 +1990,39 @@ def order_what(pay_type: str, stars: int, recipient: str) -> str:
 def progress_text(what: str, step: int, status: str, extra: str = "") -> str:
     return f"{what}\n\n{progress_bar(step)} <b>{status}</b>" + (f"\n<i>{extra}</i>" if extra else "")
 
+_deliver_avg_cache = {}
+
+def avg_deliver_sec(premium: bool = False):
+    """реальное время от оплаты до выдачи: медиана последних 30 выдач (кэш 10 мин). None — данных мало"""
+    c = _deliver_avg_cache.get(premium)
+    if c and time.time() - c[0] < 600:
+        return c[1]
+    cond = "premium_months > 0" if premium else "COALESCE(premium_months, 0) = 0"
+    rows = db_query(f"SELECT deliver_sec FROM transactions WHERE deliver_sec IS NOT NULL AND deliver_sec > 0 AND {cond} ORDER BY id DESC LIMIT 30", fetchall=True) or []
+    vals = sorted(r[0] for r in rows)
+    med = None
+    if len(vals) >= 3:
+        mid = len(vals) // 2
+        med = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+    _deliver_avg_cache[premium] = (time.time(), med)
+    return med
+
+def human_duration(sec: float) -> str:
+    sec = max(1, int(round(sec)))
+    if sec < 60:
+        n = max(5, int(round(sec / 5.0)) * 5) if sec >= 10 else sec
+        return f"{n} {ru_plural(n, 'секунду', 'секунды', 'секунд')}"
+    m = sec / 60.0
+    if m < 10 and abs(m - round(m)) >= 0.25:
+        return f"{int(m)},5 минуты"
+    n = int(round(m))
+    return f"{n} {ru_plural(n, 'минуту', 'минуты', 'минут')}"
+
 def sending_note(pay_type: str) -> str:
-    return "обычно это занимает 5–15 секунд" if pay_type != "premium" else "обычно это занимает до минуты"
+    med = avg_deliver_sec(pay_type == "premium")
+    if med is None:
+        return "обычно это занимает до пары минут" if pay_type != "premium" else "обычно это занимает несколько минут"
+    return f"в среднем это занимает около {human_duration(med)}"
 
 async def _slow_notice(chat_id: int, msg_id: int, what: str, kb, delay: int = 120):
     """если выдача идет дольше обычного — сообщаем, что заказ не потерян"""

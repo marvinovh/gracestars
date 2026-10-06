@@ -49,6 +49,29 @@ const F = {
 const PAL = ['#3A6FB0', '#8A5A9E', '#3F8A6B', '#B0703A', '#5A62B5', '#A2534F', '#4C7F96'];
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
+/* ---------------- нижний регистр (стиль бренда, как в боте) ----------------
+   все тексты интерфейса — строчными. не трогаем: @юзернеймы, коды и аббревиатуры латиницей (TON, VPN, промокоды),
+   и слова-исключения. элементы с data-raw (предпросмотр рассылки и т.п.) показываются как есть */
+const LC_KEEP = new Set(['СБП', 'РФ', 'TON', 'Telegram', 'VPN', 'USDT', 'LTE']);
+function lcTok(t) {
+  const core = t.replace(/^[^@\wА-Яа-яЁё]+|[^\wА-Яа-яЁё]+$/g, '');
+  if (core.charAt(0) === '@') return core.length > 17 ? t.replace(core, F.uname(core)) : t;  // длинные @юзернеймы — с лимитом
+  if (!core || LC_KEEP.has(core)) return t;
+  if (core !== 'ID' && /^[A-Z][A-Z0-9_-]+$/.test(core)) return t;
+  return t.toLowerCase();
+}
+function lc(s) { return s && /[A-ZА-ЯЁ]/.test(s) ? String(s).replace(/\S+/g, lcTok) : s; }
+function lcStatic(s) { return s.indexOf('{{') < 0 ? lc(s) : s.split(/(\{\{[^}]*\}\})/).map((p, i) => i % 2 ? p : lc(p)).join(''); }
+const LC_ATTRS = ['placeholder', 'aria-label', 'title', 'alt'];
+function lcTree(node) {
+  for (const n of Array.from(node.childNodes)) {
+    if (n.nodeType === 3) { if (n.nodeValue.trim()) n.nodeValue = lcStatic(n.nodeValue); continue; }
+    if (n.nodeType !== 1 || n.hasAttribute('data-raw') || n.tagName === 'STYLE' || n.tagName === 'SCRIPT') continue;
+    for (const a of LC_ATTRS) if (n.hasAttribute(a)) n.setAttribute(a, lcStatic(n.getAttribute(a)));
+    lcTree(n.tagName === 'TEMPLATE' ? n.content : n);
+  }
+}
+
 /* ---------------- api ---------------- */
 async function api(path, opts) {
   opts = opts || {};
@@ -69,17 +92,53 @@ async function api(path, opts) {
 }
 
 /* ---------------- шаблоны ---------------- */
+/* css экрана изолируем: селекторы — внутри .scr[data-t="N"], имена @keyframes — с суффиксом.
+   так стили разных экранов не конфликтуют, и при плавном переходе оба экрана выглядят правильно */
+function scopeCss(css, id) {
+  const kf = new Set();
+  css.replace(/@keyframes\s+([\w-]+)/g, (_, n) => { kf.add(n); return _; });
+  const fixAnim = body => body.replace(/(animation(?:-name)?\s*:)([^;}]*)/g, (_, a, v) => a + v.replace(/[\w-]+/g, w => kf.has(w) ? w + '_' + id : w));
+  const pre = '.scr[data-t="' + id + '"] ';
+  function walk(src) {
+    let out = '', i = 0;
+    while (i < src.length) {
+      const o = src.indexOf('{', i);
+      if (o < 0) break;
+      const prelude = src.slice(i, o).trim();
+      let d = 1, j = o + 1;
+      while (j < src.length && d) { if (src[j] === '{') d++; else if (src[j] === '}') d--; j++; }
+      const body = src.slice(o + 1, j - 1);
+      if (/^@keyframes/.test(prelude)) out += prelude.replace(/@keyframes\s+([\w-]+)/, (_, n) => '@keyframes ' + n + '_' + id) + '{' + body + '}';
+      else if (/^@media|^@supports/.test(prelude)) out += prelude + '{' + walk(body) + '}';
+      else if (prelude) out += prelude.split(',').map(x => pre + x.trim()).join(',') + '{' + fixAnim(body) + '}';
+      i = j;
+    }
+    return out;
+  }
+  return walk(css);
+}
+
 const Tpl = {
-  cache: {},
-  async load(name) {
-    if (this.cache[name]) return this.cache[name];
-    const txt = await (await fetch('/screens/' + name + '.html', { cache: 'no-cache' })).text();
-    const m = txt.match(/^<style>([\s\S]*?)<\/style>/);
-    const t = document.createElement('template');
-    // атрибуты с {{…}} прячем под data-b-*, иначе браузер ругается на «невалидные» svg-атрибуты еще до подстановки
-    t.innerHTML = (m ? txt.slice(m[0].length) : txt).replace(/(\s)([A-Za-z][\w:-]*)="([^"]*\{\{[^"]*)"/g, '$1data-b-$2="$3"');
-    return (this.cache[name] = { style: m ? m[1] : '', root: t.content });
+  cache: {}, pending: {}, n: 0,
+  load(name) {
+    if (this.cache[name]) return Promise.resolve(this.cache[name]);
+    if (this.pending[name]) return this.pending[name];
+    return (this.pending[name] = (async () => {
+      const txt = await (await fetch('/screens/' + name + '.html', { cache: 'no-cache' })).text();
+      const m = txt.match(/^<style>([\s\S]*?)<\/style>/);
+      const t = document.createElement('template');
+      // атрибуты с {{…}} прячем под data-b-*, иначе браузер ругается на «невалидные» svg-атрибуты еще до подстановки
+      t.innerHTML = (m ? txt.slice(m[0].length) : txt).replace(/(\s)([A-Za-z][\w:-]*)="([^"]*\{\{[^"]*)"/g, '$1data-b-$2="$3"');
+      lcTree(t.content);
+      const id = ++this.n;
+      if (m) { const st = document.createElement('style'); st.textContent = scopeCss(m[1], id); document.head.appendChild(st); }
+      const nav = t.content.querySelector('nav[aria-label^="разделы"]');
+      const cur = nav && nav.querySelector('a[aria-current]');
+      delete this.pending[name];
+      return (this.cache[name] = { id, root: t.content, nav: nav ? { group: /админ/.test(nav.getAttribute('aria-label')) ? 'admin' : 'client', cur: cur ? cur.getAttribute('href') : null } : null });
+    })().catch(e => { delete this.pending[name]; throw e; }));
   },
+  preload(names) { names.forEach(n => this.load(n).catch(() => { })); },
 };
 
 const EV_MAP = { onclick: 'click', onchange: 'change', onmousedown: 'mousedown', onmousemove: 'mousemove', onmouseup: 'mouseup', onmouseleave: 'mouseleave', oninput: 'input' };
@@ -111,10 +170,13 @@ function isStatic(node) {
   return st;
 }
 
-function renderInto(srcParent, scope, out, ctx) {
+function interpLc(str, scope) {
+  return str.replace(RX, (_, p) => { const v = lookup(scope, p); return v == null || v === false ? '' : lc(String(v)); });
+}
+function renderInto(srcParent, scope, out, ctx, raw) {
   for (const n of srcParent.childNodes) {
     if (n.nodeType === 3) {
-      out.appendChild(document.createTextNode(n.nodeValue.indexOf('{{') >= 0 ? interp(n.nodeValue, scope) : n.nodeValue));
+      out.appendChild(document.createTextNode(n.nodeValue.indexOf('{{') >= 0 ? (raw ? interp : interpLc)(n.nodeValue, scope) : n.nodeValue));
       continue;
     }
     if (n.nodeType !== 1) continue;
@@ -124,10 +186,10 @@ function renderInto(srcParent, scope, out, ctx) {
         const as = n.getAttribute('data-as');
         for (let i = 0; i < list.length; i++) {
           const s2 = Object.create(scope); s2[as] = list[i];
-          renderInto(n.content, s2, out, ctx);
+          renderInto(n.content, s2, out, ctx, raw);
         }
       } else if (n.hasAttribute('data-if')) {
-        if (lookup(scope, n.getAttribute('data-if'))) renderInto(n.content, scope, out, ctx);
+        if (lookup(scope, n.getAttribute('data-if'))) renderInto(n.content, scope, out, ctx, raw);
       }
       continue;
     }
@@ -154,9 +216,9 @@ function renderInto(srcParent, scope, out, ctx) {
       const val = whole ? lookup(scope, whole[1]) : interp(a.value, scope);
       if (BOOL_ATTRS[name]) { if (val && val !== 'false') el.setAttribute(name, ''); else el.removeAttribute(name); continue; }
       if (name === 'value' && n.tagName === 'TEXTAREA') { el.textContent = val == null ? '' : String(val); continue; }
-      el.setAttribute(name, val == null ? '' : String(val));
+      el.setAttribute(name, val == null ? '' : (name === 'placeholder' && !raw ? lc(String(val)) : String(val)));
     }
-    if (n.tagName !== 'TEXTAREA') renderInto(n, scope, el, ctx);
+    if (n.tagName !== 'TEXTAREA') renderInto(n, scope, el, ctx, raw || n.hasAttribute('data-raw'));
     out.appendChild(el);
   }
 }
@@ -197,6 +259,12 @@ class Screen {
 }
 
 /* ---------------- ui: тосты, шторки, подтверждения ---------------- */
+function lcDom(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: n => n.nodeType === 1 ? (n.hasAttribute('data-raw') || n.tagName === 'TEXTAREA' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : NodeFilter.FILTER_ACCEPT });
+  for (let t = w.nextNode(); t; t = w.nextNode()) t.nodeValue = lc(t.nodeValue);
+  root.querySelectorAll('[placeholder],[aria-label]').forEach(e => LC_ATTRS.forEach(a => { if (e.hasAttribute(a)) e.setAttribute(a, lc(e.getAttribute(a))); }));
+}
 const UI = {
   toast(text, kind) {
     const el = document.createElement('div');
@@ -204,7 +272,7 @@ const UI = {
     const icon = kind === 'err'
       ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FF8A84" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
       : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>';
-    el.innerHTML = icon + '<span>' + F.esc(text) + '</span>';
+    el.innerHTML = icon + '<span>' + F.esc(lc(String(text))) + '</span>';
     document.body.appendChild(el);
     if (kind === 'err') UI.haptic('error'); else UI.haptic('success');
     setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, kind === 'err' ? 3400 : 2200);
@@ -220,6 +288,7 @@ const UI = {
   },
   confirm(text) {
     return new Promise(res => {
+      text = lc(String(text));
       if (IN_TG && TG.showConfirm) { try { TG.showConfirm(text, ok => res(!!ok)); return; } catch (e) { } }
       res(window.confirm(text));
     });
@@ -240,6 +309,7 @@ const UI = {
         ${fields}${list}
         ${opts.action ? `<button type="button" data-ok style="height:54px;border-radius:27px;border:0;background:${opts.danger ? 'rgba(255,105,97,0.16)' : 'linear-gradient(135deg, #FF8C27, #FCB825)'};color:${opts.danger ? '#FF8A84' : '#1A0E00'};font-family:inherit;font-size:17px;font-weight:700;cursor:pointer;${opts.danger ? '' : 'box-shadow:0 12px 30px rgba(255,140,39,0.4)'}">${F.esc(opts.action)}</button>` : ''}
       </div>`;
+      lcDom(bg);
       document.getElementById('overlay').appendChild(bg);
       const close = val => {
         bg.querySelector('.g-sheet').classList.add('out'); bg.style.opacity = '0';

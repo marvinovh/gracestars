@@ -68,7 +68,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
 <template data-for="prems" data-as="m">
 <button type="button" onClick="{{m.pick}}" style="position: relative; height: 92px; border-radius: 20px; border: 1.5px solid {{m.border}}; background: {{m.bg}}; box-shadow: {{m.shadow}}; color: #FFFFFF; font-family: inherit; cursor: pointer; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; overflow: hidden">
-<template data-if="m.best"><span style="position: absolute; top: 7px; right: 7px; height: 18px; padding: 0 7px; border-radius: 9px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 10px; font-weight: 800; display: flex; align-items: center">ВЫГОДНО</span></template>
+
 <span style="font-size: 26px; font-weight: 800; letter-spacing: -0.02em; line-height: 1">{{m.n}}</span>
 <span style="font-size: 12px; color: #C9C3CC; font-weight: 600">{{m.unit}}</span>
 <span style="font-size: 12px; color: {{m.priceColor}}; font-weight: 700">{{m.price}} ₽</span>
