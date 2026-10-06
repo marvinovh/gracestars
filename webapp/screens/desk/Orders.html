@@ -66,14 +66,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="flex: 999 1 520px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
 <div style="overflow-x: auto">
 <table style="width: 100%; min-width: 700px; border-collapse: collapse; font-size: 14px">
-<thead><tr style="color: #9A949E; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; text-align: left"><th style="padding: 14px 18px; font-weight: 700">Заказ</th><th style="padding: 14px 10px; font-weight: 700">Покупатель</th><th style="padding: 14px 10px; font-weight: 700">Товар</th><th style="padding: 14px 10px; font-weight: 700">Оплата</th><th style="padding: 14px 10px; font-weight: 700; text-align: right">Сумма</th><th style="padding: 14px 10px; font-weight: 700">Статус</th><th style="padding: 14px 18px; font-weight: 700; text-align: right">Время</th></tr></thead>
+<thead><tr style="color: #9A949E; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; text-align: left"><th style="padding: 14px 18px; font-weight: 700">Заказ</th><th style="padding: 14px 10px; font-weight: 700">Покупатель</th><th style="padding: 14px 10px; font-weight: 700">Товар</th><th style="padding: 14px 10px; font-weight: 700; display: {{colDisp}}">Оплата</th><th style="padding: 14px 10px; font-weight: 700; text-align: right">Сумма</th><th style="padding: 14px 10px; font-weight: 700">Статус</th><th style="padding: 14px 18px; font-weight: 700; text-align: right">Время</th></tr></thead>
 <tbody>
 <template data-for="rows" data-as="o">
 <tr class="tr" onClick="{{o.pick}}" style="border-top: 0.5px solid rgba(255,255,255,0.06); background: {{o.selBg}}; box-shadow: {{o.selShadow}}">
 <td style="padding: 13px 18px; color: #9A949E; font-family: ui-monospace, 'SF Mono', monospace">#{{o.id}}</td>
 <td style="padding: 13px 10px; font-weight: 700; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{o.user}}</td>
 <td style="padding: 13px 10px">{{o.item}}</td>
-<td style="padding: 13px 10px; color: #C9C3CC">{{o.pay}}</td>
+<td style="padding: 13px 10px; color: #C9C3CC; display: {{o.colDisp}}">{{o.pay}}</td>
 <td style="padding: 13px 10px; text-align: right; font-weight: 700; white-space: nowrap">{{o.sum}} ₽</td>
 <td style="padding: 13px 10px"><span style="height: 24px; padding: 0 10px; border-radius: 12px; background: {{o.tint}}; color: {{o.color}}; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; white-space: nowrap">{{o.status}}</span></td>
 <td style="padding: 13px 18px; text-align: right; color: #9A949E; white-space: nowrap">{{o.time}}</td>
@@ -89,7 +89,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div class="slide" style="flex: 1 1 340px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid {{s.border}}; padding: 20px; display: flex; flex-direction: column; gap: 16px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
 <span style="font-family: ui-monospace, 'SF Mono', monospace; color: #9A949E; font-size: 14px">Заказ #{{s.id}}</span>
-<span style="height: 26px; padding: 0 11px; border-radius: 13px; background: {{s.tint}}; color: {{s.color}}; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px"><span class="pl" style="width: 6px; height: 6px; border-radius: 3px; background: {{s.color}}"></span>{{s.status}}</span>
+<span style="display: flex; align-items: center; gap: 8px"><span style="height: 26px; padding: 0 11px; border-radius: 13px; background: {{s.tint}}; color: {{s.color}}; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 6px"><span class="pl" style="width: 6px; height: 6px; border-radius: 3px; background: {{s.color}}"></span>{{s.status}}</span><button type="button" onClick="{{closeCard}}" aria-label="Закрыть" style="width: 30px; height: 30px; border-radius: 15px; border: 0; background: #1D1A21; color: #9A949E; display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>
 </div>
 <div style="display: flex; flex-direction: column; gap: 4px"><span style="font-size: 30px; font-weight: 700; letter-spacing: -0.02em">{{s.item}}</span><span style="font-size: 15px; color: #C9C3CC">{{s.sum}} ₽ · {{s.pay}}</span></div>
 <div style="border-radius: 16px; background: #1A181D; overflow: hidden">

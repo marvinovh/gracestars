@@ -915,8 +915,9 @@ async def admin_clients(request):
             continue
         out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
                     "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked)})
-    out.sort(key=lambda r: -(r["spent"] if f != "all" or not qtext else r["spent"]))
-    if f == "all":
+    if f == "all":   # «все» — сначала новые
+        out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
+    else:            # топ и подозрительные — по тратам
         out.sort(key=lambda r: -r["spent"])
     total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
     return ok(rows=out[:200], total=total[0], balances=total[1], susp=len(susp_ids))

@@ -138,7 +138,7 @@ class DeskOrders extends Screen {
     const list = qd.filter(o => !cur[2] || cur[2].indexOf(o.st) >= 0).slice(0, 200);
     const rows = list.map(o => {
       const s = DESK_ST[o.st], on = o.id === st.sel;
-      return { id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2], time: F.time(o.created),
+      return { colDisp: this.rows.some(x => x.id === st.sel) ? 'none' : '', id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2], time: F.time(o.created),
         selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none', pick() { self.setState({ sel: o.id }); } };
     });
     const o = this.rows.find(x => x.id === st.sel);
@@ -150,7 +150,7 @@ class DeskOrders extends Screen {
         border: prob ? 'rgba(255,105,97,0.35)' : 'rgba(255,255,255,0.06)' };
     }
     return Object.assign(sidebarVals(), {
-      chips, rows, empty: !rows.length, hasSel: !!o, s, q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
+      chips, rows, empty: !rows.length, hasSel: !!o, colDisp: o ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
       redeliver() { self.act(o, 'redeliver', 'Выдать заказ #' + o.id + ' повторно? Если звёзды уже дошли — получатель получит их дважды.'); },
       refund() { self.act(o, 'refund', 'Вернуть ' + F.money(o.sum) + ' ₽ на баланс и закрыть заказ #' + o.id + '?'); },
       resolve() { self.act(o, 'resolve', 'Пометить заказ #' + o.id + ' решённым?'); },
@@ -169,7 +169,7 @@ class DeskClients extends Screen {
     const list = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0).slice(0, 200);
     const rows = list.map((u, i) => {
       const on = u.id === st.sel;
-      return { id: u.id, name: u.name, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
+      return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
         av: u.susp ? '#7A3B38' : PAL[i % PAL.length], selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
         pick() { self.setState({ sel: u.id }); self.fetchCard(u.id); } };
     });
@@ -182,7 +182,7 @@ class DeskClients extends Screen {
     return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
       headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
-      rows, isSusp: st.f === 'susp', hasSel: !!u, s, q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
+      rows, isSusp: st.f === 'susp', hasSel: !!u, colDisp: u ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
     });
   }
 }
