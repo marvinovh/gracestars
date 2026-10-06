@@ -186,7 +186,7 @@ class ProfileScreen extends Screen {
         iconFill: red ? '#FF6961' : 'url(#gsg)', delay: red };
     });
     return {
-      isAdmin: G.me && G.me.is_admin, initial: F.initial(name), name, handle: d.username ? '@' + d.username : 'без @username',
+      isAdmin: G.me && G.me.is_admin, initial: F.initial(name), name, handle: d.username ? F.uname(d.username) : 'без @username',
       stars: F.int(d.stars), spent: F.money0(d.spent),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],

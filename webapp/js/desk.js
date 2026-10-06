@@ -21,7 +21,7 @@ function sidebarVals() {
     sbWallet: F.num(d.wallet || 0, 1), sbWalletPct: Math.min(100, run == null ? 100 : run / 30 * 100).toFixed(0) + '%',
     sbRunway: run == null ? 'продаж за неделю нет' : 'запаса ~' + Math.round(run) + ' ' + F.plural(Math.round(run), 'день', 'дня', 'дней'),
     sbRunColor: run == null ? '#9A949E' : run < 3 ? '#FF8A84' : run < 10 ? '#FFB340' : '#4CE06A',
-    sbInitial: F.initial(name), sbName: name,
+    sbInitial: F.initial(name), sbName: name.charAt(0) === '@' ? F.uname(name) : name,
     async logout() { if (await UI.confirm('Выйти из админки?')) App.logout(); },
   };
 }
