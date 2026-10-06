@@ -736,12 +736,14 @@ async def admin_summary(request):
     st, n, step, xl = _bounds(p)
     now = time.time()
     prev_st = st - (now - st)
-    rev, prof = [], []
+    rev, prof, pl, pords, pstars = [], [], [], [], []
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
-        r = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))[0]
+        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (a, b))[0]
-        rev.append(round(r)); prof.append(round(r - c))
+        rev.append(round(r)); prof.append(round(r - c)); pords.append(oc); pstars.append(sc)
+        da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
+        pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st))
     pr_rev = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
     pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
@@ -764,7 +766,7 @@ async def admin_summary(request):
         funnel7=(fc["paid"] / fc["start"] * 100) if fc.get("start") else 0,
         median24=B._percentile(dl24, 0.5) if dl24 else None,
         paused=B.fragment_paused(),
-        period={"rev": rev, "prof": prof, "xl": xl, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
+        period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
                 "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
         recent=recent)
 

@@ -94,6 +94,19 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <path class="draw" d="{{lineD}}" fill="none" stroke="#FF8C27" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
 <path class="draw" d="{{profitD}}" fill="none" stroke="#FFE29A" stroke-width="2" stroke-dasharray="4 4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
 </svg>
+<template data-if="hv">
+<span style="position: absolute; top: 0; bottom: 0; left: {{hvX}}; width: 1px; background: rgba(255,255,255,0.22); pointer-events: none"></span>
+<span style="position: absolute; left: {{hvX}}; top: {{hvY1}}; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: #FF8C27; border: 2px solid #141217; box-shadow: 0 0 10px rgba(255,140,39,0.8); pointer-events: none"></span>
+<span style="position: absolute; left: {{hvX}}; top: {{hvY2}}; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: #FFE29A; border: 2px solid #141217; pointer-events: none"></span>
+<div style="position: absolute; top: 6px; {{hvSide}}: {{hvOff}}; min-width: 150px; padding: 10px 12px; border-radius: 14px; background: rgba(28,25,32,0.94); border: 0.5px solid rgba(255,255,255,0.14); box-shadow: 0 12px 30px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 5px; pointer-events: none; font-size: 12px; z-index: 3">
+<span style="color: #9A949E; font-weight: 700">{{hvLabel}}</span>
+<span style="display: flex; justify-content: space-between; gap: 14px"><span style="display: flex; align-items: center; gap: 6px; color: #C9C3CC"><span style="width: 8px; height: 8px; border-radius: 4px; background: #FF8C27"></span>оборот</span><b>{{hvRev}} ₽</b></span>
+<span style="display: flex; justify-content: space-between; gap: 14px"><span style="display: flex; align-items: center; gap: 6px; color: #C9C3CC"><span style="width: 8px; height: 8px; border-radius: 4px; background: #FFE29A"></span>прибыль</span><b>{{hvProf}} ₽</b></span>
+<span style="display: flex; justify-content: space-between; gap: 14px; color: #9A949E"><span>заказов</span><span>{{hvOrders}}</span></span>
+<span style="display: flex; justify-content: space-between; gap: 14px; color: #9A949E"><span>звёзд</span><span>{{hvStars}} ★</span></span>
+</div>
+</template>
+<div onMouseMove="{{chartMove}}" onMouseLeave="{{chartLeave}}" style="position: absolute; inset: 0; cursor: crosshair"></div>
 </div>
 </div>
 <div style="display: flex; justify-content: space-between; padding-left: 40px; font-size: 11px; color: #6F6A73"><template data-for="xl" data-as="x"><span>{{x}}</span></template></div>

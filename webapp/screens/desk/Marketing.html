@@ -55,9 +55,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <div style="position: relative; display: flex; flex-direction: column; gap: 2px"><h1 style="margin: 0; font-size: 30px; font-weight: 700">Маркетинг</h1><span style="font-size: 14px; color: #9A949E">промокоды, акции, рассылки и рулетка</span></div>
 
-<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; align-items: start">
+<div style="position: relative; display: block; columns: 460px; column-gap: 16px">
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 18px; font-weight: 700">Промокоды</h2><span style="font-size: 13px; color: #9A949E">активаций всего: {{totalUses}}</span></div>
 <div style="border-radius: 16px; background: #1A181D; overflow: hidden">
 <template data-for="promos" data-as="p">
@@ -84,7 +84,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </section>
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <h2 style="margin: 0; font-size: 18px; font-weight: 700">Акции</h2>
 <template data-if="flashActive"><div style="position: relative; overflow: hidden; border-radius: 20px; padding: 16px 18px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; align-items: center; gap: 14px">
 <span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 50px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.45), rgba(255,255,255,0))"></span>
@@ -105,7 +105,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px"><template data-for="flashHist" data-as="h"><span style="display: flex; justify-content: space-between; color: #9A949E"><span>{{h.title}}</span><span>{{h.state}}</span></span></template></div>
 </section>
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <h2 style="margin: 0; font-size: 18px; font-weight: 700">Рассылка</h2>
 <div style="display: flex; flex-wrap: wrap; gap: 6px">
 <template data-for="segments" data-as="g"><button type="button" onClick="{{g.pick}}" style="height: 36px; padding: 0 12px; border-radius: 12px; border: 1.5px solid {{g.border}}; background: {{g.bg}}; color: #FFFFFF; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px">{{g.label}}<span style="color: #9A949E; font-weight: 600">{{g.n}}</span></button></template>
@@ -124,7 +124,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <button type="button" onClick="{{sendBc}}" style="height: 48px; border-radius: 24px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.35)">Отправить {{bcN}} пользователям</button>
 </section>
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 18px; font-weight: 700">Рулетка · шансы призов</h2><span style="font-size: 13px; color: {{sumColor}}; font-weight: 700">пусто {{emptyPct}}%</span></div>
 <div style="display: flex; flex-direction: column; gap: 8px">
 <template data-for="odds" data-as="o">

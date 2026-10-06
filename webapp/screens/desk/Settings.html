@@ -55,9 +55,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <div style="position: relative; display: flex; flex-direction: column; gap: 2px"><h1 style="margin: 0; font-size: 30px; font-weight: 700">Настройки</h1><span style="font-size: 14px; color: #9A949E">значения хранятся в базе и применяются сразу, без пересборки</span></div>
 
-<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start">
+<div style="position: relative; display: block; columns: 340px; column-gap: 16px">
 
-<section style="grid-column: 1 / -1; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<section style="break-inside: avoid; margin-bottom: 16px; column-span: all; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 12px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
 <h2 style="margin: 0; font-size: 17px; font-weight: 700">Наценка по часам</h2>
 <span style="display: flex; align-items: center; gap: 8px">
@@ -79,7 +79,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; gap: 4px; font-size: 10px; color: #6F6A73"><template data-for="hours" data-as="h"><span style="flex: 1; text-align: center">{{h.lbl}}</span></template></div>
 </section>
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <h2 style="margin: 0; font-size: 17px; font-weight: 700">Базовая наценка</h2>
 <div style="display: flex; align-items: center; gap: 10px">
 <button type="button" onClick="{{baseDec}}" aria-label="Уменьшить" style="width: 48px; height: 48px; border-radius: 24px; border: 0; background: #221F26; color: #FFFFFF; font-size: 22px; font-weight: 700; cursor: pointer; flex: none">−</button>
@@ -91,7 +91,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </section>
 
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 10px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 10px">
 <h2 style="margin: 0; font-size: 17px; font-weight: 700">Конкуренты</h2>
 <div style="display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; border-radius: 12px; background: rgba(255,140,39,0.1); font-size: 14px"><span style="flex: 1; font-weight: 700; color: #FFC46B">Grace Stars</span><span style="font-weight: 700; color: #FFC46B">{{priceNow}} ₽</span></div>
 <template data-for="comps" data-as="c">
@@ -101,7 +101,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </section>
 
 <template data-for="groups" data-as="g">
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 4px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 4px">
 <h2 style="margin: 0 0 8px; font-size: 17px; font-weight: 700">{{g.name}}</h2>
 <template data-for="g.items" data-as="it">
 <div style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 8px; margin: 0 -8px; border-radius: 12px; background: {{it.rowBg}}">
@@ -113,7 +113,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </section>
 </template>
 
-<section style="min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 6px">
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 6px">
 <h2 style="margin: 0 0 8px; font-size: 17px; font-weight: 700">Способы оплаты</h2>
 <template data-for="methods" data-as="m">
 <div style="display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px"><span style="flex: 1">{{m.name}} <span style="color: #9A949E; font-size: 12px">· {{m.via}}</span></span><span style="height: 22px; padding: 0 8px; border-radius: 11px; background: {{m.bg}}; color: {{m.fg}}; font-size: 11px; font-weight: 700; display: flex; align-items: center">{{m.state}}</span></div>
