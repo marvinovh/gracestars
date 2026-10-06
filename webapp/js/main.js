@@ -35,7 +35,7 @@ const TABSETS = {
 /* линза — пружина на JS (как у Apple): сохраняет скорость при смене цели, растягивается от собственной скорости,
    при нажатии мягко «надувается». один слой, без css-переходов — нет рывков и двоения */
 const Spring = {
-  el: null, x: 0, v: 0, tx: 0, p: 0, pv: 0, tp: 0, k: 380, z: 0.8, run: false, last: 0, onFrame: null,
+  el: null, x: 0, v: 0, tx: 0, p: 0, pv: 0, tp: 0, k: 380, z: 0.8, run: false, last: 0, onFrame: null, lo: 0, hi: 0, w: 74, barW: 0,
   attach(el, x) { this.el = el; this.x = this.tx = x; this.v = 0; this.p = this.pv = this.tp = 0; this.draw(); },
   to(tx, k) { this.tx = tx; if (k) this.k = k; this.kick(); },
   jump(x) { this.x = this.tx = x; this.v = 0; this.draw(); },
@@ -57,9 +57,13 @@ const Spring = {
   },
   draw() {
     if (!this.el) return;
+    // линза не выходит за рамку меню: позиция зажата между крайними вкладками, растяжение — не дальше края стекла
+    const x = Math.max(this.lo, Math.min(this.hi, this.x));
     const st = Math.min(0.2, Math.abs(this.v) / 4200);   // растяжение от скорости
-    const sx = 1 + st + this.p * 0.1, sy = 1 - st * 0.4 + this.p * 0.14;
-    this.el.style.transform = 'translate3d(' + this.x.toFixed(2) + 'px,0,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')';
+    let sx = 1 + st + this.p * 0.1;
+    const sy = 1 - st * 0.4 + this.p * 0.06;
+    if (this.barW) { const room = Math.min(x - 1.5, this.barW - 1.5 - (x + this.w)); sx = Math.min(sx, Math.max(1, 1 + 2 * room / this.w)); }
+    this.el.style.transform = 'translate3d(' + x.toFixed(2) + 'px,0,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')';
   },
 };
 
@@ -87,6 +91,7 @@ const TabBar = {
       '<div role="tab" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
       '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICON[t[2]] + '</svg><span>' + t[1] + '</span></div>').join('');
     this.lens = this.el.querySelector('.lg-lens');
+    Object.assign(Spring, { lo: this.xOf(0), hi: this.maxX(), w: this.w, barW: this.maxX() + this.w + 4 });
     Spring.attach(this.lens, this.xOf(0));
   },
   xOf(i) { return 4 + i * (this.w + 2); },
@@ -126,10 +131,8 @@ const TabBar = {
     d.vx = 0.7 * d.vx + 0.3 * ((e.clientX - d.lx) / Math.max(1, now - d.lt) * 1000); d.lx = e.clientX; d.lt = now;
     if (!d.moved && Math.abs(e.clientX - d.x0) < 5) return;
     if (!d.moved) { d.moved = true; d.grab = Spring.x; d.x0 = e.clientX; }
-    // линза идет за пальцем (жесткая пружина — плавно, но без отставания); за краями — с сопротивлением
-    let x = d.grab + (e.clientX - d.x0);
-    const lo = 4, hi = this.maxX();
-    if (x < lo) x = lo - Math.pow(lo - x, 0.7); else if (x > hi) x = hi + Math.pow(x - hi, 0.7);
+    // линза идет за пальцем (жесткая пружина — плавно, но без отставания), дальше крайних вкладок не уходит
+    const x = Math.max(4, Math.min(this.maxX(), d.grab + (e.clientX - d.x0)));
     Spring.to(x, 1400);
     const i = this.near(x);
     if (i !== d.hv) { if (d.hv != null) UI.haptic('select'); d.hv = i; }
@@ -183,8 +186,17 @@ const App = {
       onBeforeElUpdated(from, to) {
         if (from === document.activeElement && from.tagName === 'TEXTAREA') to.textContent = from.value;
         if (from.tagName === 'DETAILS' && from.open) to.setAttribute('open', '');
+        if (from.tagName === 'VIDEO') return false;   // видео не трогаем — не перезапускается и не мигает
         return !from.isEqualNode(to);
       },
+    });
+    // фирменная анимация в баннере: muted-видео запускаем явно (некоторые webview не стартуют autoplay сами)
+    this.el.querySelectorAll('video[autoplay]').forEach(v => {
+      if (!v.canPlayType('video/mp4; codecs="avc1.42E01E"') || v.error) {   // нет кодека — показываем картинку-баннер
+        if (!v.poster) { v.poster = '/assets/banner.png'; v.style.background = '#120E0A url(/assets/banner.png) center / cover no-repeat'; }
+        return;
+      }
+      if (v.paused) { v.muted = true; const p = v.play(); if (p && p.catch) p.catch(() => { }); }
     });
   },
   resolve(href, base) {
@@ -306,6 +318,46 @@ const App = {
     if (!silent) api('/logout', { method: 'POST' }).catch(() => { });
     this.go('desk/Login');
   },
+  /* клавиатура: приложение занимает ровно видимую область (над клавиатурой), меню прячется,
+     поле ввода прокручивается в середину экрана — строка ввода всегда видна */
+  keyboard() {
+    const root = document.documentElement, app = document.getElementById('app');
+    let focused = null, t = 0;
+    const fit = () => {
+      if (!IN_TG || app.classList.contains('desk')) { app.style.top = ''; app.style.height = ''; return; }
+      const vv = window.visualViewport;
+      const h = vv ? vv.height : window.innerHeight;
+      app.style.height = Math.round(h) + 'px';
+      app.style.top = Math.round(vv ? vv.offsetTop : 0) + 'px';
+      if (focused) reveal();
+    };
+    const reveal = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        if (!focused || !document.contains(focused)) return;
+        const box = focused.closest('[style*="overflow-y: auto"]');
+        if (!box) return;
+        if (box.scrollLeft) box.scrollLeft = 0;
+        const rootEl = box.closest('.scr > div'); if (rootEl && (rootEl.scrollLeft || rootEl.scrollTop)) { rootEl.scrollLeft = 0; rootEl.scrollTop = 0; }
+        const r = focused.getBoundingClientRect(), b = box.getBoundingClientRect();
+        const want = b.top + Math.min(b.height * 0.38, 220);   // поле — в верхней половине видимой области
+        box.scrollTo({ top: box.scrollTop + (r.top - want), behavior: 'smooth' });
+      }, 60);
+    };
+    const isField = el => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit)$/.test(el.type)));
+    document.addEventListener('focusin', e => {
+      if (!isField(e.target) || !app.contains(e.target) || app.classList.contains('desk')) return;
+      focused = e.target; root.classList.add('kb');
+      reveal(); setTimeout(reveal, 320); setTimeout(reveal, 650);
+    });
+    document.addEventListener('focusout', () => {
+      setTimeout(() => { if (!isField(document.activeElement)) { focused = null; root.classList.remove('kb'); } }, 80);
+    });
+    if (window.visualViewport) { visualViewport.addEventListener('resize', fit); visualViewport.addEventListener('scroll', fit); }
+    window.addEventListener('resize', fit);
+    if (TG && TG.onEvent) try { TG.onEvent('viewportChanged', fit); } catch (e) { }
+    fit();
+  },
   async start() {
     TabBar.init();
     document.addEventListener('click', e => {
@@ -323,6 +375,7 @@ const App = {
       if (/^https?:\/\//.test(href)) { e.preventDefault(); UI.open(href); }
       else if (href === '#') e.preventDefault();
     });
+    this.keyboard();
     if (IN_TG) {
       document.documentElement.classList.add('tg');
       try {

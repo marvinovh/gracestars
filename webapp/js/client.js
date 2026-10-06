@@ -26,7 +26,7 @@ class MainScreen extends Screen {
     const priceOf = n => { const pk = d.packs.find(x => x.n === n); return pk ? pk.price : n * d.unit * volFactor(d.pricing, n); };
     const packs = d.packs.map((pk, i) => {
       const n = pk.n, on = !prem && !useCustom && st.sel === n;
-      return { label: F.money(n), price: F.money(pk.price), stars: sizes[n] || [18], hit: n === 500, delay: (-i * 0.7) + 's',
+      return { label: F.money(n), price: F.money(pk.price), stars: sizes[n] || [18], hit: n === (d.hit || 500), delay: (-i * 0.7) + 's',
         border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : '#141217', shadow: on ? SEL.shadow : 'none',
         priceColor: on ? '#FFC46B' : '#9A949E', pick() { UI.haptic('select'); self.setState({ sel: n, custom: '', prem: null }); } };
     });

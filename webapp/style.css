@@ -46,6 +46,9 @@ input[type=search]::-webkit-search-cancel-button{display:none}
 @media (prefers-reduced-motion:reduce){.scr-in,.scr-back,.scr-tab-r,.scr-tab-l,.scr-out,.g-toast,.g-sheet,.g-sheet-bg{animation:none}}
 /* в макетах контент помещался в 844px; с реальными данными список длиннее — карточки в прокручиваемых колонках не должны сжиматься */
 .scr div[style*="overflow-y: auto"] > *{flex-shrink:0}
+/* вбок прокручиваемые колонки не двигаются (фокус в поле ввода раньше сдвигал экран из-за широкого свечения) */
+.scr div[style*="overflow-y: auto"]{overflow-x:hidden;overflow-x:clip}
+#app:not(.desk) .scr > div{overflow:clip!important}
 
 /* стиль бренда: никаких заглавных из css */
 #app *,#overlay *,#tabbar *,.g-toast *{text-transform:none!important}
@@ -81,3 +84,6 @@ html.tg *::-webkit-scrollbar{display:none;width:0;height:0}
 /* блик на карточках: отдельный слой, анимация не встает на паузу */
 .scr .sh{animation-name:gShine!important;animation-play-state:running!important;transform:skewX(-20deg);will-change:left}
 @keyframes gShine{0%{left:-35%;transform:skewX(-20deg)}55%,100%{left:135%;transform:skewX(-20deg)}}
+
+/* открыта клавиатура: меню уезжает вниз, не перекрывает поле ввода */
+html.kb #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}

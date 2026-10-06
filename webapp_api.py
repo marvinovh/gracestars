@@ -241,6 +241,22 @@ async def me(request):
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm,
               balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME)
 
+_hit_cache = {"ts": 0.0, "n": 500}
+
+def hit_pack() -> int:
+    """«хит» — пакет из PACKS, который реально покупают чаще всего (разные покупатели за 90 дней, без админов), кэш 10 мин"""
+    if time.time() - _hit_cache["ts"] < 600:
+        return _hit_cache["n"]
+    adm = ",".join(str(int(a)) for a in B.ADMIN_IDS) or "0"
+    for days in (90, 3650):
+        rows = qa(f"SELECT stars, COUNT(DISTINCT user_id), COUNT(*) FROM transactions WHERE stars IN ({','.join(map(str, PACKS))}) "
+                  f"AND user_id NOT IN ({adm}) AND created_at > ? GROUP BY stars", (int(time.time()) - days * 86400,))
+        if rows:
+            _hit_cache["n"] = max(rows, key=lambda r: (r[1], r[2], -r[0]))[0]
+            break
+    _hit_cache["ts"] = time.time()
+    return _hit_cache["n"]
+
 async def shop(request):
     uid = uid_of(request)
     unit = await B.get_unit_price(uid)
@@ -257,7 +273,7 @@ async def shop(request):
         prem.append({"m": m, "price": p})
     fl = B.flash_best(uid)
     row = B.get_user(uid)
-    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem,
+    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -1239,6 +1255,8 @@ async def headers_mw(request, handler):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     if request.path.startswith(("/js/", "/screens/", "/style.css")):
         resp.headers["Cache-Control"] = "no-cache"
+    elif request.path.startswith(("/assets/", "/vendor/")):
+        resp.headers["Cache-Control"] = "public, max-age=21600, stale-while-revalidate=86400"  # картинки, шрифты, видео баннера
     return resp
 
 def make_app() -> web.Application:
