@@ -735,6 +735,7 @@ async def admin_summary(request):
         price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,
+        bot_stars=await bot_star_balance(), stars_low=B.LOW_STARS_LIMIT,
         problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
                    "reason": o["reason"] or ("выдача не завершилась" if o["status"] != "failed" else "fragment отказал"), "ago": B.humanize_sec(time.time() - o["paid_at"])} for o in problems],
         funnel7=(fc["paid"] / fc["start"] * 100) if fc.get("start") else 0,
@@ -746,6 +747,17 @@ async def admin_summary(request):
 
 
 # ---------------------------------------------------------------- админка: воронка, выдача
+
+_bs_cache = {"ts": 0.0, "n": None}
+
+async def bot_star_balance():
+    """звезды самого бота (для подарков-мишек), кэш 60 с; None — не удалось получить"""
+    if time.time() - _bs_cache["ts"] < 60:
+        return _bs_cache["n"]
+    res, err = await B.tg_api("getMyStarBalance", {})
+    if res is not None and not err:
+        _bs_cache.update(ts=time.time(), n=int(res.get("amount", 0)))
+    return _bs_cache["n"]
 
 async def admin_funnel(request):
     p = request.query.get("p", "7")

@@ -21,6 +21,13 @@ function sidebarVals() {
     sbWallet: F.num(d.wallet || 0, 1), sbWalletPct: Math.min(100, run == null ? 100 : run / 30 * 100).toFixed(0) + '%',
     sbRunway: run == null ? 'продаж за неделю нет' : 'запаса ~' + Math.round(run) + ' ' + F.plural(Math.round(run), 'день', 'дня', 'дней'),
     sbRunColor: run == null ? '#9A949E' : run < 3 ? '#FF8A84' : run < 10 ? '#FFB340' : '#4CE06A',
+    ...(() => {
+      const n = d.bot_stars, low = d.stars_low || 50, ok = n != null && n >= low;
+      const fg = n == null ? '#9A949E' : ok ? '#4CE06A' : '#FF8A84';
+      return { sbStars: n == null ? '—' : F.int(n), sbStarsPct: n == null ? '0%' : Math.min(100, n / (low * 4) * 100).toFixed(0) + '%', sbGiftFg: fg,
+        sbGiftDot: n == null ? '#6F6A73' : ok ? '#32D74B' : '#FF453A', sbGiftStatus: n == null ? 'Баланс неизвестен' : ok ? 'Подарки выдаются' : 'Мало звёзд',
+        sbGiftSub: n == null ? 'не удалось получить баланс' : ok ? 'порог оповещения ' + F.int(low) + ' ★' : 'пополните — мишки не выдадутся' };
+    })(),
     sbInitial: F.initial(name), sbName: name.charAt(0) === '@' ? F.uname(name) : name,
     async logout() { if (await UI.confirm('Выйти из админки?')) App.logout(); },
     sbRefAnim: G.refreshing ? 'g-rot .8s linear infinite' : 'none', sbRefText: G.refreshing ? 'Обновляем…' : 'Обновить',
