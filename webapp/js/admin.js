@@ -204,7 +204,7 @@ class AdminClients extends Screen {
   renderVals() {
     const self = this, st = this.state, d = this.d, q = st.q.toLowerCase().replace('@', '').trim();
     let rows = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0);
-    if (st.sort === 'new') rows = rows.slice().sort((a, b) => b.since - a.since);
+    rows = rows.slice().sort(st.sort === 'new' ? (a, b) => (b.since - a.since) || (b.id - a.id) : (a, b) => (b.spent - a.spent) || (b.orders - a.orders));
     const F_ = [['all', 'Все'], ['top', 'Топ'], ['susp', 'Подозрительные']];
     return {
       totalText: F.int(d.total) + ' всего',

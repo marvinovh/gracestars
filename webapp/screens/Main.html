@@ -41,8 +41,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </a>
 
 <div style="display: flex; flex-direction: column; gap: 12px">
-<div style="display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px">
-<h2 style="margin: 0; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 0.02em">Выберите пакет</h2>
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 0 4px">
+<span style="display: flex; align-items: center; gap: 8px; min-width: 0"><h2 style="margin: 0; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 0.02em">Выберите пакет</h2>
+<template data-if="hasDisc"><span title="{{discTitle}}" style="height: 22px; padding: 0 8px; border-radius: 11px; background: linear-gradient(135deg, #32D74B, #23A93A); color: #04210A; font-size: 12px; font-weight: 800; display: flex; align-items: center; white-space: nowrap; box-shadow: 0 4px 14px rgba(50,215,75,0.35)">−{{discPct}}%</span></template></span>
 <span style="font-size: 13px; color: #9A949E">{{rangeText}}</span>
 </div>
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">

@@ -94,3 +94,13 @@ html.kb #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-e
 @keyframes g-rot{to{transform:rotate(360deg)}}
 /* десктоп-админка: боковая панель закреплена — меню и «обновить» всегда на экране */
 @media (min-width:900px){#app.desk .scr aside{position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;scrollbar-width:none}}
+/* ползунки: фирменный вид (input{appearance:none} выше сбрасывал их в белый прямоугольник) */
+input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;height:28px;margin:0;cursor:pointer}
+input[type=range]:focus{outline:none}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:#2A2630}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:#2A2630}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:linear-gradient(90deg,#FF8C27,#FCB825)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:24px;height:24px;margin-top:-9px;border-radius:12px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 4px 12px rgba(255,140,39,0.5),inset 0 1px 0 rgba(255,255,255,0.5)}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:12px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 4px 12px rgba(255,140,39,0.5)}
+/* открыто окно поверх экрана (шторка внутри экрана или общая) — меню прячется и не закрывает кнопки */
+#app:has(.scr:not(.scr-out) div[style*="position: absolute; inset: 0; z-index:"][style*="background: rgba(0,0,0"]) #tabbar,html:has(.g-sheet-bg) #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}

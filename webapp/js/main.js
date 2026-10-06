@@ -86,7 +86,7 @@ const TabBar = {
   build(group, force) {
     const set = TABSETS[group].filter(t => t[3] !== 'admin' || (G.me && G.me.is_admin));
     if (!force && this.group === group && this.items.length === set.length) return;
-    this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1; this.drag = null;
+    this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1; this.hover = -1; this.drag = null;
     this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px;opacity:0"></span>' + set.map((t, i) =>
       '<div role="tab" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
       '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICON[t[2]] + '</svg><span>' + t[1] + '</span></div>').join('');
@@ -98,11 +98,11 @@ const TabBar = {
   maxX() { return this.xOf(this.items.length - 1); },
   near(x) { return Math.max(0, Math.min(this.items.length - 1, Math.round((x - 4) / (this.w + 2)))); },
   hit(px) { return Math.max(0, Math.min(this.items.length - 1, Math.floor((px - 4) / (this.w + 2)))); },
-  mark(i) { if (i === this.hover) return; this.hover = i; this.el.querySelectorAll('.lg-tab').forEach((a, k) => a.classList.toggle('on', k === i)); },
+  mark(i, force) { if (i === this.hover && !force) return; this.hover = i; this.el.querySelectorAll('.lg-tab').forEach((a, k) => a.classList.toggle('on', k === i)); },
   select(i, animate) {
     if (!this.lens) return;
     const first = this.idx < 0;
-    this.idx = i; this.mark(i);
+    this.idx = i; this.mark(i, true);
     this.lens.style.opacity = i < 0 ? '0' : '1';
     if (i < 0) return;
     if (first || !animate) Spring.jump(this.xOf(i)); else Spring.to(this.xOf(i), 380);

@@ -57,6 +57,7 @@ class MainScreen extends Screen {
       toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
       who: isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе',
+      hasDisc: d.discount > 0, discPct: F.num(d.discount), discTitle: 'скидка' + (d.discount_src ? ' · ' + d.discount_src : ''),
       prems, buyText: st.busy ? 'Оформляем…' : 'Купить ' + (prem ? 'Premium ' + prem + ' мес' : F.money(stars) + ' ★'),
       buyOp: st.busy ? '0.7' : '1', total: prem && !PP[prem] ? '…' : F.money(total),
       async buy() {
@@ -239,6 +240,8 @@ const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'V
 class RouletteScreen extends Screen {
   constructor(p) { super(p); this.state = { seq: this.makeSeq(null), pos: 5, anim: false, phase: 'ready', res: null }; }
   async load() { this.d = await api('/roulette'); this.every(30000, () => this.refresh()); this.tickLeft(); }
+  // вернулся из канала — проверяем подписку сразу и еще пару раз
+  waitSub() { [1500, 4000, 8000].forEach(ms => this.later(ms, () => this.refresh())); }
   async refresh() { if (this.state.phase === 'spinning') return; try { this.d = await api('/roulette'); App.schedule(); } catch (e) { } }
   tickLeft() { this.every(1000, () => { if (this.d && this.d.free_in > 0) { this.d.free_in--; if (this.d.free_in === 0) this.d.free = true; App.schedule(); } }); }
   makeSeq(target) {
@@ -306,12 +309,12 @@ class RouletteScreen extends Screen {
       hasResult: st.phase === 'done' && !!res,
       resLabel: res ? (res.label === 'VPN LTE' ? 'LTE' : res.label) : '', resTitle: res ? res.title : '', resText: res ? res.text : '',
       resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
-      canSpin, disabled: !canSpin, btnText,
-      btnBg: canSpin ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin ? '#1A0E00' : '#9A949E',
-      btnShadow: canSpin ? '0 14px 36px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)' : 'none',
+      canSpin, disabled: !canSpin && d.sub, btnText,
+      btnBg: canSpin || !d.sub ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin || !d.sub ? '#1A0E00' : '#9A949E',
+      btnShadow: canSpin || !d.sub ? '0 14px 36px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)' : 'none',
       freeTxt: d.free ? 'доступен' : 'через ' + F.left(d.free_in), bonus: d.bonus, prizes,
       async spin() {
-        if (!canSpin) { if (!d.sub) UI.open(d.channel_url); return; }
+        if (!canSpin) { if (!d.sub) { UI.haptic('light'); UI.open(d.channel_url); self.waitSub(); } return; }
         Sfx.init();
         UI.haptic('heavy');
         self.setState({ phase: 'spinning', res: null, anim: false, pos: 5, seq: self.makeSeq(null) });
