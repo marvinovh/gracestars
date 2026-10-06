@@ -268,7 +268,7 @@ class RouletteScreen extends Screen {
       const idx = Math.floor((175 - m.m41) / 70);
       if (last !== null && idx !== last) {
         const dt = now - lastT; lastT = now;
-        Sfx.tick(Math.min(1, 60 / Math.max(dt, 16)));
+        Sfx.tick(Math.min(1, 60 / Math.max(dt, 16)), idx);
         if (dt > 45) UI.haptic('select');
       }
       last = idx;
