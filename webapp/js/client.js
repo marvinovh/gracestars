@@ -207,10 +207,27 @@ class DoneScreen extends Screen {
   }
 }
 
+const ACH_ICON = {"bag": "<path d=\"M6 8h12l1 12H5z\"/><path d=\"M9 8V6a3 3 0 0 1 6 0v2\"/>", "star": "<path d=\"M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z\"/>", "people": "<circle cx=\"9\" cy=\"8.5\" r=\"3.5\"/><path d=\"M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5\"/><circle cx=\"17\" cy=\"9\" r=\"2.6\"/><path d=\"M17 14.5c2.3 0 4 1.4 4.6 4\"/>", "dice": "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"4\"/><circle cx=\"9\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"12\" cy=\"12\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"9\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/>", "shield": "<path d=\"M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z\"/><path d=\"M9 12l2 2 4-4\"/>"};
 class ProfileScreen extends Screen {
   async load() { this.d = await api('/profile'); }
+  /* подробности достижения: прогресс, приз, кнопка «забрать» когда выполнено */
+  async showAch(a) {
+    const pct = Math.min(100, a.cur / a.goal * 100), st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
+    const icon = '<div style="align-self:center;width:72px;height:72px;border-radius:24px;display:flex;align-items:center;justify-content:center;background:' + (st === 'locked' ? '#221F26' : st === 'claimed' ? 'rgba(50,215,75,0.14)' : 'linear-gradient(135deg,#FF8C27,#FCB825)') + ';color:' + (st === 'locked' ? '#6F6A73' : st === 'claimed' ? '#4CE06A' : '#1A0E00') + '"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + ACH_ICON[a.icon] + '</svg></div>';
+    const bar = '<div style="display:flex;flex-direction:column;gap:6px"><div style="display:flex;justify-content:space-between;font-size:14px"><span style="color:#9A949E">прогресс</span><b>' + a.cur + ' / ' + F.int(a.goal) + ' ' + F.esc(a.unit) + '</b></div><div style="height:8px;border-radius:4px;background:#221F26;overflow:hidden"><div style="height:100%;width:' + pct + '%;border-radius:4px;background:linear-gradient(90deg,#FF8C27,#FCB825)"></div></div></div>';
+    const prize = '<div style="border-radius:16px;background:#1D1A21;border:0.5px solid rgba(255,165,58,0.3);padding:12px 14px;display:flex;flex-direction:column;gap:3px"><span style="font-size:12px;color:#9A949E">награда</span><span style="font-size:16px;font-weight:700;color:#FFC46B">' + F.esc(a.prize) + '</span></div>';
+    const res = await UI.sheet({ title: a.title, text: a.desc, html: icon + bar + prize,
+      action: st === 'ready' ? 'забрать награду' : null });
+    if (!res || st !== 'ready') return;
+    try {
+      const r = await api('/achievements/claim', { body: { key: a.key } });
+      this.d.achievements = r.achievements; UI.haptic('success');
+      UI.toast('награда получена: ' + r.prize); if (r.note) setTimeout(() => UI.toast(r.note), 2300);
+      App.schedule();
+    } catch (e) { UI.err(e); }
+  }
   renderVals() {
-    const d = this.d;
+    const self = this, d = this.d;
     const name = d.first_name || (d.username ? '@' + d.username : 'вы');
     const streak = d.streak || 0;
     const bars = []; for (let i = 0; i < d.disc_days; i++) bars.push({ bg: i < streak ? 'linear-gradient(90deg, #FF8C27, #FCB825)' : '#221F26' });
@@ -231,6 +248,20 @@ class ProfileScreen extends Screen {
     });
     return {
       isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
+      achs: (d.achievements || []).map(a => {
+        const st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
+        const ic = { ['i_' + a.icon]: true };
+        return Object.assign({ title: a.title, ready: st === 'ready',
+          prog: st === 'claimed' ? '✓ получено' : st === 'ready' ? 'забрать' : a.cur + ' / ' + F.int(a.goal),
+          progColor: st === 'claimed' ? '#4CE06A' : st === 'ready' ? '#FFC46B' : '#9A949E',
+          border: st === 'ready' ? '#FF9F30' : st === 'claimed' ? 'rgba(50,215,75,0.3)' : 'rgba(255,255,255,0.06)',
+          bg: st === 'ready' ? 'linear-gradient(165deg, rgba(255,140,39,0.22), #141217 70%)' : '#141217',
+          shadow: st === 'ready' ? '0 10px 28px rgba(255,140,39,0.25)' : 'none',
+          iconBg: st === 'locked' ? '#221F26' : st === 'claimed' ? 'rgba(50,215,75,0.14)' : 'linear-gradient(135deg, #FF8C27, #FCB825)',
+          iconFg: st === 'locked' ? '#6F6A73' : st === 'claimed' ? '#4CE06A' : '#1A0E00',
+          open() { UI.haptic('select'); self.showAch(a); } }, ic);
+      }),
+      achDone: (d.achievements || []).filter(a => a.claimed).length + ' / ' + (d.achievements || []).length,
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],

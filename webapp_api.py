@@ -43,6 +43,7 @@ def qc(sql, args=()):
 
 def init_tables():
     qc("CREATE TABLE IF NOT EXISTS web_sessions (token TEXT PRIMARY KEY, user_id INTEGER, created_at INTEGER, expires_at INTEGER)")
+    qc("CREATE TABLE IF NOT EXISTS user_achievements (user_id INTEGER, key TEXT, claimed_at INTEGER, PRIMARY KEY (user_id, key))")
     qc("CREATE TABLE IF NOT EXISTS web_logins (nonce TEXT PRIMARY KEY, created_at INTEGER, user_id INTEGER, token TEXT)")
     cols = [r[1] for r in B.db_query("PRAGMA table_info(web_logins)", fetchall=True)]
     for c in ("ip", "ua"):
@@ -561,6 +562,65 @@ def _when(ts) -> str:
     months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
     return f"{d.day} {months[d.month - 1]}"
 
+# достижения: ключ, название (одно слово), иконка, цель, метрика, награда, описание
+ACHIEVEMENTS = [
+    {"key": "buyer", "title": "Покупатель", "icon": "bag", "goal": 10, "unit": "заказов", "metric": "orders", "reward": ("spin", 1),
+     "desc": "Сделайте 10 заказов — звёзд или Premium."},
+    {"key": "stars", "title": "Звёздный", "icon": "star", "goal": 1000, "unit": "звёзд", "metric": "stars", "reward": ("discount", 5),
+     "desc": "Купите суммарно 1 000 звёзд."},
+    {"key": "friends", "title": "Друзья", "icon": "people", "goal": 5, "unit": "друзей", "metric": "friends", "reward": ("spin", 2),
+     "desc": "Пригласите 5 друзей по своей реферальной ссылке."},
+    {"key": "lucky", "title": "Везунчик", "icon": "dice", "goal": 10, "unit": "спинов", "metric": "spins", "reward": ("spin", 1),
+     "desc": "Прокрутите ежедневную рулетку 10 раз."},
+    {"key": "veteran", "title": "Ветеран", "icon": "shield", "goal": 30, "unit": "дней", "metric": "days", "reward": ("discount", 3),
+     "desc": "Будьте с нами 30 дней."},
+]
+
+def _reward_text(kind, val) -> str:
+    if kind == "spin":
+        return f"{val} бонусный спин рулетки" if val == 1 else f"{val} бонусных спина рулетки"
+    return f"скидка {val}% на {B.DISCOUNT_TTL_DAYS} {'день' if B.DISCOUNT_TTL_DAYS == 1 else 'дня' if B.DISCOUNT_TTL_DAYS < 5 else 'дней'}"
+
+def achievements_for(uid: int) -> list:
+    u = q1("SELECT orders_count, stars_bought, referrals_count, created_at FROM users WHERE user_id = ?", (uid,)) or (0, 0, 0, None)
+    spins = q1("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,))[0]
+    days = int((time.time() - u[3]) / 86400) if u[3] else 0
+    cur = {"orders": u[0] or 0, "stars": u[1] or 0, "friends": u[2] or 0, "spins": spins, "days": days}
+    claimed = {r[0] for r in qa("SELECT key FROM user_achievements WHERE user_id = ?", (uid,))}
+    out = []
+    for a in ACHIEVEMENTS:
+        c = min(a["goal"], int(cur[a["metric"]]))
+        out.append({"key": a["key"], "title": a["title"], "icon": a["icon"], "goal": a["goal"], "cur": c, "unit": a["unit"], "desc": a["desc"],
+                    "prize": _reward_text(*a["reward"]), "done": c >= a["goal"], "claimed": a["key"] in claimed})
+    return out
+
+async def achievement_claim(request):
+    uid = uid_of(request)
+    data = await body(request)
+    a = next((x for x in ACHIEVEMENTS if x["key"] == data.get("key")), None)
+    if not a:
+        return err("достижение не найдено")
+    cur = next(x for x in achievements_for(uid) if x["key"] == a["key"])
+    if not cur["done"]:
+        return err("достижение ещё не выполнено")
+    if q1("SELECT 1 FROM user_achievements WHERE user_id = ? AND key = ?", (uid, a["key"])):
+        return err("награда уже получена")
+    qc("INSERT OR IGNORE INTO user_achievements (user_id, key, claimed_at) VALUES (?, ?, ?)", (uid, a["key"], int(time.time())))
+    kind, val = a["reward"]
+    note = ""
+    if kind == "spin":
+        qc("UPDATE users SET bonus_spins = bonus_spins + ? WHERE user_id = ?", (val, uid))
+    else:
+        total, new = B.grant_discount(uid, val, f"достижение «{a['title'].lower()}»")
+        if not new:   # награда не потрачена — оставляем ее на потом
+            qc("DELETE FROM user_achievements WHERE user_id = ? AND key = ?", (uid, a["key"]))
+            return err(f"сейчас уже действует скидка {total:g}% — заберите награду, когда она закончится")
+    try:
+        await B.log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> достижение «{a['title'].lower()}»: пользователь {uid} получил награду — {_reward_text(kind, val)}", B.TOPIC_MAIN)
+    except Exception:
+        pass
+    return ok(achievements=achievements_for(uid), prize=_reward_text(kind, val), note=note)
+
 async def profile(request):
     uid = uid_of(request)
     u = request["user"]
@@ -591,7 +651,7 @@ async def profile(request):
                       "when": _when(it["ts"]), "st": st, "kind": it["kind"], "tx": it.get("tx")})
     streak = B.current_streak(uid)
     return ok(first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
-              balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
+              achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL,
               support_url="https://t.me/gracebot_support")
 
@@ -1316,6 +1376,7 @@ def make_app() -> web.Application:
     r.add_post("/api/pay", U(pay))
     r.add_get("/api/order/{ref}", U(order_status))
     r.add_get("/api/review/offer", U(review_offer_api))
+    r.add_post("/api/achievements/claim", U(achievement_claim))
     r.add_post("/api/review", U(review_rate_api))
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
