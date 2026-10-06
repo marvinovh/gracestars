@@ -2161,7 +2161,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
                 await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
-                asyncio.create_task(ask_review(user_id, chat_id or user_id))
+                asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
                 log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
                             + via_line(order_via(oid))
@@ -3556,7 +3556,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
-        asyncio.create_task(ask_review(buyer_id))
+        asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
         log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
                     + via_line("miniapp" if event is None else "bot")
@@ -3730,7 +3730,7 @@ async def execute_premium_delivery(event, data: dict, buyer_id: int, price: floa
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     if ok:
         sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса", "miniapp" if event is None else "bot")
-        asyncio.create_task(ask_review(buyer_id))
+        asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         return await render_screen(event, premium_done_text(months, recipient, sec), kb)
     u = get_user(buyer_id)
     who = f"id: {buyer_id} / {html.escape(str(u[1])) if u and u[1] else 'без юзернейма'}"
@@ -3757,7 +3757,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
         sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid))
         db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
         await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
-        asyncio.create_task(ask_review(user_id, chat_id or user_id))
+        asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
         logging.info(f"⏱ заказ premium #{oid}: от оплаты до выдачи {sec:.1f} с")
     else:
         u = get_user(user_id)
@@ -3989,8 +3989,60 @@ def _review_item(tx_id: int) -> str:
 def _rating_kb(tx_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{n} ★", callback_data=f"rv_{tx_id}_{n}") for n in range(1, 6)]])
 
-async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.5):
-    """после успешной выдачи — отдельное сообщение с оценкой (не чаще раза в REVIEW_ASK_GAP)"""
+def review_offer(user_id: int):
+    """оценка в мини-аппе: id транзакции, которую можно оценить сейчас (None — не надо спрашивать).
+    повторный вызов для той же покупки возвращает тот же id, пока человек не поставил оценку"""
+    tx = db_query("SELECT MAX(id) FROM transactions WHERE user_id = ?", (user_id,), fetchone=True)[0]
+    if not tx:
+        return None
+    row = db_query("SELECT rating FROM reviews WHERE user_id = ? AND tx_id = ?", (user_id, tx), fetchone=True)
+    if row is not None:
+        return tx if not row[0] else None
+    last = db_query("SELECT MAX(created_at) FROM reviews WHERE user_id = ?", (user_id,), fetchone=True)[0]
+    if last and time.time() - last < REVIEW_ASK_GAP:
+        return None
+    db_query("INSERT OR IGNORE INTO reviews (user_id, tx_id, created_at) VALUES (?, ?, ?)", (user_id, tx, int(time.time())), commit=True)
+    return tx
+
+async def rate_tx(user_id: int, tx: int, n: int):
+    """сохранить оценку (мини-апп): те же записи в лог продажи и алерт на плохую оценку, что и в боте. возвращает текст ошибки или None"""
+    row = db_query("SELECT id, user_id, rating FROM reviews WHERE tx_id = ?", (tx,), fetchone=True)
+    if not row or row[1] != user_id:
+        return "эта оценка недоступна"
+    if row[2]:
+        return "вы уже оценили эту покупку"
+    if n not in (1, 2, 3, 4, 5):
+        return "оценка — от 1 до 5"
+    db_query("UPDATE reviews SET rating = ?, rated_at = ? WHERE id = ?", (n, int(time.time()), row[0]), commit=True)
+    _rev_cache["ts"] = 0.0
+    stars_line = "★" * n + "☆" * (5 - n)
+    u = get_user(user_id)
+    who = f"{user_id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
+    await append_purchase_log(tx, f"\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5), мини-апп")
+    if n <= 3:
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch низкая оценка {n}/5 от {who}\nпокупка: {_review_item(tx)}", TOPIC_MAIN)
+    return None
+
+async def review_text_set(user_id: int, tx: int, txt: str):
+    row = db_query("SELECT id, user_id, rating FROM reviews WHERE tx_id = ?", (tx,), fetchone=True)
+    txt = (txt or "").strip()[:500]
+    if not row or row[1] != user_id or not row[2]:
+        return "отзыв недоступен"
+    if not txt:
+        return "напишите хотя бы пару слов"
+    db_query("UPDATE reviews SET text = ? WHERE id = ?", (txt, row[0]), commit=True)
+    u = get_user(user_id)
+    who = f"{user_id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
+    await append_purchase_log(tx, f"\n<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв:<blockquote>{html.escape(txt)}</blockquote>")
+    if row[2] <= 3:
+        await log_to_group(f"<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв {row[2]}/5 от {who}:\n<blockquote>{html.escape(txt)}</blockquote>покупка: {_review_item(tx)}", TOPIC_MAIN)
+    return None
+
+async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.5, via: str = "bot"):
+    """после успешной выдачи — отдельное сообщение с оценкой (не чаще раза в REVIEW_ASK_GAP).
+    покупки из мини-аппа не спрашиваем в чате: оценку человек ставит на экране «готово» в самом мини-аппе (review_offer)"""
+    if via == "miniapp":
+        return
     try:
         await asyncio.sleep(delay)
         last = db_query("SELECT MAX(created_at) FROM reviews WHERE user_id = ?", (user_id,), fetchone=True)[0]

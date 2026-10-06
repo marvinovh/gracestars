@@ -56,6 +56,26 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #FF
 <div style="padding: 0 16px 14px; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; color: #9A949E; word-break: break-all">{{txText}}</div>
 </details></template>
 
+<template data-if="rvAsk"><div style="align-self: stretch; border-radius: 22px; background: rgba(20,18,23,0.85); border: 0.5px solid rgba(255,165,58,0.25); padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center">
+<span style="font-size: 17px; font-weight: 700">как вам покупка?</span>
+<div style="display: flex; gap: 6px">
+<template data-for="rvStars" data-as="s"><button type="button" onClick="{{s.pick}}" aria-label="{{s.n}}" style="border: 0; background: transparent; padding: 4px; cursor: pointer; display: flex"><svg width="34" height="34" viewBox="0 0 24 24" style="transition: transform .25s cubic-bezier(.3,1.6,.5,1), fill .2s, filter .2s; transform: scale({{s.sc}}); filter: {{s.glow}}" fill="{{s.fill}}" stroke="{{s.stroke}}" stroke-width="1.4" stroke-linejoin="round"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg></button></template>
+</div>
+<span style="font-size: 13px; color: #9A949E">оцените от 1 до 5 — это займет секунду</span>
+</div></template>
+
+<template data-if="rvText"><div style="align-self: stretch; border-radius: 22px; background: rgba(20,18,23,0.85); border: 0.5px solid rgba(255,165,58,0.25); padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<span style="font-size: 16px; font-weight: 700; text-align: center">{{rvTitle}}</span>
+<textarea rows="3" maxlength="500" onInput="{{onRvText}}" placeholder="{{rvPh}}" style="border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 15px; padding: 12px 14px; resize: none; outline: none">{{rvVal}}</textarea>
+<div style="display: flex; gap: 8px">
+<button type="button" onClick="{{rvSkip}}" style="flex: 0 0 auto; height: 46px; padding: 0 18px; border-radius: 23px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">позже</button>
+<button type="button" onClick="{{rvSend}}" style="flex: 1; height: 46px; border-radius: 23px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{rvOp}}">{{rvBtn}}</button>
+</div>
+<template data-if="rvBad"><a href="https://t.me/gracebot_support" style="text-align: center; font-size: 14px; font-weight: 600; color: #FFA53A; text-decoration: none">написать в поддержку</a></template>
+</div></template>
+
+<template data-if="rvThanks"><div style="align-self: stretch; border-radius: 22px; background: rgba(50,215,75,0.08); border: 0.5px solid rgba(50,215,75,0.3); padding: 14px 16px; text-align: center; font-size: 15px; font-weight: 700; color: #4CE06A">{{rvThanksText}}</div></template>
+
 </div>
 
 <div style="position: relative; padding: 10px 16px 30px; display: flex; flex-direction: column; gap: 4px">

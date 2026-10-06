@@ -160,11 +160,42 @@ class CheckoutScreen extends Screen {
 }
 
 class DoneScreen extends Screen {
+  state = { rv: null };
+  async load() {
+    // покупка из мини-аппа — оценку просим здесь же, в чат ничего не приходит
+    try { const o = await api('/review/offer'); if (o.tx) this.state.rv = { tx: o.tx, phase: 'ask', rating: 0, hover: 0, text: '', busy: false }; } catch (e) { }
+  }
+  async rate(n) {
+    const rv = this.state.rv; if (!rv || rv.busy) return;
+    UI.haptic('medium'); rv.busy = true; rv.hover = n; App.schedule();
+    try { await api('/review', { body: { tx: rv.tx, rating: n } }); rv.rating = n; rv.phase = 'text'; UI.haptic('success'); }
+    catch (e) { UI.err(e); rv.hover = 0; }
+    rv.busy = false; App.schedule();
+  }
+  async sendText() {
+    const rv = this.state.rv; if (!rv || rv.busy) return;
+    if (!rv.text.trim()) return UI.toast('напишите хотя бы пару слов', 'err');
+    rv.busy = true; App.schedule();
+    try { await api('/review/text', { body: { tx: rv.tx, text: rv.text } }); rv.phase = 'done'; UI.haptic('success'); }
+    catch (e) { UI.err(e); }
+    rv.busy = false; App.schedule();
+  }
   renderVals() {
     const r = this.params.r || {};
     const prem = r.kind === 'premium';
     const meta = r.tx ? r.tx : (r.sec != null ? '' : '');
+    const self = this, rv = this.state.rv, bad = rv && rv.rating && rv.rating <= 3;
+    const shown = rv ? (rv.hover || rv.rating) : 0;
     return {
+      rvAsk: !!rv && rv.phase === 'ask', rvText: !!rv && rv.phase === 'text', rvThanks: !!rv && rv.phase === 'done',
+      rvStars: [1, 2, 3, 4, 5].map(n => ({ n, fill: n <= shown ? 'url(#gsg)' : 'none', stroke: n <= shown ? '#FFB547' : '#6F6A73', sc: n <= shown ? 1.12 : 1,
+        glow: n <= shown ? 'drop-shadow(0 4px 10px rgba(255,140,39,0.6))' : 'none', pick() { self.rate(n); } })),
+      rvTitle: bad ? 'что пошло не так? мы разберемся и ответим' : 'спасибо за оценку! хотите добавить пару слов?',
+      rvPh: bad ? 'опишите, что не получилось' : 'необязательно', rvVal: rv ? rv.text : '', rvBad: !!bad,
+      onRvText(e) { rv.text = e.target.value; },
+      rvSkip() { rv.phase = 'done'; rv.skipped = true; App.schedule(); }, rvSend() { self.sendText(); },
+      rvBtn: rv && rv.busy ? 'отправляем…' : 'отправить', rvOp: rv && rv.busy ? '0.6' : '1',
+      rvThanksText: rv && rv.skipped ? 'спасибо за оценку ' + '★'.repeat(rv.rating) + '!' : 'спасибо! отзыв сохранен',
       headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
       plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
       hasMeta: !!r.tx || r.sec != null, metaTitle: r.tx ? 'Транзакция TON' : 'Время выдачи',

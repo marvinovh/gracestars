@@ -503,6 +503,27 @@ async def order_status(request):
         return ok(**s) if s else err("не найдено", 404)
     return err("не найдено", 404)
 
+async def review_offer_api(request):
+    return ok(tx=B.review_offer(uid_of(request)))
+
+async def review_rate_api(request):
+    data = await body(request)
+    try:
+        tx, n = int(data.get("tx")), int(data.get("rating"))
+    except (TypeError, ValueError):
+        return err("некорректные данные")
+    e = await B.rate_tx(uid_of(request), tx, n)
+    return err(e) if e else ok(rating=n)
+
+async def review_text_api(request):
+    data = await body(request)
+    try:
+        tx = int(data.get("tx"))
+    except (TypeError, ValueError):
+        return err("некорректные данные")
+    e = await B.review_text_set(uid_of(request), tx, str(data.get("text") or ""))
+    return err(e) if e else ok()
+
 async def order_check(request):
     """«я оплатил — проверить»: спрашиваем платежку сразу"""
     uid = uid_of(request)
@@ -1290,6 +1311,9 @@ def make_app() -> web.Application:
     r.add_post("/api/checkout", U(checkout))
     r.add_post("/api/pay", U(pay))
     r.add_get("/api/order/{ref}", U(order_status))
+    r.add_get("/api/review/offer", U(review_offer_api))
+    r.add_post("/api/review", U(review_rate_api))
+    r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
     r.add_get("/api/profile", U(profile))
     r.add_get("/api/referrals", U(referrals))
