@@ -2,6 +2,9 @@
 'use strict';
 
 // получатель «@user» — с лимитом длины, как везде
+// аватар без фото: яркий градиент (цвет — по id, у каждого свой) с бликом
+const AV_GRAD = [['#FF6A3D', '#C2185B'], ['#7B5CFF', '#C05CFF'], ['#18B3A3', '#2F7FD8'], ['#FF4F8B', '#FF9A3C'], ['#3A8DFF', '#6C4BFF'], ['#2EC27E', '#0E8F6E']];
+function avatarBg(id) { const g = AV_GRAD[Math.abs(Number(id) || 0) % AV_GRAD.length]; return 'linear-gradient(140deg, ' + g[0] + ', ' + g[1] + ')'; }
 function shortRcpt(r) { r = String(r || ''); return r.charAt(0) === '@' ? F.uname(r) : r; }
 
 const SEL = { border: '#FF9F30', bg: 'linear-gradient(165deg, rgba(255,140,39,0.30), rgba(252,184,37,0.06) 70%)', shadow: '0 10px 30px rgba(255,140,39,0.30), inset 0 1px 0 rgba(255,220,160,0.25)' };
@@ -13,11 +16,12 @@ function volFactor(pr, n) {
 }
 
 class MainScreen extends Screen {
-  constructor(p) { super(p); this.state = { sel: 500, custom: '', to: 'self', username: '', prem: null, busy: false }; }
+  constructor(p) { super(p); this.state = { sel: null, custom: '', to: 'self', username: '', prem: null, busy: false }; }
   async load() { this.d = await api('/shop'); if (this.d.premium.some(p => !p.price)) this.reloadSoon(); }
   reloadSoon() { if (this._rl) return; this._rl = this.later(2500, async () => { this._rl = null; try { this.d = await api('/shop'); App.schedule(); } catch (e) { } }); }
   renderVals() {
     const self = this, st = this.state, d = this.d;
+    if (st.sel == null) st.sel = d.hit || 500;   // по умолчанию выбран реальный «хит»
     const customN = parseInt(String(st.custom).replace(/\D/g, ''), 10);
     const prem = st.prem;
     const useCustom = !prem && !isNaN(customN) && customN >= d.min;
@@ -191,7 +195,7 @@ class ProfileScreen extends Screen {
         iconFill: red ? '#FF6961' : 'url(#gsg)', delay: red };
     });
     return {
-      isAdmin: G.me && G.me.is_admin, initial: F.initial(name), name, handle: d.username ? F.uname(d.username) : 'без @username',
+      isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
       stars: F.int(d.stars), spent: F.money0(d.spent),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],

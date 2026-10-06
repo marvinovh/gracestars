@@ -86,4 +86,7 @@ html.tg *::-webkit-scrollbar{display:none;width:0;height:0}
 @keyframes gShine{0%{left:-35%;transform:skewX(-20deg)}55%,100%{left:135%;transform:skewX(-20deg)}}
 
 /* открыта клавиатура: меню уезжает вниз, не перекрывает поле ввода */
+/* кнопка «купить» на главной опускается к клавиатуре (меню спрятано) */
+.scr div[style*="bottom: 100px"]{transition:bottom .3s cubic-bezier(.22,1,.36,1)}
+html.kb .scr div[style*="bottom: 100px"]{bottom:12px!important}
 html.kb #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}
