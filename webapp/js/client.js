@@ -229,7 +229,7 @@ class ProfileScreen extends Screen {
     });
     return {
       isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
-      stars: F.int(d.stars), spent: F.money0(d.spent),
+      stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
       orders, noOrders: !orders.length, ordersCount: orders.length + ' ' + F.plural(orders.length, 'заказ', 'заказа', 'заказов'),
