@@ -207,7 +207,7 @@ class DoneScreen extends Screen {
   }
 }
 
-const ACH_ICON = {"bag": "<path d=\"M6 8h12l1 12H5z\"/><path d=\"M9 8V6a3 3 0 0 1 6 0v2\"/>", "star": "<path d=\"M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z\"/>", "people": "<circle cx=\"9\" cy=\"8.5\" r=\"3.5\"/><path d=\"M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5\"/><circle cx=\"17\" cy=\"9\" r=\"2.6\"/><path d=\"M17 14.5c2.3 0 4 1.4 4.6 4\"/>", "dice": "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"4\"/><circle cx=\"9\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"12\" cy=\"12\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"9\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/>", "shield": "<path d=\"M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z\"/><path d=\"M9 12l2 2 4-4\"/>"};
+const ACH_ICON = {"bag": "<path d=\"M6 8h12l1 12H5z\"/><path d=\"M9 8V6a3 3 0 0 1 6 0v2\"/>", "star": "<path d=\"M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z\"/>", "people": "<circle cx=\"9\" cy=\"8.5\" r=\"3.5\"/><path d=\"M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5\"/><circle cx=\"17\" cy=\"9\" r=\"2.6\"/><path d=\"M17 14.5c2.3 0 4 1.4 4.6 4\"/>", "dice": "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"4\"/><circle cx=\"9\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"12\" cy=\"12\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"9\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/>", "shield": "<path d=\"M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z\"/><path d=\"M9 12l2 2 4-4\"/>", "crown": "<path d=\"M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z\"/>", "gift": "<rect x=\"3\" y=\"8\" width=\"18\" height=\"5\" rx=\"1.5\"/><path d=\"M12 8v13M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6\"/><path d=\"M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5\"/>", "chat": "<path d=\"M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z\"/><path d=\"M8.5 11.5h7M8.5 14.5h4\"/>", "moon": "<path d=\"M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z\"/>", "coin": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M14.5 8.5h-3.2a1.8 1.8 0 0 0 0 3.6h1.4a1.8 1.8 0 0 1 0 3.6H9.5M12 7v1.5M12 15.7V17\"/>"};
 class ProfileScreen extends Screen {
   async load() { this.d = await api('/profile'); }
   /* подробности достижения: прогресс, приз, кнопка «забрать» когда выполнено */
@@ -248,10 +248,10 @@ class ProfileScreen extends Screen {
     });
     return {
       isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
-      achs: (d.achievements || []).map(a => {
+      achs: (d.achievements || []).map((a, ai, arr) => {
         const st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
         const ic = { ['i_' + a.icon]: true };
-        return Object.assign({ title: a.title, ready: st === 'ready',
+        return Object.assign({ title: a.title, ready: st === 'ready', col: (arr.length % 3 === 1 && ai === arr.length - 1) ? '2' : 'auto',
           prog: st === 'claimed' ? '✓ получено' : st === 'ready' ? 'забрать' : a.cur + ' / ' + F.int(a.goal),
           progColor: st === 'claimed' ? '#4CE06A' : st === 'ready' ? '#FFC46B' : '#9A949E',
           border: st === 'ready' ? '#FF9F30' : st === 'claimed' ? 'rgba(50,215,75,0.3)' : 'rgba(255,255,255,0.06)',

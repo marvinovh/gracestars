@@ -37,7 +37,10 @@ button:active{filter:brightness(.92)}
 .g-toast.out{opacity:0;transform:translate(-50%,-12px)}
 .g-sheet-bg{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,0.55);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;flex-direction:column;justify-content:flex-end;animation:fadeIn .2s both;transition:opacity .2s}
 .g-sheet{max-width:560px;width:100%;margin:0 auto;max-height:88%;overflow-y:auto;box-sizing:border-box;border-radius:28px 28px 0 0;background:#141217;border-top:0.5px solid rgba(255,190,110,0.35);box-shadow:0 -20px 60px rgba(255,140,39,0.18);padding:10px 16px calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:16px;animation:sheetUp .35s cubic-bezier(.2,.9,.3,1) both;transition:transform .25s}
-.g-sheet.out{transform:translateY(100%)}
+.g-sheet-bg.closing{animation:fadeOut .34s ease forwards;pointer-events:none}
+.g-sheet.out{animation:sheetDown .34s cubic-bezier(.4,0,.2,1) forwards}
+@keyframes fadeOut{from{opacity:1}to{opacity:0}}
+@keyframes sheetDown{from{transform:translateY(0)}to{transform:translateY(100%)}}
 .g-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;animation:fadeIn .25s ease-out both}
 .g-spin{width:34px;height:34px;border-radius:50%;border:3px solid rgba(255,140,39,0.2);border-top-color:#FF8C27;animation:spinner .8s linear infinite}
 .g-mini-spin{display:inline-block;width:16px;height:16px;border-radius:50%;border:2.5px solid rgba(26,14,0,0.25);border-top-color:#1A0E00;animation:spinner .7s linear infinite;vertical-align:middle}
@@ -103,7 +106,7 @@ input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:l
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:24px;height:24px;margin-top:-9px;border-radius:12px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 4px 12px rgba(255,140,39,0.5),inset 0 1px 0 rgba(255,255,255,0.5)}
 input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:12px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 4px 12px rgba(255,140,39,0.5)}
 /* открыто окно поверх экрана (шторка внутри экрана или общая) — меню прячется и не закрывает кнопки */
-#app:has(.scr:not(.scr-out) div[style*="position: absolute; inset: 0; z-index:"][style*="background: rgba(0,0,0"]) #tabbar,html:has(.g-sheet-bg) #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}
+#app:has(.scr:not(.scr-out) div[style*="position: absolute; inset: 0; z-index:"][style*="background: rgba(0,0,0"]) #tabbar,html:has(.g-sheet-bg:not(.closing)) #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}
 
 /* баннер: появляется плавно, когда видео готово (без мигания черным кадром) */
 video[autoplay]{opacity:0;transition:opacity .7s ease}

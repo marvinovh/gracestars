@@ -574,6 +574,14 @@ ACHIEVEMENTS = [
      "desc": "Прокрутите ежедневную рулетку 10 раз."},
     {"key": "veteran", "title": "Ветеран", "icon": "shield", "goal": 30, "unit": "дней", "metric": "days", "reward": ("discount", 3),
      "desc": "Будьте с нами 30 дней."},
+    {"key": "premium", "title": "Премиум", "icon": "crown", "goal": 1, "unit": "покупка", "metric": "premium", "reward": ("spin", 2),
+     "desc": "Купите Telegram Premium хотя бы один раз."},
+    {"key": "generous", "title": "Щедрый", "icon": "gift", "goal": 3, "unit": "подарка", "metric": "gifts", "reward": ("spin", 1),
+     "desc": "Купите звёзды или Premium другим людям — 3 раза."},
+    {"key": "critic", "title": "Критик", "icon": "chat", "goal": 3, "unit": "оценки", "metric": "ratings", "reward": ("spin", 1),
+     "desc": "Оцените 3 покупки — это помогает нам становиться лучше."},
+    {"key": "rich", "title": "Богач", "icon": "coin", "goal": 5000, "unit": "₽", "metric": "spent", "reward": ("spin", 3),
+     "desc": "Потратьте у нас суммарно 5 000 ₽."},
 ]
 
 def _reward_text(kind, val) -> str:
@@ -582,10 +590,15 @@ def _reward_text(kind, val) -> str:
     return f"скидка {val}% на {B.DISCOUNT_TTL_DAYS} {'день' if B.DISCOUNT_TTL_DAYS == 1 else 'дня' if B.DISCOUNT_TTL_DAYS < 5 else 'дней'}"
 
 def achievements_for(uid: int) -> list:
-    u = q1("SELECT orders_count, stars_bought, referrals_count, created_at FROM users WHERE user_id = ?", (uid,)) or (0, 0, 0, None)
+    u = q1("SELECT orders_count, stars_bought, referrals_count, created_at, total_spent, username FROM users WHERE user_id = ?", (uid,)) or (0, 0, 0, None, 0, None)
     spins = q1("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,))[0]
     days = int((time.time() - u[3]) / 86400) if u[3] else 0
-    cur = {"orders": u[0] or 0, "stars": u[1] or 0, "friends": u[2] or 0, "spins": spins, "days": days}
+    txs = qa("SELECT created_at, recipient, COALESCE(premium_months, 0) FROM transactions WHERE user_id = ?", (uid,))
+    own = str(u[5] or "").lstrip("@").lower()
+    gifts = sum(1 for _, rc, _ in txs if own and str(rc or "").lstrip("@").lower() not in ("", own))
+    cur = {"orders": u[0] or 0, "stars": u[1] or 0, "friends": u[2] or 0, "spins": spins, "days": days,
+           "premium": sum(1 for _, _, pm in txs if pm), "gifts": gifts, "spent": int(u[4] or 0),
+           "ratings": q1("SELECT COUNT(*) FROM reviews WHERE user_id = ? AND rating IS NOT NULL", (uid,))[0]}
     claimed = {r[0] for r in qa("SELECT key FROM user_achievements WHERE user_id = ?", (uid,))}
     out = []
     for a in ACHIEVEMENTS:

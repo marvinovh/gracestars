@@ -333,9 +333,12 @@ const UI = {
       </div>`;
       lcDom(bg);
       document.getElementById('overlay').appendChild(bg);
+      let closed = false;
       const close = val => {
-        bg.querySelector('.g-sheet').classList.add('out'); bg.style.opacity = '0';
-        setTimeout(() => bg.remove(), 250);
+        if (closed) return; closed = true;
+        // плавное закрытие: окно уезжает вниз, подложка растворяется, и только потом убираем из DOM (иначе экран «моргает»)
+        bg.classList.add('closing'); bg.querySelector('.g-sheet').classList.add('out');
+        setTimeout(() => bg.remove(), 360);
         if (IN_TG && TG.BackButton) App.syncBack();
         resolve(val);
       };
