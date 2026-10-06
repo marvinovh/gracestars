@@ -104,3 +104,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;
 input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:12px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 4px 12px rgba(255,140,39,0.5)}
 /* открыто окно поверх экрана (шторка внутри экрана или общая) — меню прячется и не закрывает кнопки */
 #app:has(.scr:not(.scr-out) div[style*="position: absolute; inset: 0; z-index:"][style*="background: rgba(0,0,0"]) #tabbar,html:has(.g-sheet-bg) #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}
+
+/* баннер: появляется плавно, когда видео готово (без мигания черным кадром) */
+video[autoplay]{opacity:0;transition:opacity .7s ease}
+video[autoplay].ready{opacity:1}

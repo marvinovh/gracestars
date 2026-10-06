@@ -193,9 +193,11 @@ const App = {
     // фирменная анимация в баннере: muted-видео запускаем явно (некоторые webview не стартуют autoplay сами)
     this.el.querySelectorAll('video[autoplay]').forEach(v => {
       if (!v.canPlayType('video/mp4; codecs="avc1.42E01E"') || v.error) {   // нет кодека — показываем картинку-баннер
+        v.classList.add('ready');
         if (!v.poster) { v.poster = '/assets/banner.png'; v.style.background = '#120E0A url(/assets/banner.png) center / cover no-repeat'; }
         return;
       }
+      if (!v._rdy) { v._rdy = 1; const on = () => v.classList.add('ready'); v.addEventListener('playing', on, { once: true }); v.addEventListener('loadeddata', () => setTimeout(on, 250), { once: true }); if (!v.paused && v.readyState >= 2) on(); }
       if (v.paused) { v.muted = true; const p = v.play(); if (p && p.catch) p.catch(() => { }); }
     });
   },
