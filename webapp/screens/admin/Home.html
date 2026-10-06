@@ -45,10 +45,10 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span style="font-size: 13px; font-weight: 700; line-height: 1.2">Скорость выдачи</span>
 <span style="font-size: 12px; color: #9A949E">{{delSub}}</span>
 </a>
-<a href="{{probHref}}" style="border-radius: 18px; background: rgba(255,105,97,0.08); border: 0.5px solid rgba(255,105,97,0.35); padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-decoration: none">
-<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FF6961" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l10 18H2z" stroke-linejoin="round"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.6" fill="#FF6961"/></svg>
+<a href="{{probHref}}" style="border-radius: 18px; background: {{probBg}}; border: 0.5px solid {{probBorder}}; padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-decoration: none; transition: background .3s, border-color .3s">
+<template data-if="probOk"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></svg></template><template data-if="probBad"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FF6961" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l10 18H2z" stroke-linejoin="round"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.6" fill="#FF6961"/></svg></template>
 <span style="font-size: 13px; font-weight: 700; line-height: 1.2">Проблемные заказы</span>
-<span style="font-size: 12px; color: #FF8A84">{{probSub}}</span>
+<span style="font-size: 12px; color: {{probFg}}">{{probSub}}</span>
 </a>
 </div>
 

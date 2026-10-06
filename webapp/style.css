@@ -90,3 +90,7 @@ html.tg *::-webkit-scrollbar{display:none;width:0;height:0}
 .scr div[style*="bottom: 100px"]{transition:bottom .3s cubic-bezier(.22,1,.36,1)}
 html.kb .scr div[style*="bottom: 100px"]{bottom:12px!important}
 html.kb #tabbar{transform:translate(-50%,160%) translateZ(0);opacity:0;pointer-events:none}
+
+@keyframes g-rot{to{transform:rotate(360deg)}}
+/* десктоп-админка: боковая панель закреплена — меню и «обновить» всегда на экране */
+@media (min-width:900px){#app.desk .scr aside{position:sticky;top:0;align-self:flex-start;height:100vh;overflow-y:auto;scrollbar-width:none}}

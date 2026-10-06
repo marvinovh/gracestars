@@ -64,7 +64,7 @@ class AdminHome extends Screen {
       salesBg: d.paused ? 'rgba(255,105,97,0.14)' : 'rgba(50,215,75,0.14)', salesFg: d.paused ? '#FF8A84' : '#4CE06A', salesDot: d.paused ? '#FF453A' : '#32D74B', salesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
       profitToday: F.money0(d.profit_today), profitAll: F.money0(d.profit_all), lineD: line, areaD: line + ' L350 80 L0 80 Z',
       funnelSub: 'старт → оплата ' + F.num(d.funnel7, 1).replace(/,0$/, '') + '%', delSub: d.median24 != null ? 'медиана ' + F.sec(d.median24) : 'выдач за сутки нет',
-      probHref: prob ? 'Order.dc.html?id=' + d.problems[0].id : 'Orders.dc.html?f=failed', probSub: prob ? prob + ' ' + F.plural(prob, 'не выдан', 'не выданы', 'не выданы') : 'всё выдано',
+      probOk: !prob, probBad: !!prob, probBg: prob ? 'rgba(255,105,97,0.08)' : 'rgba(50,215,75,0.08)', probBorder: prob ? 'rgba(255,105,97,0.35)' : 'rgba(50,215,75,0.35)', probFg: prob ? '#FF8A84' : '#4CE06A', probHref: prob ? 'Order.dc.html?id=' + d.problems[0].id : 'Orders.dc.html?f=failed', probSub: prob ? prob + ' ' + F.plural(prob, 'не выдан', 'не выданы', 'не выданы') : 'всё выдано',
       users: F.int(d.users), turnover: bigRub(d.turnover), stars: F.int(d.stars_total), orders: F.int(d.orders_total), balances: F.money0(d.balances),
       subPct: Math.round(d.sub_pct) + '%', subN: F.int(d.sub_passed) + ' из ' + F.int(d.sub_total),
       price: F.num(d.price, 4), markup: F.num(d.markup),
@@ -131,6 +131,7 @@ class AdminDelivery extends Screen {
       fstat: d.f_avg != null ? 'ср. ' + F.num(d.f_avg, 1) + ' с · мед. ' + F.num(d.f_med, 1) + ' с · 95% ' + F.num(d.f_p95, 1) + ' с' : 'нет данных',
       kinds: Object.keys(d.kinds).map(k => k + ' — ' + d.kinds[k]), noKinds: !Object.keys(d.kinds).length,
       problems: d.problems, probHref: d.problems ? 'Orders.dc.html?f=failed' : 'Orders.dc.html',
+      ...(prob => ({ probOk: !prob, probBad: !!prob, probBg: prob ? 'rgba(255,105,97,0.08)' : 'rgba(50,215,75,0.08)', probBorder: prob ? 'rgba(255,105,97,0.35)' : 'rgba(50,215,75,0.35)', probFg: prob ? '#FF8A84' : '#4CE06A', probText: prob ? 'Проблемных заказов сейчас: ' + prob : 'Проблемных заказов нет — всё выдано' }))(d.problems || 0),
     };
   }
 }
@@ -141,9 +142,10 @@ class AdminOrders extends Screen {
   renderVals() {
     const self = this, f = this.state.filter, q = String(this.state.q).toLowerCase().replace('#', '').trim();
     const data = this.rows.filter(o => !q || (String(o.id) + ' ' + o.user + ' ' + o.to + ' ' + o.pid + ' ' + o.uid).toLowerCase().indexOf(q) >= 0);
+    const fcount = data.filter(dd => dd.st === 'failed').length;
     const chips = ORDER_GROUPS.map(g => {
       const on = g.key === f;
-      return { label: g.label, count: String(data.filter(dd => !g.match || g.match.indexOf(dd.st) >= 0).length), bg: on ? GRAD : '#141217', fg: on ? '#1A0E00' : '#FFFFFF',
+      return { label: g.label, count: String(data.filter(dd => !g.match || g.match.indexOf(dd.st) >= 0).length), bg: on ? GRAD : g.key === 'failed' ? (fcount ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217', fg: on ? '#1A0E00' : g.key === 'failed' ? (fcount ? '#FF8A84' : '#4CE06A') : '#FFFFFF',
         pick() { if (self.moved) { self.moved = false; return; } UI.haptic('select'); self.setState({ filter: g.key }); } };
     });
     const cur = ORDER_GROUPS.find(g => g.key === f);

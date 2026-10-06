@@ -23,6 +23,15 @@ function sidebarVals() {
     sbRunColor: run == null ? '#9A949E' : run < 3 ? '#FF8A84' : run < 10 ? '#FFB340' : '#4CE06A',
     sbInitial: F.initial(name), sbName: name.charAt(0) === '@' ? F.uname(name) : name,
     async logout() { if (await UI.confirm('Выйти из админки?')) App.logout(); },
+    sbRefAnim: G.refreshing ? 'g-rot .8s linear infinite' : 'none', sbRefText: G.refreshing ? 'Обновляем…' : 'Обновить',
+    async sbRefresh() {
+      // кнопка «обновить»: заново грузим данные текущего экрана и сайдбара, без перезагрузки страницы
+      if (G.refreshing || !App.cur) return;
+      G.refreshing = true; App.schedule();
+      const scr = App.cur;
+      try { await Promise.all([scr.load(), loadSidebar(true)]); if (scr.alive) UI.toast('данные обновлены'); } catch (e) { UI.err(e); }
+      G.refreshing = false; App.schedule();
+    },
   };
 }
 
@@ -130,9 +139,10 @@ class DeskOrders extends Screen {
     const groups = [['all', 'Все', null], ['fail', 'Проблемные', ['failed']], ['work', 'В работе', ['fulfilling', 'pending', 'paid']], ['done', 'Выданы', ['completed']], ['cancel', 'Отменены', ['canceled']]];
     const q = String(st.q).toLowerCase().replace('#', '').trim();
     const qd = this.rows.filter(o => !q || (String(o.id) + ' ' + o.user + ' ' + o.to + ' ' + o.pid + ' ' + o.uid).toLowerCase().indexOf(q) >= 0);
+    const nFail = qd.filter(o => o.st === 'failed').length;
     const chips = groups.map(g => {
       const on = g[0] === st.f;
-      return { label: g[1], count: qd.filter(o => !g[2] || g[2].indexOf(o.st) >= 0).length, bg: on ? GRAD : (g[0] === 'fail' ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (g[0] === 'fail' ? '#FF8A84' : '#FFFFFF'), cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,255,255,0.08)', pick() { self.setState({ f: g[0] }); } };
+      return { label: g[1], count: qd.filter(o => !g[2] || g[2].indexOf(o.st) >= 0).length, bg: on ? GRAD : (g[0] === 'fail' ? (nFail ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217'), fg: on ? '#1A0E00' : (g[0] === 'fail' ? (nFail ? '#FF8A84' : '#4CE06A') : '#FFFFFF'), cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,255,255,0.08)', pick() { self.setState({ f: g[0] }); } };
     });
     const cur = groups.find(g => g[0] === st.f);
     const list = qd.filter(o => !cur[2] || cur[2].indexOf(o.st) >= 0).slice(0, 200);

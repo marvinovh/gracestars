@@ -4794,6 +4794,12 @@ async def funnel_nudge_scheduler():
 
 # --- проблемные заказы: оплачено, но звезды не выданы ---
 
+def problems_btn(text: str) -> InlineKeyboardButton:
+    """кнопка «проблемные заказы»: зеленая, если проблем нет, красная — если есть"""
+    n = len(find_problem_orders())
+    return InlineKeyboardButton(text=text, callback_data="admin_problems_0", style="danger" if n else "success",
+                                icon_custom_emoji_id="5323780888750763308" if n else "5323615283401763691")
+
 PROBLEM_GRACE_SEC = 600   # заказ, оплаченный меньше 10 минут назад, еще может выдаваться
 PB_PER_PAGE = 5
 
@@ -5001,7 +5007,7 @@ async def admin_delivery(callback: types.CallbackQuery):
         return await callback.answer("нет доступа", show_alert=True)
     per = callback.data.rsplit("_", 1)[1]
     row = [InlineKeyboardButton(text=("• " if per == k else "") + v[0], callback_data=f"admin_delivery_{k}") for k, v in DELIVERY_PERIODS.items()]
-    kb = InlineKeyboardMarkup(inline_keyboard=[row, [InlineKeyboardButton(text="проблемные заказы", callback_data="admin_problems_0", icon_custom_emoji_id="5323780888750763308")],
+    kb = InlineKeyboardMarkup(inline_keyboard=[row, [problems_btn("проблемные заказы")],
                                                [InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, delivery_stats_text(per), kb)
 
@@ -5548,7 +5554,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
          InlineKeyboardButton(text="промокоды", callback_data="admin_promos", icon_custom_emoji_id="5323439980016610880")],
         [InlineKeyboardButton(text="воронка продаж", callback_data="admin_funnel_7", icon_custom_emoji_id="5323616932669203686"),
          InlineKeyboardButton(text="скорость выдачи", callback_data="admin_delivery_24", icon_custom_emoji_id="5323524165670578490")],
-        [InlineKeyboardButton(text=f"проблемные заказы ({len(find_problem_orders())})", callback_data="admin_problems_0", icon_custom_emoji_id="5323780888750763308"),
+        [problems_btn(f"проблемные заказы ({len(find_problem_orders())})"),
          InlineKeyboardButton(text="настройки", callback_data="admin_cfg", icon_custom_emoji_id="5323479888852727676")],
         [InlineKeyboardButton(text="акции", callback_data="admin_flash", icon_custom_emoji_id="5323617336396130060")],
         [InlineKeyboardButton(text="конкуренты", callback_data="admin_competitors", icon_custom_emoji_id="5323466703303126713"),
