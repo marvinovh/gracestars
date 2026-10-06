@@ -1,5 +1,5 @@
-@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Regular.woff2?v=2') format('woff2');font-weight:100 550;font-style:normal;font-display:swap}
-@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Bold.woff2?v=2') format('woff2');font-weight:551 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Regular.woff2?v=3') format('woff2');font-weight:100 550;font-style:normal;font-display:swap}
+@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Bold.woff2?v=3') format('woff2');font-weight:551 900;font-style:normal;font-display:swap}
 html,body{margin:0;padding:0;background:#08070A;color:#FFFFFF;height:100%;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
 body{font-family:'Evolventa',-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:#FFA53A}a:hover{color:#FFC46B}
