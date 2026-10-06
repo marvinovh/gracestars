@@ -1821,6 +1821,99 @@ async def surge_expiry_notice():
         _unit_price_cache["ts"] = 0.0
         await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> спрос вернулся в норму — надбавка {SURGE_PCT} п.п. к наценке снята (сейчас {get_markup_percent():g}%).", TOPIC_MAIN)
 
+def _to_float(v):
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+def _b64_to_hex(h: str) -> str:
+    try:
+        return base64.b64decode(h + "=" * (-len(h) % 4)).hex()
+    except Exception:
+        return h
+
+async def fetch_wallet_out_txs(limit: int = 30) -> list:
+    """исходящие транзакции кошелька (toncenter): [(utime, nanoton, hash_hex)], новые первыми"""
+    if not WALLET_ADDRESS:
+        return []
+    try:
+        headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://toncenter.com/api/v2/getTransactions", params={"address": WALLET_ADDRESS, "limit": limit},
+                                   headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                data = await resp.json()
+    except Exception as e:
+        logging.warning(f"fetch_wallet_out_txs: {e}")
+        return []
+    out = []
+    for t in data.get("result", []) if data.get("ok") else []:
+        outs = t.get("out_msgs") or []
+        if not outs:
+            continue
+        val = sum(int(m.get("value") or 0) for m in outs)
+        out.append((int(t["utime"]), val, _b64_to_hex(t["transaction_id"]["hash"])))
+    return out
+
+async def find_wallet_tx_hash(t_from: float, t_to: float, cost_ton: float | None = None, retries: int = 2):
+    """хэш исходящей транзакции кошелька за интервал (fragment-api не отдает transaction_hash в ответе, а сама транзакция в сети уже есть).
+    при нескольких кандидатах берем ближайшую по сумме"""
+    for attempt in range(retries + 1):
+        cands = [t for t in await fetch_wallet_out_txs() if t_from - 5 <= t[0] <= t_to + 5]
+        if cands:
+            if cost_ton:
+                cands.sort(key=lambda t: abs(t[1] / 1e9 - cost_ton))
+            return cands[0][2]
+        if attempt < retries:
+            await asyncio.sleep(1.5)
+    return None
+
+_tx_backfill_busy = False
+
+async def backfill_tx_hashes():
+    """проставляет tx_hash тем выдачам, где его нет: ближайшая по времени исходящая транзакция кошелька (за 2 мин до записи выдачи),
+    каждая транзакция сети используется один раз. смотрим последние 100 транзакций кошелька"""
+    global _tx_backfill_busy
+    if _tx_backfill_busy:
+        return 0
+    _tx_backfill_busy = True
+    try:
+        rows = db_query("SELECT id, created_at FROM transactions WHERE (tx_hash IS NULL OR tx_hash = '') AND created_at > ? ORDER BY created_at",
+                        (int(time.time()) - 30 * 86400,), fetchall=True)
+        if not rows:
+            return 0
+        wallet = await fetch_wallet_out_txs(100)
+        if not wallet:
+            return 0
+        used = {r[0] for r in db_query("SELECT tx_hash FROM transactions WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
+        done = 0
+        for tid, ts in rows:
+            if time.time() - ts < 20:
+                continue   # свежую выдачу сначала пробует определить сама выдача
+            best = None
+            for ut, val, h in wallet:
+                if h in used or not (ts - 120 <= ut <= ts + 15):
+                    continue
+                d = abs(ts - ut)
+                if best is None or d < best[0]:
+                    best = (d, h)
+            if best:
+                db_query("UPDATE transactions SET tx_hash = ? WHERE id = ?", (best[1], tid), commit=True)
+                used.add(best[1]); done += 1
+        return done
+    finally:
+        _tx_backfill_busy = False
+
+async def tx_hash_backfill_scheduler():
+    while True:
+        try:
+            n = await backfill_tx_hashes()
+            if n:
+                logging.info(f"tx_hash проставлен для {n} выдач")
+        except Exception as e:
+            logging.error(f"tx_hash_backfill: {e}")
+        await asyncio.sleep(120)
+
 async def record_star_cost(stars: int, result=None):
     """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети"""
     try:
@@ -1929,7 +2022,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
         else:
             log_fragment_attempt(True, "ok", time.time() - t_start)
             if ctx is not None:
-                ctx["tx_hash"] = getattr(result, "transaction_hash", None)
+                ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_start, time.time(), _to_float(getattr(result, "cost_ton", None)))
             asyncio.create_task(record_star_cost(clean_amount, result))
             
         return getattr(result, 'success', False)
@@ -3671,7 +3764,7 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
             return False
         log_fragment_attempt(True, "ok", time.time() - t_start)
         if ctx is not None:
-            ctx["tx_hash"] = getattr(result, "transaction_hash", None)
+            ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_call, time.time(), _to_float(getattr(result, "cost_ton", None)))
         asyncio.create_task(record_premium_cost(months, result))
         return True
     except Exception as e:
@@ -6854,6 +6947,7 @@ async def main():
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
     asyncio.create_task(sub_gate_watcher())
+    asyncio.create_task(tx_hash_backfill_scheduler())
     try:
         await webapp_api.start(sys.modules[__name__])
     except Exception as e:

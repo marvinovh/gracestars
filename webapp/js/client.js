@@ -199,6 +199,7 @@ class DoneScreen extends Screen {
       headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
       plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
       hasMeta: !!r.tx || r.sec != null, metaTitle: r.tx ? 'Транзакция TON' : 'Время выдачи',
+      txUrl: r.tx ? 'https://tonviewer.com/transaction/' + r.tx : '',
       txText: r.tx ? r.tx + (r.sec != null ? '\nвыдано за ' + F.sec(r.sec) : '') : 'выдано за ' + F.sec(r.sec),
     };
   }
