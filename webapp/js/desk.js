@@ -446,3 +446,98 @@ class DeskCompetitors extends Screen {
     });
   }
 }
+
+const TK_SEEN_KEY = 'desk_ticket_seen';
+let tkSeenMem = null, tkTimer = null;
+function tkSeen() { try { const v = localStorage.getItem(TK_SEEN_KEY); return v === null ? tkSeenMem : Number(v); } catch (e) { return tkSeenMem; } }
+function tkSetSeen(v) { tkSeenMem = v; try { localStorage.setItem(TK_SEEN_KEY, String(v)); } catch (e) { } }
+function notifySupported() { return 'Notification' in window; }
+async function ticketAlertsCheck() {
+  let s;
+  try { s = await api('/admin/tickets/state'); } catch (e) { return; }
+  const seen = tkSeen();
+  if (seen == null) { tkSetSeen(s.max_id); return; }
+  if (s.max_id <= seen) return;
+  tkSetSeen(s.max_id);
+  const t = s.latest;
+  if (!t || !notifySupported() || Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification('новое обращение · ' + t.label, { body: t.text || 'без текста', tag: 'ticket-' + t.id });
+    n.onclick = () => { window.focus(); App.go('desk/Support', { sel: t.id }); n.close(); };
+  } catch (e) { }
+}
+function startTicketAlerts() {
+  if (tkTimer) return;
+  ticketAlertsCheck();
+  tkTimer = setInterval(ticketAlertsCheck, 20000);
+}
+async function ticketNotifyAsk() {
+  if (!notifySupported()) { UI.toast('браузер не поддерживает уведомления', 'err'); return; }
+  try {
+    const p = await Notification.requestPermission();
+    if (p === 'granted') UI.toast('уведомления включены');
+    else if (p === 'denied') UI.toast('уведомления запрещены в настройках браузера', 'err');
+  } catch (e) { UI.err(e); }
+  App.schedule();
+}
+
+class DeskSupport extends Screen {
+  constructor(p) { super(p); this.state = { f: 'open', sel: p.sel ? Number(p.sel) : null }; this.cards = {}; }
+  async load() {
+    const [r] = await Promise.all([api('/admin/tickets'), loadSidebar()]);
+    this.d = r;
+    if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id;
+    if (this.state.sel != null) this.fetchCard(this.state.sel, true);
+    if (!this.polling) { this.polling = true; this.every(15000, () => this.refresh()); }
+  }
+  async refresh() {
+    try {
+      this.d = await api('/admin/tickets');
+      if (this.state.sel != null) await this.fetchCard(this.state.sel, true);
+      this.setState({});
+    } catch (e) { }
+  }
+  async fetchCard(id, force) {
+    if (!id || (this.cards[id] && !force)) return;
+    try { this.cards[id] = await api('/admin/tickets/' + id); App.schedule(); } catch (e) { }
+  }
+  pickF(f) { this.setState({ f }); }
+  async closeSel() {
+    const id = this.state.sel;
+    if (!id) return;
+    if (!(await UI.confirm('закрыть обращение? топик в группе удалится, клиент получит уведомление'))) return;
+    try { await api('/admin/tickets/' + id + '/close', { method: 'POST' }); UI.toast('обращение закрыто'); await this.load(); } catch (e) { UI.err(e); }
+  }
+  renderVals() {
+    const self = this, st = this.state, d = this.d || { rows: [] };
+    const openN = d.rows.filter(t => t.status === 'open').length;
+    const list = d.rows.filter(t => st.f === 'all' || t.status === 'open');
+    const rows = list.map(t => {
+      const on = t.id === st.sel, open = t.status === 'open';
+      const tag = !open ? ['закрыто', '#6F6A73'] : t.last_side === 'user' ? ['ждёт ответа', '#FFB340'] : ['ждём клиента', '#9A949E'];
+      const txt = (t.last_text || 'нет сообщений').replace(/\s+/g, ' ');
+      return { id: t.id, label: t.label, when: F.ago(t.last), preview: txt.length > 70 ? txt.slice(0, 70) + '…' : txt, tag: tag[0], tagFg: tag[1],
+        selBg: on ? 'rgba(255,140,39,0.08)' : '#141217', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
+        pick() { self.setState({ sel: t.id }); self.fetchCard(t.id, true); } };
+    });
+    const c = st.sel != null ? this.cards[st.sel] : null;
+    const msgs = c ? c.messages.map(m => {
+      const user = m.side === 'user';
+      return { justify: user ? 'flex-start' : 'flex-end', bg: user ? '#1D1A21' : GRAD, fg: user ? '#E6E1EA' : '#1A0E00',
+        who: user ? 'клиент' : 'поддержка', time: F.time(m.ts), text: m.text };
+    }) : [];
+    const perm = notifySupported() ? Notification.permission : 'unsupported';
+    const F_ = [['open', 'открытые · ' + F.int(openN)], ['all', 'все · ' + F.int(d.rows.length)]];
+    return Object.assign(sidebarVals(), {
+      chips: F_.map(([k, l]) => { const on = k === st.f; return { label: l, bg: on ? GRAD : '#141217', fg: on ? '#1A0E00' : '#FFFFFF', pick() { self.pickF(k); } }; }),
+      rows, hasRows: rows.length > 0, noRows: rows.length === 0,
+      hasSel: !!c, noSel: !c,
+      sLabel: c ? c.label : '', sId: c ? 'id ' + c.id : '', sCreated: c ? 'создано ' + F.date(c.created) : '',
+      sStatus: c ? (c.status === 'open' ? 'открыто' : 'закрыто') : '', sStFg: c && c.status === 'open' ? '#4CE06A' : '#9A949E',
+      sStBg: c && c.status === 'open' ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.12)',
+      canClose: !!c && c.status === 'open', msgs, hasMsgs: msgs.length > 0, noMsgs: msgs.length === 0,
+      askNotify: perm === 'default', notifyOn: perm === 'granted', notifyBlocked: perm === 'denied', notifyNA: perm === 'unsupported',
+      notifyAsk() { ticketNotifyAsk(); }, closeSel() { self.closeSel(); },
+    });
+  }
+}

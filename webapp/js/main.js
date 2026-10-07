@@ -6,13 +6,13 @@ const ROUTES = {
   'admin/Home': AdminHome, 'admin/Funnel': AdminFunnel, 'admin/Delivery': AdminDelivery, 'admin/Orders': AdminOrders, 'admin/Order': AdminOrder,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
-  'desk/Health': DeskHealth, 'desk/Competitors': DeskCompetitors,
+  'desk/Health': DeskHealth, 'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport,
 };
 const TABS = new Set(['Main', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
-  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
+  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order',
-  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
+  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']);
 const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -303,7 +303,7 @@ const App = {
     }
   },
   prefetchAll() {
-    if (G.desk) return this.prefetch(['desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
+    if (G.desk) { startTicketAlerts(); return this.prefetch(['desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']); }
     const adm = G.me && G.me.is_admin;
     Tpl.preload(['Checkout', 'Done'].concat(adm ? ['admin/Funnel', 'admin/Delivery', 'admin/Order', 'admin/User'] : []));
     this.prefetch(['Main', 'Profile', 'Roulette', 'Referrals'].concat(adm ? ['admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings'] : []));

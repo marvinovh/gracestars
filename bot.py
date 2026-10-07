@@ -7179,6 +7179,34 @@ def _ticket_label(uid: int) -> str:
 def ticket_latest(uid: int):
     return db_query("SELECT id, thread_id, status FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,), fetchone=True)
 
+def _topic_gone(e: Exception) -> bool:
+    s = str(e).lower()
+    return "thread not found" in s or "topic_id_invalid" in s or "topic not found" in s
+
+def _topic_name(label: str) -> str:
+    return f"обращение · {label}"[:128]
+
+TICKET_FIRST_REPLY = "агент поддержки уже увидел ваше сообщение и скоро ответит"
+TICKET_CLOSED_TEXT = "обращение закрыто. если вопрос остался — напишите в поддержку ещё раз, откроем новое."
+
+def _ticket_close(tid: int):
+    db_query("UPDATE tickets SET status = 'closed', last_at = ? WHERE id = ?", (int(time.time()), tid), commit=True)
+
+async def _ticket_open(uid: int, label: str, now: int):
+    try:
+        topic = await bot.create_forum_topic(LOG_GROUP_ID, _topic_name(label))
+    except Exception as e:
+        logging.error(f"ticket topic error: {e}")
+        raise TicketError("не получилось открыть обращение, попробуйте позже")
+    thread_id = topic.message_thread_id
+    tid = db_insert("INSERT INTO tickets (user_id, thread_id, status, created_at, last_at) VALUES (?, ?, 'open', ?, ?)", (uid, thread_id, now, now))
+    try:
+        await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку\n\n"
+                               f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}", message_thread_id=thread_id)
+    except Exception as e:
+        logging.error(f"ticket announce error: {e}")
+    return tid, thread_id
+
 async def ticket_send_user(uid: int, text: str):
     if not LOG_GROUP_ID:
         raise TicketError("поддержка временно недоступна")
@@ -7188,29 +7216,35 @@ async def ticket_send_user(uid: int, text: str):
         raise TicketError("слишком часто, подождите минуту")
     row = db_query("SELECT id, thread_id FROM tickets WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", (uid,), fetchone=True)
     label = _ticket_label(uid)
-    if row is None:
-        try:
-            topic = await bot.create_forum_topic(LOG_GROUP_ID, f"обращение · {label}"[:128])
-        except Exception as e:
-            logging.error(f"ticket topic error: {e}")
-            raise TicketError("не получилось открыть обращение, попробуйте позже")
-        thread_id = topic.message_thread_id
-        tid = db_insert("INSERT INTO tickets (user_id, thread_id, status, created_at, last_at) VALUES (?, ?, 'open', ?, ?)", (uid, thread_id, now, now))
-        try:
-            await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку\n\n"
-                                   f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}", message_thread_id=thread_id)
-        except Exception as e:
-            logging.error(f"ticket announce error: {e}")
-    else:
+    line = f"<b>{html.escape(label)}</b>:\n{html.escape(text)}"
+    if row is not None:
         tid, thread_id = row
-    try:
-        await bot.send_message(LOG_GROUP_ID, f"<b>{html.escape(label)}</b>:\n{html.escape(text)}", message_thread_id=thread_id)
-    except Exception as e:
-        logging.error(f"ticket send error: {e}")
-        db_query("UPDATE tickets SET status = 'closed' WHERE id = ?", (tid,), commit=True)
-        raise TicketError("обращение закрыто, отправьте сообщение ещё раз — откроем новое")
+        try:
+            await bot.send_message(LOG_GROUP_ID, line, message_thread_id=thread_id)
+        except Exception as e:
+            if not _topic_gone(e):
+                logging.error(f"ticket send error: {e}")
+                raise TicketError("не получилось отправить, попробуйте позже")
+            logging.info(f"ticket {tid}: топик удалён в группе, обращение закрыто")
+            _ticket_close(tid)
+            row = None
+    first = row is None
+    if first:
+        tid, thread_id = await _ticket_open(uid, label, now)
+        try:
+            await bot.send_message(LOG_GROUP_ID, line, message_thread_id=thread_id)
+        except Exception as e:
+            logging.error(f"ticket send error: {e}")
+            _ticket_close(tid)
+            raise TicketError("не получилось отправить, попробуйте позже")
     db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'user', ?, ?)", (tid, text, now), commit=True)
     db_query("UPDATE tickets SET last_at = ? WHERE id = ?", (now, tid), commit=True)
+    if first:
+        db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'support', ?, ?)", (tid, TICKET_FIRST_REPLY, now), commit=True)
+        try:
+            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_FIRST_REPLY}")
+        except Exception as e:
+            logging.error(f"ticket first reply error: {e}")
 
 @dp.message(F.message_thread_id.is_not(None))
 async def ticket_admin_reply(message: types.Message):
@@ -7225,10 +7259,10 @@ async def ticket_admin_reply(message: types.Message):
     tid, uid = row
     now = int(time.time())
     if text.lower() == "/закрыть":
-        db_query("UPDATE tickets SET status = 'closed', last_at = ? WHERE id = ?", (now, tid), commit=True)
+        _ticket_close(tid)
         await bot.send_message(LOG_GROUP_ID, "обращение закрыто, клиент может открыть новое", message_thread_id=message.message_thread_id)
         try:
-            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> обращение закрыто. если вопрос остался — напишите в поддержку ещё раз, откроем новое.")
+            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_CLOSED_TEXT}")
         except Exception as e:
             logging.error(f"ticket close notify error: {e}")
         return
@@ -7239,6 +7273,43 @@ async def ticket_admin_reply(message: types.Message):
     except Exception as e:
         logging.error(f"ticket deliver error: {e}")
         await bot.send_message(LOG_GROUP_ID, "не доставлено: клиент не получил сообщение (возможно, заблокировал бота)", message_thread_id=message.message_thread_id)
+
+async def ticket_close_admin(tid: int):
+    row = db_query("SELECT user_id, thread_id, status FROM tickets WHERE id = ?", (tid,), fetchone=True)
+    if row is None:
+        raise TicketError("обращение не найдено")
+    uid, thread_id, status = row
+    if status != 'open':
+        return
+    if thread_id and LOG_GROUP_ID:
+        try:
+            await bot.delete_forum_topic(LOG_GROUP_ID, thread_id)
+        except Exception as e:
+            if not _topic_gone(e):
+                logging.error(f"ticket delete topic error: {e}")
+                raise TicketError("не получилось удалить топик в группе, проверьте права бота")
+    _ticket_close(tid)
+    try:
+        await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_CLOSED_TEXT}")
+    except Exception as e:
+        logging.error(f"ticket close notify error: {e}")
+
+async def ticket_watch_scheduler():
+    await asyncio.sleep(120)
+    while True:
+        try:
+            if LOG_GROUP_ID:
+                for tid, uid, thread_id in db_query("SELECT id, user_id, thread_id FROM tickets WHERE status = 'open' AND thread_id IS NOT NULL", fetchall=True) or []:
+                    try:
+                        await bot.send_chat_action(LOG_GROUP_ID, "typing", message_thread_id=thread_id)
+                    except Exception as e:
+                        if _topic_gone(e):
+                            logging.info(f"ticket {tid}: топик удалён в группе, обращение закрыто")
+                            _ticket_close(tid)
+                    await asyncio.sleep(1)
+        except Exception as e:
+            logging.error(f"ticket_watch_scheduler error: {e}")
+        await asyncio.sleep(600)
 
 async def main():
     init_db()
@@ -7258,6 +7329,7 @@ async def main():
     asyncio.create_task(flash_sale_scheduler())
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
+    asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(gift_radar_scheduler())

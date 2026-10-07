@@ -940,6 +940,43 @@ async def admin_summary(request):
 async def admin_health(request):
     return ok(**B.health_report(limit=50))
 
+async def admin_tickets(request):
+    rows = qa("""SELECT t.id, t.user_id, t.status, t.created_at, t.last_at,
+        (SELECT COUNT(*) FROM ticket_msgs m WHERE m.ticket_id = t.id),
+        (SELECT text FROM ticket_msgs m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1),
+        (SELECT side FROM ticket_msgs m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1)
+        FROM tickets t ORDER BY (t.status = 'open') DESC, t.last_at DESC LIMIT 100""")
+    return ok(rows=[{"id": tid, "uid": uid, "label": B._ticket_label(uid), "status": st, "created": c, "last": la,
+                     "count": n, "last_text": lt or "", "last_side": ls or ""} for tid, uid, st, c, la, n, lt, ls in rows])
+
+async def admin_ticket(request):
+    tid = int(request.match_info["tid"])
+    row = qa("SELECT id, user_id, status, created_at, last_at FROM tickets WHERE id = ?", (tid,))
+    if not row:
+        return err("обращение не найдено", 404)
+    tid, uid, st, c, la = row[0]
+    msgs = qa("SELECT side, text, ts FROM ticket_msgs WHERE ticket_id = ? ORDER BY id DESC LIMIT 200", (tid,))[::-1]
+    return ok(id=tid, uid=uid, label=B._ticket_label(uid), status=st, created=c, last=la,
+              messages=[{"side": side, "text": text, "ts": ts} for side, text, ts in msgs])
+
+async def admin_ticket_close(request):
+    tid = int(request.match_info["tid"])
+    try:
+        await B.ticket_close_admin(tid)
+    except B.TicketError as e:
+        return err(str(e))
+    return ok(done=True)
+
+async def admin_tickets_state(request):
+    open_n = qa("SELECT COUNT(*) FROM tickets WHERE status = 'open'")[0][0]
+    max_id = qa("SELECT COALESCE(MAX(id), 0) FROM tickets")[0][0]
+    latest = None
+    if max_id:
+        tid, uid = qa("SELECT id, user_id FROM tickets WHERE id = ?", (max_id,))[0]
+        first = qa("SELECT text FROM ticket_msgs WHERE ticket_id = ? AND side = 'user' ORDER BY id LIMIT 1", (tid,))
+        latest = {"id": tid, "label": B._ticket_label(uid), "text": (first[0][0] if first else "")[:160]}
+    return ok(open=open_n, max_id=max_id, latest=latest)
+
 async def admin_competitors(request):
     try:
         days = int(request.query.get("days", "30"))
@@ -1595,6 +1632,10 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/funnel", A(admin_funnel))
     r.add_get("/api/admin/health", A(admin_health))
     r.add_get("/api/admin/competitors", A(admin_competitors))
+    r.add_get("/api/admin/tickets", A(admin_tickets))
+    r.add_get("/api/admin/tickets/state", A(admin_tickets_state))
+    r.add_get("/api/admin/tickets/{tid:\\d+}", A(admin_ticket))
+    r.add_post("/api/admin/tickets/{tid:\\d+}/close", A(admin_ticket_close))
     r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle))
     r.add_get("/api/admin/delivery", A(admin_delivery))
     r.add_get("/api/admin/orders", A(admin_orders))
