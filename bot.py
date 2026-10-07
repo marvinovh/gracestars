@@ -2967,23 +2967,7 @@ def take_vpn_coupon(tier: str, user_id: int):
     db_query("UPDATE vpn_coupons SET user_id = ?, used_at = ? WHERE code = ? AND user_id IS NULL", (user_id, int(time.time()), row[0]), commit=True)
     return row[0], f"{VPN_URL}?start=coupon_{row[0]}"
 
-def roulette_prize_line(ptype, val, chance) -> str:
-    if ptype == "discount":
-        return f"• <b>скидка {val:g}%</b> на покупку (шанс {chance:g}%)\n"
-    if ptype in VPN_TIERS:
-        return f"• <b>подписка <a href=\"{VPN_URL}\">richvpn</a></b> {VPN_TIERS[ptype][1]} на месяц (шанс {chance:g}%)\n"
-    return f"• <b>{val} ⭐️</b> на аккаунт (шанс {chance:g}%, после первой покупки; новичкам вместо них — бонусный спин или скидка 7%)\n"
 ROULETTE_ODDS = list(ROULETTE_ODDS_DEFAULT)
-
-def roulette_prizes_text() -> str:
-    """список призов и шансов для экрана рулетки — по текущим настройкам"""
-    lines = []
-    total = 0.0
-    for ptype, val, chance in ROULETTE_ODDS:
-        total += chance
-        lines.append(roulette_prize_line(ptype, val, chance))
-    lines.append(f"• <b>пустой сектор (ничего)</b> (шанс {max(0.0, 100 - total):g}%)\n\n")
-    return "".join(lines)
 
 def roll_roulette_prize(has_purchase: bool):
     r = random.random() * 100
@@ -2999,34 +2983,8 @@ def roll_roulette_prize(has_purchase: bool):
             return ptype, val
     return 'nothing', 0
 
-def build_roulette_sequence(target: str) -> list[str]:
-    """лента ячеек: кадр i показывает seq[i:i+5], центральная (i+2) — «выпавшая». на последнем кадре в центре target"""
-    n = ROULETTE_FRAMES + 5
-    seq: list[str] = []
-    for _ in range(n):
-        choices = [l for l in ROULETTE_LABELS if not seq or l != seq[-1]]
-        seq.append(random.choice(choices))
-    win = ROULETTE_FRAMES + 2
-    seq[win] = target
-    for j in (win - 1, win + 1):  # соседи не должны совпадать с призом
-        if seq[j] == target:
-            seq[j] = random.choice([l for l in ROULETTE_LABELS if l != target])
-    return seq
-
 def photo_block_html() -> str:
     return f'<img src="tg://photo?id={HOME_PHOTO_ID}"/>' if _home_photo["file_id"] else ""
-
-def roulette_frame_html(cells: list[str], note: str = "крутим…") -> str:
-    tds = "".join(
-        f'<td align="center"><mark><b>{c}</b></mark></td>' if j == 2 else f'<td align="center">{c}</td>'
-        for j, c in enumerate(cells)
-    )
-    return (
-        f"{photo_block_html()}"
-        "<h1><tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка</h1>"
-        f"<table bordered compact><tr>{tds}</tr></table>"
-        f"<footer>{note}</footer>"
-    )
 
 def plain_to_rich_html(text: str) -> str:
     """обычный html-текст экрана -> rich html (картинка сверху, абзацы, переносы строк)"""
@@ -3041,187 +2999,19 @@ def roulette_discount_lock(user_id: int) -> str | None:
         return f"у вас уже есть скидка {cur:g}%{discount_until_text(user_id)}. используйте ее при покупке — после этого рулетка снова будет доступна."
     return None
 
-async def roulette_need_sub(callback: types.CallbackQuery) -> bool:
-    """True — юзер не подписан на канал, показан экран с подпиской"""
-    if await check_subscription(callback.from_user.id):
-        return False
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="подписаться на канал", url=CHANNEL_URL, icon_custom_emoji_id="5323575945796298626")],
-        [InlineKeyboardButton(text="проверить подписку", callback_data="check_sub_roulette", icon_custom_emoji_id="5323615283401763691")],
-        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
-    ])
-    text = (
-        "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>для участия в рулетке необходимо подписаться на наш новостной канал!</b>\n\n"
-        "подпишитесь по кнопке ниже — бот сам заметит подписку и продолжит. если не продолжил, нажмите «проверить подписку»."
-    )
-    register_sub_gate(callback, await render_screen(callback, text, kb), "roulette")
-    return True
+def roulette_app_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [app_btn("открыть рулетку", "roulette", "start_menu", "5323561935612980423")],
+        [InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
 
-@dp.callback_query(F.data == "check_sub_roulette")
-async def check_sub_roulette_handler(callback: types.CallbackQuery):
-    if not await check_subscription(callback.from_user.id):
-        return await callback.answer("вы еще не подписались на канал!", show_alert=True)
-    sub_gates.pop(callback.from_user.id, None)
-    await process_roulette_menu(callback)
+async def roulette_moved(callback: types.CallbackQuery):
+    """рулетка живет только в мини-аппе; старые кнопки из прошлых сообщений ведут туда"""
+    await callback.answer()
+    await render_screen(callback, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка теперь в мини-аппе</b>\n\nоткройте ее по кнопке ниже — там скидки, подписка richvpn и звезды.", roulette_app_kb(), anim=False)
 
-@dp.callback_query(F.data == "roulette_menu")
-async def process_roulette_menu(callback: types.CallbackQuery):
-    if await roulette_need_sub(callback):
-        return
-    lock = roulette_discount_lock(callback.from_user.id)
-    if lock:
-        return await callback.answer(lock, show_alert=True)
-    user_id = callback.from_user.id
-    res = db_query("SELECT last_roulette_spin FROM users WHERE user_id = ?", (user_id,), fetchone=True)
-    last_spin = res[0] if res and res[0] else 0
-    now = int(time.time())
-    time_passed = now - last_spin
-    cooldown = 24 * 3600
-    
-    bonus_row = db_query("SELECT bonus_spins FROM users WHERE user_id = ?", (user_id,), fetchone=True)
-    bonus_spins = bonus_row[0] if bonus_row and bonus_row[0] else 0
-    if time_passed < cooldown and bonus_spins <= 0:
-        remaining = cooldown - time_passed
-        hours = remaining // 3600
-        minutes = (remaining % 3600) // 60
-        return await callback.answer(f"рулетка будет доступна через {hours} ч. {minutes} мин.", show_alert=True)
-    
-    text = (
-        "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>ежедневная рулетка</b>\n\n"
-        "испытай удачу и получи один из призов:\n"
-        + roulette_prizes_text() +
-        f"<i>скидка действует {DISCOUNT_TTL_DAYS} дня, потом сгорает. пока она действует, крутить нельзя — сначала используйте ее. крутить можно 1 раз в 24 часа. звезды придут моментально!</i>"
-        + (f"\n\n<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> бонусных спинов за серию покупок: <b>{bonus_spins}</b>" if bonus_spins > 0 else "")
-    )
-    
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="крутить рулетку", callback_data="roulette_spin", icon_custom_emoji_id="5323561935612980423")],
-        [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
-    ])
-    await render_screen(callback, text, kb, anim=True)
-
-@dp.callback_query(F.data == "roulette_spin")
-async def process_roulette_spin(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    username = callback.from_user.username
-    if not username: return await callback.answer("для получения призов в рулетке у вас должен быть установлен @username", show_alert=True)
-    if await roulette_need_sub(callback):
-        return
-    lock = roulette_discount_lock(user_id)
-    if lock:
-        return await callback.answer(lock, show_alert=True)
-        
-    res = db_query("SELECT last_roulette_spin, bonus_spins FROM users WHERE user_id = ?", (user_id,), fetchone=True)
-    on_cooldown = int(time.time()) - (res[0] if res and res[0] else 0) < 24 * 3600
-    bonus_spins = (res[1] if res and res[1] else 0)
-    if on_cooldown and bonus_spins <= 0:
-        return await callback.answer("вы уже крутили рулетку сегодня!", show_alert=True)
-    if on_cooldown:
-        # обычный спин на кулдауне — тратим бонусный (кулдаун не трогаем)
-        db_query("UPDATE users SET bonus_spins = bonus_spins - 1 WHERE user_id = ?", (user_id,), commit=True)
-    else:
-        db_query("UPDATE users SET last_roulette_spin = ? WHERE user_id = ?", (int(time.time()), user_id), commit=True)
-    chat_id = callback.message.chat.id
-    old_msg = callback.message
-    live_home.pop(chat_id, None)
-
-    # приз определяем заранее — анимация только показывает результат
-    u_row = get_user(user_id)
-    prize_type, prize_val = roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
-    target = roulette_label(prize_type, prize_val)
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
-
-    # --- анимация: rich-сообщение с «барабаном», который правится кадр за кадром ---
-    await get_home_photo_id()
-    seq = build_roulette_sequence(target)
-    rich_id = None
-    classic_msg = None
-
-    if is_lite(chat_id):
-        res, err = None, "lite"
-    else:
-        res, err = await tg_api("sendRichMessage", {"chat_id": chat_id, "rich_message": home_rich_message(roulette_frame_html(seq[0:5]))})
-    if res:
-        rich_id = res["message_id"]
-        try: await old_msg.delete()
-        except Exception: pass
-        for i in range(1, ROULETTE_FRAMES + 1):
-            await asyncio.sleep(ROULETTE_DELAYS[min(i - 1, len(ROULETTE_DELAYS) - 1)])
-            note = f"выпало: {target}" if i == ROULETTE_FRAMES else "крутим…"
-            _, ferr = await tg_api("editMessageText", {
-                "chat_id": chat_id, "message_id": rich_id,
-                "rich_message": home_rich_message(roulette_frame_html(seq[i:i + 5], note)),
-            })
-            if ferr and "too many requests" not in ferr.lower() and "not modified" not in ferr.lower():
-                logging.warning(f"кадр рулетки {i} не обновился: {ferr}")
-        await asyncio.sleep(0.8)
-    else:
-        # запасной вариант: нативная рулетка-кубик
-        logging.warning(f"rich-рулетка не запустилась ({err}), использую 🎰")
-        try: await old_msg.delete()
-        except Exception: pass
-        await bot.send_dice(chat_id, emoji="<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> ")
-        await asyncio.sleep(4)
-
-    async def show(text: str):
-        nonlocal rich_id, classic_msg
-        if rich_id:
-            _, eerr = await tg_api("editMessageText", {
-                "chat_id": chat_id, "message_id": rich_id,
-                "rich_message": home_rich_message(plain_to_rich_html(text)), "reply_markup": kb_to_json(kb),
-            })
-            if not eerr or "not modified" in eerr.lower():
-                return
-            rich_id = None
-        if classic_msg:
-            try: await classic_msg.edit_caption(caption=text, reply_markup=kb)
-            except Exception: pass
-            return
-        classic_msg = await bot.send_photo(chat_id, FSInputFile("stars.jpg"), caption=text, reply_markup=kb)
-
-    db_query("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (user_id, prize_type, prize_val, int(time.time())), commit=True)
-    prize_log = f"подписка richvpn ({VPN_TIERS[prize_type][1]})" if prize_type in VPN_TIERS else f"{prize_val} {prize_type}"
-    await log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {user_id} (@{username}) выиграл в рулетке: {prize_log}", TOPIC_ROULETTE)
-
-    if prize_type == 'spin':
-        db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
-        await show("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпал <b>бонусный спин</b> — крутите рулетку еще раз прямо сейчас!")
-    elif prize_type == 'discount':
-        final_pct, granted = grant_discount(user_id, prize_val)
-        if not granted:
-            await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вам выпала скидка <b>{prize_val}%</b>, но у вас уже действует скидка <b>{final_pct:g}%</b>{discount_until_text(user_id)} — она больше, поэтому оставляем ее.")
-            return
-        await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли <b>скидку {prize_val}%</b> на следующую покупку звезд!\nона применится автоматически и действует {DISCOUNT_TTL_DAYS} дня{discount_until_text(user_id)}, потом сгорит.")
-    elif prize_type in VPN_TIERS:
-        tier, tier_name = VPN_TIERS[prize_type]
-        got = take_vpn_coupon(tier, user_id)
-        if not got:   # на всякий случай: купон мог кончиться между броском и выдачей
-            db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
-            return await show("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпал <b>бонусный спин</b> — крутите рулетку еще раз прямо сейчас!")
-        code, link = got
-        await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли подписку <a href=\"{VPN_URL}\">richvpn</a> — <b>{tier_name} на месяц</b>!\nссылка с купоном отправлена вам следующим сообщением.")
-        try:
-            await bot.send_message(chat_id, f"<tg-emoji emoji-id='5443000311780255693'>🎲</tg-emoji> <b>ваш купон на подписку richvpn</b> ({tier_name} на месяц):\n\n<a href=\"{link}\">активировать подписку</a>\n\nнажмите на ссылку — откроется бот richvpn и подписка активируется. купон одноразовый, ссылка действует только для вас.", disable_web_page_preview=True)
-        except Exception as e:
-            logging.error(f"не удалось отправить купон {code} пользователю {user_id}: {e}")
-            await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось отправить купон richvpn пользователю {user_id}: <code>{html.escape(link)}</code>", TOPIC_ROULETTE)
-        left = vpn_stock(tier)
-        if left in (10, 5, 0):
-            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left}</b>" + (" — приз заменён на бонусный спин, добавьте купоны" if left == 0 else ""), TOPIC_MAIN)
-    elif prize_type == 'stars':
-        await show(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> вы выиграли <b>{prize_val} ⭐️</b>!\nидет моментальная отправка на @{username}...")
-        success = await issue_stars_via_fragment(f"@{username}", prize_val)
-        if success:
-            text_final = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли <b>{prize_val} ⭐</b>! они успешно доставлены на ваш аккаунт @{username}."
-            await check_wallet_and_adjust_markup()
-        else:
-            text_final = f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> вы выиграли <b>{prize_val} ⭐</b>, но произошла ошибка при отправке (fragment). пожалуйста, обратитесь в поддержку."
-        await show(text_final)
-    else:
-        await show("<tg-emoji emoji-id='5323766320221694221'>❤️</tg-emoji> <b>увы!</b>\n\nв этот раз вам ничего не выпало. возвращайтесь завтра!")
-
-# --- уведомление «рулетка снова доступна» ---
+@dp.callback_query(F.data.in_({"roulette_menu", "roulette_spin", "check_sub_roulette"}))
+async def process_roulette_moved(callback: types.CallbackQuery):
+    await roulette_moved(callback)
 
 ROULETTE_NOTIFY_HOURS = range(10, 22)   # пишем только днем по москве; ночью накопленные уйдут утром
 ROULETTE_NOTIFY_LATE = 36 * 3600        # если рулетка доступна уже дольше — не напоминаем (защита от рассылки «всем» при запуске)
@@ -3234,7 +3024,7 @@ async def roulette_ready_scheduler():
             if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
                 rows = db_query("SELECT user_id, last_roulette_spin FROM users WHERE last_roulette_spin > 0 AND COALESCE(roulette_notified, 0) != last_roulette_spin "
                                 "AND last_roulette_spin + 86400 <= ? AND last_roulette_spin + 86400 >= ? LIMIT 30", (now, now - ROULETTE_NOTIFY_LATE), fetchall=True)
-                kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="крутить рулетку", callback_data="roulette_menu", style="success", icon_custom_emoji_id="5323561935612980423")]])
+                kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("крутить рулетку", "roulette", "roulette_menu", "5323561935612980423")]])
                 for uid, spin_ts in rows:
                     db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
                     if block_reason(uid) is not None or roulette_discount_lock(uid):
@@ -3287,7 +3077,7 @@ async def resume_after_sub(uid: int, g: dict):
     elif kind == "prem" and _prem_data_ok(data) and data.get("prem_method"):
         await premium_dispatch(cq, state, data, data["prem_method"])
     elif kind == "roulette":
-        await process_roulette_menu(cq)
+        await roulette_moved(cq)
 
 async def sub_gate_watcher():
     while True:
@@ -6577,6 +6367,9 @@ async def admin_broadcast_btn_choice(callback: types.CallbackQuery, state: FSMCo
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
         await callback.message.edit_text("введите текст для вашей кнопки:", reply_markup=kb)
         await state.set_state(AdminStates.bc_custom_text)
+    elif choice == "roulette":   # рулетка живет в мини-аппе — кнопка открывает ее сразу
+        await state.update_data(bc_has_btn=True, btn_type="webapp", btn_text="рулетка", btn_target=WEBAPP_URL + "/?page=roulette", btn_icon="5323561935612980423")
+        await ask_bc_button_style(callback.message, state, is_edit=True)
     elif choice == "app":   # кнопка открывает мини-апп грейса (web_app)
         await state.update_data(bc_has_btn=True, btn_type="webapp", btn_text="открыть мини-апп", btn_target=WEBAPP_URL + "/", btn_icon="5323408381942212983")
         await ask_bc_button_style(callback.message, state, is_edit=True)

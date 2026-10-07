@@ -1301,6 +1301,8 @@ async def admin_broadcast(request):
         data.update(btn_text=btn[0], btn_type="callback", btn_target=btn[1], btn_icon=btn[2], btn_style="success")
         if d.get("button") == "app":
             data.update(btn_type="webapp", btn_target=B.WEBAPP_URL + "/")
+        elif d.get("button") == "roulette":
+            data.update(btn_type="webapp", btn_target=B.WEBAPP_URL + "/?page=roulette")
     users = B.get_filtered_users_for_broadcast(seg)
     admin = uid_of(request)
     async def run():
