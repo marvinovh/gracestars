@@ -930,6 +930,7 @@ async def admin_summary(request):
         problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
                    "reason": o["reason"] or ("выдача не завершилась" if o["status"] != "failed" else "fragment отказал"), "ago": B.humanize_sec(time.time() - o["paid_at"])} for o in problems],
         funnel7=(fc["paid"] / fc["start"] * 100) if fc.get("start") else 0,
+        ab_test=ab_test_payload(),
         median24=B._percentile(dl24, 0.5) if dl24 else None,
         paused=B.fragment_paused(),
         period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
@@ -1031,6 +1032,11 @@ async def admin_funnel(request):
     since_ev = int(B._setting("events_since", 0) or 0)
     return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], via=via, mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
               nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1")
+
+def ab_test_payload() -> dict:
+    ab = B.newbie_test_stats(7)
+    return {"on": bool(B.AB_NEWBIE_ON), "extra": B.AB_NEWBIE_EXTRA, "base": B.newbie_markup(),
+            "a": ab["A"], "b": ab["B"]}
 
 async def admin_heatmap(request):
     try:

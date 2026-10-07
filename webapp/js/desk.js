@@ -125,6 +125,8 @@ class DeskDashboard extends Screen {
       chartMove(e) { const r = e.currentTarget.getBoundingClientRect(); const i = n > 1 ? Math.max(0, Math.min(n - 1, Math.round((e.clientX - r.left) / r.width * (n - 1)))) : 0; if (i !== self.state.hv) self.setState({ hv: i }); },
       chartLeave() { if (self.state.hv != null) self.setState({ hv: null }); },
       lineD: line, areaD: line + ' L700 220 L0 220 Z', profitD: path(pp), ax: { a: nice(max), b: nice(max * 2 / 3), c: nice(max / 3) }, xl: per.xl,
+      abText: (() => { const t = d.ab_test; if (!t) return ''; const f = (x) => x[1] + ' из ' + x[0] + (x[0] ? ' (' + Math.round(x[1] / x[0] * 100) + '%)' : '');
+        return 'тест наценки новичков, 7 дн' + (t.on ? '' : ' (выключен)') + ': ' + F.num(t.base) + '% — оплатили ' + f(t.a) + ' · +' + F.num(t.extra) + ' п.п. — оплатили ' + f(t.b); })(),
       funnel, conv: c[0] ? (c[6] / c[0] * 100).toFixed(1).replace('.', ',') + '%' : '—', worst: worst ? names[worst.i - 1] + '» → «' + names[worst.i] : '—',
       price: F.num(d.price, 4), markup: F.num(d.markup), fb: (Math.abs(d.base) / tot * 100).toFixed(2), fh: (Math.abs(d.hour) / tot * 100).toFixed(2), fs: (Math.abs(d.surge) / tot * 100).toFixed(2),
       chBase: 'база ' + F.num(d.base) + '%', chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge, chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp),
