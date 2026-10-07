@@ -1286,7 +1286,8 @@ async def admin_flash_stop(request):
     await B.close_flash_sale(int(request.match_info["sid"]), uid_of(request))
     return ok(done=True)
 
-BC_BUTTONS = {"buy": ("купить звезды", "buy_menu", "5323490746530050167"), "roulette": ("рулетка", "roulette_menu", "5323561935612980423"), "ref": ("рефералы", "ref_menu", "5323449209901326661")}
+BC_BUTTONS = {"buy": ("купить звезды", "buy_menu", "5323490746530050167"), "roulette": ("рулетка", "roulette_menu", "5323561935612980423"), "ref": ("рефералы", "ref_menu", "5323449209901326661"),
+              "app": ("открыть мини-апп", "", "5323408381942212983")}
 
 async def admin_broadcast(request):
     d = await body(request)
@@ -1298,6 +1299,8 @@ async def admin_broadcast(request):
     data = {"bc_content_type": "text", "bc_text": html.escape(text), "bc_has_btn": bool(btn)}
     if btn:
         data.update(btn_text=btn[0], btn_type="callback", btn_target=btn[1], btn_icon=btn[2], btn_style="success")
+        if d.get("button") == "app":
+            data.update(btn_type="webapp", btn_target=B.WEBAPP_URL + "/")
     users = B.get_filtered_users_for_broadcast(seg)
     admin = uid_of(request)
     async def run():

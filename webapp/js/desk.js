@@ -224,7 +224,7 @@ class DeskMarketing extends Screen {
     const pvL = isNaN(pv) ? '' : (st.ptype === 'balance' ? '+' + pv + ' ₽' : st.ptype === 'discount' ? '−' + pv + '%' : '+' + pv + ' ★');
     const chip = (arr, cur, key, f) => arr.map(v => { const on = v === cur; return { label: f(v), border: on ? '#FF9F30' : 'rgba(255,255,255,0.08)', bg: on ? 'rgba(255,140,39,0.18)' : '#1D1A21', fg: on ? '#FFC46B' : '#FFFFFF', pick() { const o = {}; o[key] = v; self.setState(o); } }; });
     const FS = { all: 'Все', new: 'Новички', buyers: 'Покупавшие', lapsed: 'Давно не покупали' };
-    const B = [['buy', 'купить звёзды'], ['roulette', 'рулетка'], ['ref', 'рефералы'], ['none', 'без кнопки']];
+    const B = [['buy', 'купить звёзды'], ['roulette', 'рулетка'], ['ref', 'рефералы'], ['app', 'открыть мини-апп'], ['none', 'без кнопки']];
     const bcur = B.find(b => b[0] === st.btn);
     const total = d.odds.reduce((a, o) => a + o.chance, 0);
     const act = d.flashes.find(f => f.active), now = Date.now() / 1000;

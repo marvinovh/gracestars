@@ -6557,6 +6557,7 @@ async def admin_broadcast_filter_selected(callback: types.CallbackQuery, state: 
          InlineKeyboardButton(text="рулетка", callback_data="bc_btn_roulette", icon_custom_emoji_id="5323561935612980423")],
         [InlineKeyboardButton(text="профиль", callback_data="bc_btn_profile", icon_custom_emoji_id="5323623654293023163"),
          InlineKeyboardButton(text="рефералы", callback_data="bc_btn_ref", icon_custom_emoji_id="5323449209901326661")],
+        [InlineKeyboardButton(text="открыть мини-апп", callback_data="bc_btn_app", icon_custom_emoji_id="5323408381942212983")],
         [InlineKeyboardButton(text="вкл/выкл быструю покупку", callback_data="bc_btn_fastbuy", icon_custom_emoji_id="5323615283401763691")],
         [InlineKeyboardButton(text="своя кнопка со ссылкой", callback_data="bc_btn_custom", icon_custom_emoji_id="5323539670502518495")],
         [InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]
@@ -6576,6 +6577,9 @@ async def admin_broadcast_btn_choice(callback: types.CallbackQuery, state: FSMCo
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
         await callback.message.edit_text("введите текст для вашей кнопки:", reply_markup=kb)
         await state.set_state(AdminStates.bc_custom_text)
+    elif choice == "app":   # кнопка открывает мини-апп грейса (web_app)
+        await state.update_data(bc_has_btn=True, btn_type="webapp", btn_text="открыть мини-апп", btn_target=WEBAPP_URL + "/", btn_icon="5323408381942212983")
+        await ask_bc_button_style(callback.message, state, is_edit=True)
     else:
         presets = {
             "buy": ("купить звезды", "buy_menu", "5323490746530050167"),
@@ -6632,6 +6636,8 @@ def build_bc_Generating_markup(data: dict) -> InlineKeyboardMarkup:
     btn_kwargs = {"text": data['btn_text']}
     if data['btn_type'] == "url":
         btn_kwargs["url"] = data['btn_target']
+    elif data['btn_type'] == "webapp":
+        btn_kwargs["web_app"] = WebAppInfo(url=data['btn_target'])
     else:
         btn_kwargs["callback_data"] = data['btn_target']
         
