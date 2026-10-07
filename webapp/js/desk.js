@@ -12,8 +12,7 @@ async function loadSidebar(force) {
   return SB.d;
 }
 function sidebarVals() {
-  const d = SB.d || {}, me = G.me || {};
-  const name = me.first_name || (me.username ? '@' + me.username : 'админ');
+  const d = SB.d || {};
   const run = d.runway;
   return {
     sbHasProb: !!(d.problems && d.problems.length), sbProb: d.problems ? d.problems.length : 0,
@@ -29,8 +28,6 @@ function sidebarVals() {
         sbGiftDot: n == null ? '#6F6A73' : ok ? '#32D74B' : '#FF453A', sbGiftStatus: n == null ? 'Баланс неизвестен' : ok ? 'Подарки выдаются' : 'Мало звёзд',
         sbGiftSub: n == null ? 'не удалось получить баланс' : ok ? 'порог оповещения ' + F.int(low) + ' ★' : 'пополните — мишки не выдадутся' };
     })(),
-    sbInitial: F.initial(name), sbName: name.charAt(0) === '@' ? F.uname(name) : name,
-    async logout() { if (await UI.confirm('Выйти из админки?')) App.logout(); },
     sbRefAnim: G.refreshing ? 'g-rot .8s linear infinite' : 'none', sbRefText: G.refreshing ? 'Обновляем…' : 'Обновить',
     async sbRefresh() {
       // кнопка «обновить»: заново грузим данные текущего экрана и сайдбара, без перезагрузки страницы

@@ -2,12 +2,12 @@
 'use strict';
 
 const ORDER_ST = {
-  completed: { label: 'Выдан', color: '#32D74B', tint: 'rgba(50,215,75,0.14)' },
-  fulfilling: { label: 'Выдача', color: '#FF9F0A', tint: 'rgba(255,159,10,0.16)' },
-  paid: { label: 'Оплачен', color: '#FFA53A', tint: 'rgba(77,163,255,0.16)' },
-  pending: { label: 'Ждёт оплаты', color: '#AEAEB2', tint: 'rgba(174,174,178,0.14)' },
-  failed: { label: 'Ошибка', color: '#FF6961', tint: 'rgba(255,105,97,0.16)' },
-  canceled: { label: 'Отменён', color: '#9A949E', tint: 'rgba(142,142,147,0.12)' },
+  completed: { label: 'Выдан', color: '#32D74B', tint: 'rgba(50,215,75,0.14)', glow: 'rgba(50,215,75,0.22)' },
+  fulfilling: { label: 'Выдача', color: '#FF9F0A', tint: 'rgba(255,159,10,0.16)', glow: 'rgba(255,159,10,0.2)' },
+  paid: { label: 'Оплачен', color: '#FFA53A', tint: 'rgba(77,163,255,0.16)', glow: 'rgba(255,165,58,0.2)' },
+  pending: { label: 'Ждёт оплаты', color: '#AEAEB2', tint: 'rgba(174,174,178,0.14)', glow: 'rgba(174,174,178,0.14)' },
+  failed: { label: 'Ошибка', color: '#FF6961', tint: 'rgba(255,105,97,0.16)', glow: 'rgba(255,69,58,0.2)' },
+  canceled: { label: 'Отменён', color: '#9A949E', tint: 'rgba(142,142,147,0.12)', glow: 'rgba(142,142,147,0.12)' },
 };
 const ORDER_GROUPS = [
   { key: 'all', label: 'Все', match: null },
@@ -196,6 +196,7 @@ class AdminOrder extends Screen {
     const badge = o.problem ? (prem ? 'Оплачен, Premium не подключён' : 'Оплачен, звёзды не выданы') : s.label;
     const to = o.to && o.to !== '—' ? o.to : '';
     return {
+      glow: o.problem ? 'rgba(255,69,58,0.2)' : s.glow,
       bBg: o.problem ? 'rgba(255,105,97,0.16)' : s.tint, bFg: o.problem ? '#FF8A84' : s.color, bDot: o.problem ? '#FF453A' : s.color, bText: badge,
       head: 'Заказ #' + o.id + ' · ' + o.pay, big: top ? F.money(o.sum) + ' ₽' : prem ? o.item : F.money(o.stars),
       forText: (to ? 'для ' + to + ' · ' : '') + F.money(o.sum) + ' ₽',
