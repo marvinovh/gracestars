@@ -75,6 +75,13 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; gap: 4px; font-size: 10px; color: #6F6A73"><template data-for="hours" data-as="h"><span style="flex: 1; text-align: center">{{h.lbl}}</span></template></div>
 </section>
 
+<section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 2px"><h2 style="margin: 0; font-size: 17px; font-weight: 700">Когда покупают</h2><span style="font-size: 12px; color: #6F6A73">покупки за 30 дней по мск: {{heatTotal}} · ярче — больше покупок · сверяйте с поправками по часам</span></div>
+<div style="display: grid; grid-template-columns: 22px repeat(24, minmax(0, 1fr)); gap: 3px; font-size: 10px; color: #6F6A73; align-items: center">
+<template data-for="heat" data-as="c"><span title="{{c.t}}" style="height: 16px; border-radius: 4px; background: {{c.bg}}; display: flex; align-items: center; justify-content: center">{{c.lbl}}</span></template>
+</div>
+</section>
+
 <section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 14px">
 <h2 style="margin: 0; font-size: 17px; font-weight: 700">Базовая наценка</h2>
 <div style="display: flex; align-items: center; gap: 10px">

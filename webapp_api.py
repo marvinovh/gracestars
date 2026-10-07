@@ -1032,6 +1032,18 @@ async def admin_funnel(request):
     return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], via=via, mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
               nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1")
 
+async def admin_heatmap(request):
+    try:
+        days = min(90, max(7, int(request.query.get("days", "30"))))
+    except ValueError:
+        days = 30
+    since = int(time.time()) - days * 86400
+    grid = [[0] * 24 for _ in range(7)]
+    for (ts,) in qa("SELECT created_at FROM transactions WHERE created_at >= ? AND user_id NOT IN " + B.NOT_ADMIN, (since,)):
+        d = datetime.datetime.fromtimestamp(ts, B.MSK)
+        grid[d.weekday()][d.hour] += 1
+    return ok(days=days, grid=grid, total=sum(map(sum, grid)))
+
 async def admin_funnel_toggle(request):
     on = B._setting("funnel_nudges", "1") == "1"
     B._set_setting("funnel_nudges", "0" if on else "1")
@@ -1641,6 +1653,7 @@ def make_app() -> web.Application:
     r.add_post("/api/roulette/spin", U(roulette_spin))
     r.add_get("/api/admin/summary", A(admin_summary))
     r.add_get("/api/admin/funnel", A(admin_funnel))
+    r.add_get("/api/admin/heatmap", A(admin_heatmap))
     r.add_get("/api/admin/health", A(admin_health))
     r.add_get("/api/admin/competitors", A(admin_competitors))
     r.add_get("/api/admin/tickets", A(admin_tickets))

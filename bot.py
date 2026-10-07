@@ -633,6 +633,18 @@ def newbie_markup() -> float:
     """фиксированная NEWBIE_MARKUP для новичков; в режиме низкого баланса кошелька действует общая защитная наценка"""
     return max(1.0, get_base_markup()) if get_low_balance_mode() else NEWBIE_MARKUP
 
+AB_NEWBIE_ON = 0       # 1 — тест: в «тестовые» сутки новичкам добавляется AB_NEWBIE_EXTRA
+AB_NEWBIE_EXTRA = 0.5  # п.п.
+
+def newbie_test_arm(ts: float) -> bool:
+    """тестовые сутки (по москве) — чередуются по дням, а не по человеку: один и тот же клиент не видит две цены в один день"""
+    return (int(ts) + 3 * 3600) // 86400 % 2 == 1
+
+def newbie_test_extra() -> float:
+    if not AB_NEWBIE_ON or get_low_balance_mode() or not newbie_test_arm(time.time()):
+        return 0.0
+    return AB_NEWBIE_EXTRA
+
 def has_fixed_markup(user_id) -> bool:
     """у тех, кто еще ни разу не покупал (0 заказов), наценка всегда фиксированная — без поправок по времени и надбавок за спрос"""
     if not user_id:
@@ -701,7 +713,7 @@ def get_markup_percent(user_id=None) -> float:
     """фактическая наценка = базовая + поправка по времени суток + надбавка за всплеск спроса + подстройка под конкурентов.
     для пользователей с 0 заказов — всегда фиксированная"""
     if has_fixed_markup(user_id):
-        return newbie_markup()
+        return newbie_markup() + newbie_test_extra()
     normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
     return max(1.0, normal + comp_adjust_now(normal))
 
@@ -1353,7 +1365,7 @@ async def get_unit_price(user_id=None) -> float:
     if ton_rub > 0:
         base_cost = get_star_cost_ton_db() * ton_rub
         _unit_price_cache["val"] = base_cost * (1 + get_markup_percent() / 100.0)
-        _unit_price_cache["fixed_val"] = base_cost * (1 + newbie_markup() / 100.0)
+        _unit_price_cache["fixed_val"] = base_cost * (1 + (newbie_markup() + newbie_test_extra()) / 100.0)
     else:
         _unit_price_cache["val"] = _unit_price_cache["fixed_val"] = await get_dynamic_star_price()
     _unit_price_cache["ts"] = time.time()
@@ -4759,6 +4771,19 @@ def nudge_stats(since: int) -> dict:
         res[kind] = (len(rows), paid)
     return res
 
+def newbie_test_stats(days: int = 7) -> dict:
+    """новички, которым показали счет: группа по суткам первого счета, оплатили ли в течение недели"""
+    since = int(time.time()) - days * 86400
+    rows = db_query("SELECT e.user_id, MIN(e.ts) FROM events e WHERE e.step = 'invoice' AND e.ts >= ? AND e.user_id NOT IN " + NOT_ADMIN +
+                    " AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = e.user_id AND t.created_at < e.ts) GROUP BY e.user_id", (since,), fetchall=True)
+    out = {"A": [0, 0], "B": [0, 0]}
+    for uid, ts in rows:
+        arm = "B" if newbie_test_arm(ts) else "A"
+        out[arm][0] += 1
+        if db_query("SELECT 1 FROM events WHERE user_id = ? AND step = 'paid' AND ts >= ? AND ts <= ?", (uid, ts, ts + 7 * 86400), fetchone=True):
+            out[arm][1] += 1
+    return out
+
 def funnel_text(p: str, via: str = "all") -> str:
     since = period_start(p)
     c = funnel_counts(since, via)
@@ -4792,6 +4817,14 @@ def funnel_text(p: str, via: str = "all") -> str:
     text = (f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>воронка продаж — {PERIOD_NAMES[p]}" + (f" · {FUNNEL_VIA[via]}" if via != "all" else "") + "</b>\n\n" + "\n".join(lines) + "\n\n"
             f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> старт → оплата: <b>{_pct(c['paid'], c['start'])}</b> · купили повторно: <b>{repeat}</b>\n"
             f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> подписка на канал: дошли {sg}, прошли {sp} ({_pct(sp, sg)})\n")
+    ab = newbie_test_stats(7)
+    if AB_NEWBIE_ON or ab["A"][0] or ab["B"][0]:
+        def _ab(k):
+            n, paid = ab[k]
+            return f"{paid} из {n} ({_pct(paid, n)})"
+        text += (f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> тест наценки новичков, 7 дн: "
+                 f"{newbie_markup():g}% — оплатили {_ab('A')} · "
+                 f"+{AB_NEWBIE_EXTRA:g} п.п. — оплатили {_ab('B')}" + ("" if AB_NEWBIE_ON else " <i>(тест выключен)</i>") + "\n")
     if worst:
         text += f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> больше всего теряем: «{worst[1]}» → «{worst[2]}» (ушли {worst[3]}, конверсия {worst[0] * 100:.0f}%)\n"
     text += (f"\n<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> авто-напоминания: <b>{'включены' if on else 'выключены'}</b>\n"
@@ -5319,6 +5352,8 @@ CFG_FIELDS = {
     "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
     "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
     "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
+    "AB_NEWBIE_ON": ("тест наценки новичков (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
+    "AB_NEWBIE_EXTRA": ("тест: добавка новичкам в тестовые сутки", float, 0, 3, 1, "п.п.", "markup"),
 }
 CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги"}
 

@@ -431,6 +431,8 @@ const CFG_DEF = {
   COMP_UNDERCUT: { t: 'Быть дешевле самого дешёвого на', step: 0.01, g: 'comp' },
   COMP_MAX_DOWN: { t: 'Подстройка: максимум вниз', step: 0.5, g: 'comp' },
   COMP_MIN_MARKUP: { t: 'Ниже этой наценки не опускаем', step: 0.5, g: 'comp' },
+  AB_NEWBIE_ON: { t: 'Тест наценки новичков', toggle: true, g: 'markup' },
+  AB_NEWBIE_EXTRA: { t: 'Тест: добавка в тестовые сутки', step: 0.5, g: 'markup' },
   REF_FIRST_PCT: { t: '% с первой покупки друга', step: 0.5, g: 'ref' },
   REF_NEXT_PCT: { t: '% с остальных покупок', step: 0.5, g: 'ref' },
   DISCOUNT_TTL_DAYS: { t: 'Срок жизни скидки из рулетки и серии', step: 1, g: 'streak' },

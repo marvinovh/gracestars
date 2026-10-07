@@ -297,7 +297,7 @@ class DeskMarketing extends Screen {
 
 class DeskSettings extends Screen {
   constructor(p) { super(p); this.state = { saved: 0, hsel: new Date().getHours() }; }
-  async load() { const [d] = await Promise.all([api('/admin/settings'), loadSidebar()]); this.d = d; this.reset(); }
+  async load() { const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar()]); this.d = d; this.hm = hm; this.reset(); }
   reset() {
     const d = this.d, v = {};
     Object.keys(CFG_DEF).forEach(k => { if (d.fields[k]) v[k] = CFG_DEF[k].toggle ? String(d.fields[k].value ? 1 : 0) : String(Math.round(d.fields[k].value * 100) / 100).replace('.', ','); });
@@ -336,6 +336,14 @@ class DeskSettings extends Screen {
     const hv = st.hours[st.hsel];
     const setH = dd => { const h = st.hours.slice(); h[st.hsel] = Math.max(-10, Math.min(10, h[st.hsel] + dd)); self.setState({ hours: h, saved: 0 }); };
     const plural = n => F.plural(n, 'параметр', 'параметра', 'параметров');
+    const DAYS_SHORT = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
+    const hmax = Math.max(1, ...this.hm.grid.flat());
+    const heat = [{ lbl: '', bg: 'transparent', t: '' }].concat(Array.from({ length: 24 }, (_, h) => ({ lbl: h % 3 ? '' : String(h).padStart(2, '0'), bg: 'transparent', t: '' })));
+    this.hm.grid.forEach((row, di) => {
+      heat.push({ lbl: DAYS_SHORT[di], bg: 'transparent', t: '' });
+      row.forEach((n, h) => heat.push({ lbl: '', bg: n ? 'rgba(255,140,39,' + (0.15 + 0.85 * n / hmax).toFixed(2) + ')' : 'rgba(255,255,255,0.04)',
+        t: DAYS_SHORT[di] + ' ' + String(h).padStart(2, '0') + ':00 — ' + n + ' ' + F.plural(n, 'покупка', 'покупки', 'покупок') }));
+    });
     return Object.assign(sidebarVals(), {
       base: st.base, onBase(e) { self.setState({ base: e.target.value, saved: 0 }); },
       baseDec() { self.setState({ base: String(Math.round(((isNaN(baseN) ? d.base : baseN) - 0.5) * 2) / 2).replace('.', ','), saved: 0 }); },
@@ -345,6 +353,7 @@ class DeskSettings extends Screen {
       hours, hourLabel: 'Час ' + String(st.hsel).padStart(2, '0') + ':00', hourVal: (hv > 0 ? '+' : hv < 0 ? '−' : '') + Math.abs(hv) + ' п.п.',
       hDec() { setH(-1); }, hInc() { setH(1); }, resetHours() { self.setState({ hours: d.hours_default.slice(), saved: 0 }); },
       comps: d.comps.map((c, i) => ({ name: c.name + (c.src === 'авто' ? ' · авто' : ''), v: st.comps[i], on(e) { const cc = st.comps.slice(); cc[i] = e.target.value; self.setState({ comps: cc, saved: 0 }); } })),
+      heat, heatTotal: this.hm.total,
       groups, methods: d.methods.map(m => ({ name: m[0], via: m[1], state: m[2] ? 'подключено' : 'не подключено', bg: m[2] ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.14)', fg: m[2] ? '#4CE06A' : '#9A949E' })),
       pauseText: d.paused ? 'активна' : 'не активна', pauseColor: d.paused ? '#FF8A84' : '#4CE06A',
       dirty: changed > 0, dirtyText: 'Изменено ' + changed + ' ' + plural(changed) + (bad ? ' · есть ошибки' : ''), saveOp: bad ? '0.45' : '1',
