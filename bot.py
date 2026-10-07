@@ -2936,7 +2936,7 @@ async def process_referral(callback: types.CallbackQuery):
 
 # --- рулетка: «барабан» из ячеек в rich-сообщении ---
 
-ROULETTE_LABELS = ["3%", "5%", "7%", "10%", "15%", "50⭐", "спин", "vpn", "vpn\u00a0lte", "пусто"]
+ROULETTE_LABELS = ["3%", "5%", "7%", "10%", "15%", "50⭐", "vpn", "vpn\u00a0lte", "пусто"]
 ROULETTE_FRAMES = 8
 ROULETTE_DELAYS = [0.35, 0.4, 0.45, 0.55, 0.65, 0.8, 1.0, 1.1]   # пауза перед каждым кадром — барабан замедляется
 
@@ -2972,7 +2972,7 @@ def roulette_prize_line(ptype, val, chance) -> str:
         return f"• <b>скидка {val:g}%</b> на покупку (шанс {chance:g}%)\n"
     if ptype in VPN_TIERS:
         return f"• <b>подписка <a href=\"{VPN_URL}\">richvpn</a></b> {VPN_TIERS[ptype][1]} на месяц (шанс {chance:g}%)\n"
-    return f"• <b>{val} ⭐️</b> на аккаунт (шанс {chance:g}%, после первой покупки; новичкам вместо них — бонусный спин или скидка 7%)\n"
+    return f"• <b>{val} ⭐️</b> на аккаунт (шанс {chance:g}%, после первой покупки; новичкам вместо них — скидка 7%)\n"
 ROULETTE_ODDS = list(ROULETTE_ODDS_DEFAULT)
 
 def roulette_prizes_text() -> str:
@@ -2992,10 +2992,9 @@ def roll_roulette_prize(has_purchase: bool):
         acc += chance
         if r < acc:
             if ptype == 'stars' and not has_purchase:
-                # новичкам вместо 50⭐ — бонусный спин или скидка 7%
-                return ('spin', 1) if random.random() < 0.5 else ('discount', 7)
+                return 'discount', 7   # новичкам вместо 50⭐ — скидка 7%
             if ptype in VPN_TIERS and vpn_stock(VPN_TIERS[ptype][0]) <= 0:
-                return 'spin', 1   # купоны закончились — вместо подписки бонусный спин
+                return 'discount', 10   # купоны закончились — вместо подписки скидка 10%
             return ptype, val
     return 'nothing', 0
 
@@ -3197,8 +3196,9 @@ async def process_roulette_spin(callback: types.CallbackQuery):
         tier, tier_name = VPN_TIERS[prize_type]
         got = take_vpn_coupon(tier, user_id)
         if not got:   # на всякий случай: купон мог кончиться между броском и выдачей
-            db_query("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (user_id,), commit=True)
-            return await show("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпал <b>бонусный спин</b> — крутите рулетку еще раз прямо сейчас!")
+            final_pct, granted = grant_discount(user_id, 10)
+            return await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвам выпала <b>скидка 10%</b> на следующую покупку звезд{discount_until_text(user_id)}!" if granted
+                              else f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вам выпала скидка <b>10%</b>, но у вас уже действует скидка <b>{final_pct:g}%</b> — она больше, оставляем ее.")
         code, link = got
         await show(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>поздравляем!</b>\n\nвы выиграли подписку <a href=\"{VPN_URL}\">richvpn</a> — <b>{tier_name} на месяц</b>!\nссылка с купоном отправлена вам следующим сообщением.")
         try:
@@ -3208,7 +3208,7 @@ async def process_roulette_spin(callback: types.CallbackQuery):
             await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось отправить купон richvpn пользователю {user_id}: <code>{html.escape(link)}</code>", TOPIC_ROULETTE)
         left = vpn_stock(tier)
         if left in (10, 5, 0):
-            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left}</b>" + (" — приз заменён на бонусный спин, добавьте купоны" if left == 0 else ""), TOPIC_MAIN)
+            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left}</b>" + (" — приз заменён на скидку 10%, добавьте купоны" if left == 0 else ""), TOPIC_MAIN)
     elif prize_type == 'stars':
         await show(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> вы выиграли <b>{prize_val} ⭐️</b>!\nидет моментальная отправка на @{username}...")
         success = await issue_stars_via_fragment(f"@{username}", prize_val)

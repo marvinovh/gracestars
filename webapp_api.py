@@ -564,29 +564,31 @@ def _when(ts) -> str:
 
 # достижения: ключ, название (одно слово), иконка, цель, метрика, награда, описание
 ACHIEVEMENTS = [
-    {"key": "buyer", "title": "Покупатель", "icon": "bag", "goal": 10, "unit": "заказов", "metric": "orders", "reward": ("spin", 1),
+    {"key": "buyer", "title": "Покупатель", "icon": "bag", "goal": 10, "unit": "заказов", "metric": "orders", "reward": ("balance", 30),
      "desc": "Сделайте 10 заказов — звёзд или Premium."},
     {"key": "stars", "title": "Звёздный", "icon": "star", "goal": 1000, "unit": "звёзд", "metric": "stars", "reward": ("discount", 5),
      "desc": "Купите суммарно 1 000 звёзд."},
-    {"key": "friends", "title": "Друзья", "icon": "people", "goal": 5, "unit": "друзей", "metric": "friends", "reward": ("spin", 2),
+    {"key": "friends", "title": "Друзья", "icon": "people", "goal": 5, "unit": "друзей", "metric": "friends", "reward": ("balance", 50),
      "desc": "Пригласите 5 друзей по своей реферальной ссылке."},
-    {"key": "lucky", "title": "Везунчик", "icon": "dice", "goal": 10, "unit": "спинов", "metric": "spins", "reward": ("spin", 1),
+    {"key": "lucky", "title": "Везунчик", "icon": "dice", "goal": 10, "unit": "спинов", "metric": "spins", "reward": ("discount", 3),
      "desc": "Прокрутите ежедневную рулетку 10 раз."},
     {"key": "veteran", "title": "Ветеран", "icon": "shield", "goal": 30, "unit": "дней", "metric": "days", "reward": ("discount", 3),
      "desc": "Будьте с нами 30 дней."},
-    {"key": "premium", "title": "Премиум", "icon": "crown", "goal": 1, "unit": "покупка", "metric": "premium", "reward": ("spin", 2),
+    {"key": "premium", "title": "Премиум", "icon": "crown", "goal": 1, "unit": "покупка", "metric": "premium", "reward": ("balance", 50),
      "desc": "Купите Telegram Premium хотя бы один раз."},
-    {"key": "generous", "title": "Щедрый", "icon": "gift", "goal": 3, "unit": "подарка", "metric": "gifts", "reward": ("spin", 1),
+    {"key": "generous", "title": "Щедрый", "icon": "gift", "goal": 3, "unit": "подарка", "metric": "gifts", "reward": ("discount", 5),
      "desc": "Купите звёзды или Premium другим людям — 3 раза."},
-    {"key": "critic", "title": "Критик", "icon": "chat", "goal": 3, "unit": "оценки", "metric": "ratings", "reward": ("spin", 1),
+    {"key": "critic", "title": "Критик", "icon": "chat", "goal": 3, "unit": "оценки", "metric": "ratings", "reward": ("balance", 10),
      "desc": "Оцените 3 покупки — это помогает нам становиться лучше."},
-    {"key": "rich", "title": "Богач", "icon": "coin", "goal": 5000, "unit": "₽", "metric": "spent", "reward": ("spin", 3),
+    {"key": "rich", "title": "Богач", "icon": "coin", "goal": 5000, "unit": "₽", "metric": "spent", "reward": ("balance", 150),
      "desc": "Потратьте у нас суммарно 5 000 ₽."},
 ]
 
 def _reward_text(kind, val) -> str:
     if kind == "spin":
         return f"{val} бонусный спин рулетки" if val == 1 else f"{val} бонусных спина рулетки"
+    if kind == "balance":
+        return f"+{val} ₽ на баланс"
     return f"скидка {val}% на {B.DISCOUNT_TTL_DAYS} {'день' if B.DISCOUNT_TTL_DAYS == 1 else 'дня' if B.DISCOUNT_TTL_DAYS < 5 else 'дней'}"
 
 def achievements_for(uid: int) -> list:
@@ -623,6 +625,8 @@ async def achievement_claim(request):
     note = ""
     if kind == "spin":
         qc("UPDATE users SET bonus_spins = bonus_spins + ? WHERE user_id = ?", (val, uid))
+    elif kind == "balance":
+        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (val, uid))
     else:
         total, new = B.grant_discount(uid, val, f"достижение «{a['title'].lower()}»")
         if not new:   # награда не потрачена — оставляем ее на потом
@@ -735,9 +739,11 @@ async def roulette_spin(request):
     elif ptype in B.VPN_TIERS:
         tier, tier_name = B.VPN_TIERS[ptype]
         got = B.take_vpn_coupon(tier, uid)
-        if not got:
-            qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
-            ptype, title, text = "spin", "Бонусный спин", "Крутите ещё раз прямо сейчас"
+        if not got:   # купоны закончились — вместо подписки скидка 10%
+            final_pct, granted = B.grant_discount(uid, 10)
+            ptype, pval, title = "discount", 10, "Скидка 10%"
+            text = (f"Применится к следующей покупке, действует {B.DISCOUNT_TTL_DAYS} дн." if granted
+                    else f"У вас уже есть скидка {final_pct:g}% — она больше, оставляем её")
         else:
             code, link = got
             try:
