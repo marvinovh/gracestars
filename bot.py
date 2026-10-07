@@ -4822,9 +4822,14 @@ def funnel_text(p: str, via: str = "all") -> str:
         def _ab(k):
             n, paid = ab[k]
             return f"{paid} из {n} ({_pct(paid, n)})"
-        text += (f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> тест наценки новичков, 7 дн: "
-                 f"{newbie_markup():g}% — оплатили {_ab('A')} · "
-                 f"+{AB_NEWBIE_EXTRA:g} п.п. — оплатили {_ab('B')}" + ("" if AB_NEWBIE_ON else " <i>(тест выключен)</i>") + "\n")
+        text += (f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>тест наценки новичков</b>\n"
+                 f"оплатили в течение 7 дней после первого счёта:\n"
+                 f"· обычные дни, наценка {newbie_markup():g}%: {_ab('A')}\n"
+                 f"· тестовые дни, наценка {newbie_markup() + AB_NEWBIE_EXTRA:g}%: {_ab('B')}\n")
+        if min(ab["A"][0], ab["B"][0]) < 30:
+            text += "<i>пока мало данных, разница может быть случайной</i>\n"
+        if not AB_NEWBIE_ON:
+            text += "<i>тест сейчас выключен</i>\n"
     if worst:
         text += f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> больше всего теряем: «{worst[1]}» → «{worst[2]}» (ушли {worst[3]}, конверсия {worst[0] * 100:.0f}%)\n"
     text += (f"\n<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> авто-напоминания: <b>{'включены' if on else 'выключены'}</b>\n"

@@ -64,6 +64,10 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span style="font-size: 18px; font-weight: 700; color: #FFC46B">{{subConv}}</span>
 </div>
 
+<template data-if="abShow"><div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px"><svg width="18" height="18" viewBox="0 0 24 24" fill="url(#gsg)"><path d="M12 2l3 6 6 1-4.5 4 1 6-5.5-3-5.5 3 1-6L3 9l6-1z"/></svg>{{abTitle}}</span>
+<template data-for="abLines" data-as="l"><span style="font-size: 13px; color: #C9C3CC; line-height: 1.4">{{l.t}}</span></template>
+</div></template>
 <div style="display: flex; flex-direction: column; gap: 8px">
 <div style="display: flex; align-items: center; justify-content: space-between; padding: 0 6px">
 <span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Авто-напоминания</span>

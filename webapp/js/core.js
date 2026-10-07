@@ -30,6 +30,18 @@ if (IN_TG && !TG) {   // скрипт telegram не загрузился — м�
 const G = { me: null, session: null, cache: {} };
 
 /* ---------------- форматирование ---------------- */
+// строки теста наценки новичков (воронка десктопа и мини-аппа)
+function abTestLines(t) {
+  if (!t || !(t.on || t.a[0] || t.b[0])) return [];
+  const f = (x) => x[1] + ' из ' + x[0] + (x[0] ? ' (' + Math.round(x[1] / x[0] * 100) + '%)' : '');
+  const out = ['оплатили в течение 7 дней после первого счёта:',
+    '· обычные дни, наценка ' + String(t.base).replace('.', ',') + '%: ' + f(t.a),
+    '· тестовые дни, наценка ' + String(+(t.base + t.extra).toFixed(2)).replace('.', ',') + '%: ' + f(t.b)];
+  if (Math.min(t.a[0], t.b[0]) < 30) out.push('пока мало данных, разница может быть случайной');
+  if (!t.on) out.push('тест сейчас выключен');
+  return out;
+}
+
 const F = {
   int(n) { return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' '); },
   money(v) {

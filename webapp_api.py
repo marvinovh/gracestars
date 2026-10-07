@@ -1031,7 +1031,8 @@ async def admin_funnel(request):
         src.append({"src": s, "came": n, "bought": b, "rev": r})
     since_ev = int(B._setting("events_since", 0) or 0)
     return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], via=via, mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
-              nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1")
+              nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1",
+              ab_test=ab_test_payload())
 
 def ab_test_payload() -> dict:
     ab = B.newbie_test_stats(7)
