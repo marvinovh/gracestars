@@ -633,7 +633,7 @@ async def achievement_claim(request):
             qc("DELETE FROM user_achievements WHERE user_id = ? AND key = ?", (uid, a["key"]))
             return err(f"сейчас уже действует скидка {total:g}% — заберите награду, когда она закончится")
     try:
-        await B.log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> достижение «{a['title'].lower()}»: пользователь {uid} получил награду — {_reward_text(kind, val)}", B.TOPIC_MAIN)
+        await B.log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> достижение «{a['title'].lower()}»: пользователь {uid} получил награду — {_reward_text(kind, val)}", B.TOPIC_ACH)
     except Exception:
         pass
     return ok(achievements=achievements_for(uid), prize=_reward_text(kind, val), note=note)

@@ -76,6 +76,7 @@ TOPIC_UNPAID = int(os.getenv("TOPIC_UNPAID", 0)) or None
 TOPIC_PROMO = int(os.getenv("TOPIC_PROMO", 0)) or None
 TOPIC_REF = int(os.getenv("TOPIC_REF", 0)) or None
 TOPIC_GIFT = int(os.getenv("TOPIC_GIFT", 0)) or None
+TOPIC_ACH = int(os.getenv("TOPIC_ACH", 446)) or None   # логи достижений
 
 # ID подарка (Telegram Gifts)
 GIFT_BEAR_ID = os.getenv("GIFT_BEAR_ID", "5170233102089322756")
@@ -1205,7 +1206,6 @@ async def maybe_auto_lite(user_id: int):
     _start_hist[user_id] = h[-5:]
     if len(h) >= 2:
         set_lite(user_id, True)
-        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> пользователю {user_id} включен упрощенный главный экран (два /start подряд — похоже, клиент падает на rich-сообщении). вернуть: /rich от его имени или кнопка «полная версия».", TOPIC_MAIN)
 
 async def stream_draft(chat_id: int, html_text: str, rich: bool = False, delay: float = STREAM_DELAY):
     """плавно «печатает» сообщение черновиком (как официальный бот с кодами).
