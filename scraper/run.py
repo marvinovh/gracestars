@@ -26,8 +26,8 @@ def parse_fish(t):   # кнопка «Pay 749.45 RUB»
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
 def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
     return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
-def parse_lame(t):   # страница платёжки: «Сумма к оплате 732,95 ₽»
-    return last_num(r"Сумма к оплате\s*([\d\s.,]+)\s*₽", t)
+def parse_lame(t):   # страница платёжки: «Сумма к оплате 732,95 ₽» (с 07.10 paypear.ru: «Сумма платежа 732,95 ₽»)
+    return last_num(r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽", t)
 
 BOTS = {
     "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
@@ -72,8 +72,10 @@ async def run_bot(page, user, steps):
     await asyncio.sleep(3)
     await page.locator(".search-group a.chatlist-chat, .search-group-contacts a, .search-super-content-chats a").first.click()
     await asyncio.sleep(4)
+    last_say = None
     for s in steps:
         if s.startswith("say:"):
+            last_say = s
             await page.locator("div.input-message-input").first.click(force=True)
             await page.keyboard.type(s[4:]); await page.keyboard.press("Enter")
         elif s.startswith("url:"):
@@ -95,6 +97,9 @@ async def run_bot(page, user, steps):
                     break
                 except Exception:
                     if attempt == 3: raise
+                    if last_say == "say:/start":   # бот иногда не отвечает на первый /start (npm 06.10) — шлем ещё раз
+                        await page.locator("div.input-message-input").first.click(force=True)
+                        await page.keyboard.type("/start"); await page.keyboard.press("Enter")
                     await asyncio.sleep(5)   # боты вроде lame отвечают «подожди немного…» на частые нажатия
         await asyncio.sleep(random.uniform(*PAUSE.get(user, (3.5, 5))))
         await dismiss_popups(page)
