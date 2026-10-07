@@ -252,7 +252,8 @@ class ProfileScreen extends Screen {
         const st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
         const ic = { ['i_' + a.icon]: true };
         return Object.assign({ title: a.title, ready: st === 'ready', col: (arr.length % 3 === 1 && ai === arr.length - 1) ? '2' : 'auto',
-          prog: st === 'claimed' ? '✓ получено' : st === 'ready' ? 'забрать' : a.cur + ' / ' + F.int(a.goal),
+          showBar: st === 'locked', showText: st !== 'locked', pct: Math.max(a.cur > 0 ? 6 : 0, Math.min(100, a.cur / a.goal * 100)) + '%',
+          prog: st === 'claimed' ? '✓ получено' : 'забрать',
           progColor: st === 'claimed' ? '#4CE06A' : st === 'ready' ? '#FFC46B' : '#9A949E',
           border: st === 'ready' ? '#FF9F30' : st === 'claimed' ? 'rgba(50,215,75,0.3)' : 'rgba(255,255,255,0.06)',
           bg: st === 'ready' ? 'linear-gradient(165deg, rgba(255,140,39,0.22), #141217 70%)' : '#141217',
