@@ -301,7 +301,7 @@ class ReferralsScreen extends Screen {
 }
 
 /* ---------------- рулетка ---------------- */
-const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'VPN', 'VPN LTE', 'пусто'];
+const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'VPN LTE', 'пусто'];
 
 class RouletteScreen extends Screen {
   constructor(p) { super(p); this.state = { seq: this.makeSeq(null), pos: 5, anim: false, phase: 'ready', res: null }; }
@@ -361,7 +361,7 @@ class RouletteScreen extends Screen {
     const prizes = d.odds.map(o => {
       const lbl = o.label === 'VPN LTE' ? 'LTE' : o.label;
       const title = o.type === 'discount' ? 'Скидка ' + o.label : o.type === 'stars' ? o.val + ' звёзд на аккаунт' : o.type.indexOf('vpn') === 0 ? 'Подписка richvpn на месяц' : o.type === 'spin' ? 'Бонусный спин' : o.label;
-      const sub = o.type === 'stars' ? 'после первой покупки; новичкам — скидка 7%' : (SUBS[o.label] || '');
+      const sub = o.type === 'stars' ? 'после первой покупки; новичкам — бонусный спин или скидка 7%' : (SUBS[o.label] || '');
       return { label: lbl, title, sub, hasSub: !!sub, pct: F.num(o.chance) + '%', bg: 'rgba(255,140,39,0.16)', fg: '#FFC46B' };
     });
     prizes.push({ label: '—', title: 'Пустой сектор', sub: '', hasSub: false, pct: F.num(d.empty) + '%', bg: '#1A181D', fg: '#6F6A73' });
