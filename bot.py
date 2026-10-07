@@ -4071,7 +4071,7 @@ class ReviewStates(StatesGroup):
     text = State()
 
 REVIEW_ASK_GAP = 3 * 86400   # не спрашиваем одного человека чаще раза в 3 дня
-REVIEWS_MIN_SHOW = 5         # рейтинг на главном показываем, когда отзывов хотя бы столько
+REVIEWS_MIN_SHOW = 25        # рейтинг на главном показываем, когда отзывов хотя бы столько
 _rev_cache = {"ts": 0.0, "val": (0.0, 0)}
 
 def ru_plural(n: int, one: str, few: str, many: str) -> str:
