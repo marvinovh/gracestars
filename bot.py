@@ -2437,14 +2437,16 @@ async def unpaid_orders_scheduler():
                             f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>неоплаченный заказ #{oid}</b> (прошло 10 минут)\n\n"
                             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>пользователь:</b> <code>{user_id}</code> ({safe_uname})\n"
                             f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> {what_t}\n\n"
-                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽"
+                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽\n"
+                            f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> <b>метод оплаты:</b> {order_pay_label(oid)}"
                         )
                     else:
                         msg = (
                             f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>неоплаченный счет #{oid}</b> (прошло 10 минут)\n\n"
                             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>пользователь:</b> <code>{user_id}</code> ({safe_uname})\n"
                             f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> пополнение баланса\n\n"
-                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽"
+                            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>сумма:</b> {amount_rub:.2f} ₽\n"
+                            f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> <b>метод оплаты:</b> {order_pay_label(oid)}"
                         )
                     await log_to_group(msg, TOPIC_UNPAID)
 
