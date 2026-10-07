@@ -523,7 +523,7 @@ def discount_log_line(paid_rub: float, pct, src) -> str:
     if not pct:
         return ""
     base = paid_rub / (1 - pct / 100.0) if pct < 100 else paid_rub
-    return (f"\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))}) — "
+    return (f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))}) — "
             f"без скидки {base:.2f} руб., покупатель сэкономил {base - paid_rub:.2f} руб.")
 
 def grant_discount(user_id: int, pct: float, src: str = "рулетка"):
@@ -2184,11 +2184,34 @@ def order_via(oid) -> str:
     r = db_query("SELECT via FROM orders WHERE id = ?", (oid,), fetchone=True)
     return (r[0] if r and r[0] else "bot")
 
-def via_line(src: str) -> str:
-    """строка в лог продажи: где куплено"""
-    return "\nгде: <b>мини-апп</b>" if src == "miniapp" else "\nгде: <b>бот</b>"
+FIRST_PURCHASE_LINE = "\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>первая покупка</b> этого пользователя!"
 
-FIRST_PURCHASE_LINE = "\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>первая покупка</b> этого пользователя!"
+PAY_LABELS = {"sbp": "сбп · юkassa", "bank_card": "карта рф · юkassa", "platega_crypto": "криптовалюта · platega", "platega_card": "иностранная карта · platega",
+              "cryptobot": "cryptobot · ton", "internal": "баланс бота"}
+
+def pay_label(pay_method, payment_id=None) -> str:
+    """человекочитаемый способ оплаты для лога продажи"""
+    pid = str(payment_id or "")
+    if pay_method in PAY_LABELS:
+        return PAY_LABELS[pay_method]
+    if pid.startswith("platega:"): return PAY_LABELS["platega_crypto"]
+    if pid.startswith("cryptobot:"): return PAY_LABELS["cryptobot"]
+    return "юkassa" if pid else "не определен"
+
+def order_pay_label(oid) -> str:
+    r = db_query("SELECT pay_method, payment_id FROM orders WHERE id = ?", (oid,), fetchone=True)
+    return pay_label(*(r or (None, None)))
+
+def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buyer_id: int, buyer_uname: str, method: str, src: str, discount_line: str = "", first: bool = False) -> str:
+    """сообщение о продаже в логах: заголовок, затем абзацы — что куплено, оплата, покупатель, скидка/первая покупка"""
+    return (f"{emoji} <b>успешная продажа</b>\n"
+            f"{what} для {html.escape(recipient)}\n\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: <b>{amount_rub:.2f} руб.</b>\n"
+            f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> оплата: <b>{method}</b>\n"
+            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'в боте'}</b>\n\n"
+            f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
+            + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
+            + (FIRST_PURCHASE_LINE if first else ""))
 
 async def process_successful_order(order_tuple, paid_ts: float | None = None):
     oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = order_tuple
@@ -2260,10 +2283,8 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
                 asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
-                log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {stars} звезд для {html.escape(recipient)}.\nсумма: {amount_rub:.2f} руб. (покупатель id: {user_id} / {buyer_uname})"
-                            + via_line(order_via(oid))
-                            + discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None)
-                            + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
+                log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд", recipient, amount_rub, user_id, buyer_uname,
+                                         order_pay_label(oid), order_via(oid), discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None), is_first_purchase)
                 attach_purchase_log(user_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
                 if bonus > 0:
@@ -3654,10 +3675,8 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
-        log_text = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> успешная продажа: {data['amount']} звезд для {html.escape(data['recipient'])}.\nсумма: {price_rub:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, оплата с баланса)"
-                    + via_line("miniapp" if event is None else "bot")
-                    + discount_log_line(price_rub, log_pct, log_src)
-                    + (FIRST_PURCHASE_LINE if is_first_purchase else ""))
+        log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{data['amount']} звезд", data['recipient'], price_rub, buyer_id, buyer_uname,
+                                 PAY_LABELS["internal"], "miniapp" if event is None else "bot", discount_log_line(price_rub, log_pct, log_src), is_first_purchase)
         attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
         if bonus > 0:
@@ -3793,7 +3812,7 @@ def update_user_stats_premium(user_id: int, amount_rub: float):
     """покупка premium считается покупкой, но без реферального бонуса и без звезд"""
     db_query("UPDATE users SET orders_count = orders_count + 1, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
 
-async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot"):
+async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot", method: str | None = None):
     """запись продажи premium: статистика, транзакция, лог, подарок за первую покупку. возвращает секунды от оплаты до выдачи"""
     user_before = get_user(buyer_id)
     buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
@@ -3803,8 +3822,8 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     deliver_sec = time.time() - paid_ts
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
-    plog = (f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> успешная продажа: telegram premium на {PREMIUM_NAMES[months]} для {html.escape(recipient)}.\n"
-            f"сумма: {price:.2f} руб. (покупатель id: {buyer_id} / {buyer_uname}, {via})" + via_line(src) + (FIRST_PURCHASE_LINE if is_first else ""))
+    plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname,
+                         method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, "", is_first)
     attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
     if is_first:
         await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
@@ -3850,7 +3869,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
     slow.cancel()
     await notice
     if ok:
-        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid))
+        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid), order_pay_label(oid))
         db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
         await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
         asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
@@ -4114,7 +4133,7 @@ async def rate_tx(user_id: int, tx: int, n: int):
     stars_line = "★" * n + "☆" * (5 - n)
     u = get_user(user_id)
     who = f"{user_id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
-    await append_purchase_log(tx, f"\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5), мини-апп")
+    await append_purchase_log(tx, f"\n\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5), мини-апп")
     if n <= 3:
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch низкая оценка {n}/5 от {who}\nпокупка: {_review_item(tx)}", TOPIC_MAIN)
     return None
@@ -4182,7 +4201,7 @@ async def review_rate(callback: types.CallbackQuery, state: FSMContext):
     except Exception: pass
     u = get_user(callback.from_user.id)
     who = f"{callback.from_user.id} ({html.escape(str(u[1])) if u and u[1] else 'без юзернейма'})"
-    await append_purchase_log(tx, f"\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5)")
+    await append_purchase_log(tx, f"\n\n<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> оценка покупателя: {stars_line} ({n}/5)")
     if n <= 3:   # плохие оценки — отдельным алертом, на них нужно отреагировать
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch низкая оценка {n}/5 от {who}\nпокупка: {_review_item(tx)}", TOPIC_MAIN)
 
