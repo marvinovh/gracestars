@@ -39,7 +39,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 <div style="background: #141217; border-radius: 14px; overflow: hidden">
 <template data-for="users" data-as="u">
 <a href="{{u.href}}" style="color: #FFFFFF; text-decoration: none; min-height: 62px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 #24212A">
-<span style="width: 40px; height: 40px; border-radius: 20px; background: {{u.bg}}; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 600; color: #FFFFFF; flex: none">{{u.initial}}</span>
+<span style="position: relative; overflow: hidden; width: 40px; height: 40px; border-radius: 20px; background: {{u.bg}}; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700; color: #FFFFFF; flex: none">{{u.initial}}<img src="{{u.photo}}" alt="" referrerpolicy="no-referrer" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover"></span>
 <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
 <span style="font-size: 16px">{{u.name}}</span>
 <span style="font-size: 13px; color: #9A949E">{{u.orders}} · с {{u.since}}</span>

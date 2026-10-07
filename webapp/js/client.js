@@ -279,7 +279,7 @@ class ReferralsScreen extends Screen {
     const self = this, d = this.d, c = this.state.copied;
     const refs = d.refs.map((r, i) => {
       const first = !r.bought;
-      return { name: r.name, initial: F.initial(r.name), stars: F.int(r.stars), rate: (first ? d.first_pct : d.next_pct) + '%', bg: PAL[i % PAL.length],
+      return { name: r.name, initial: F.initial(r.name), stars: F.int(r.stars), rate: (first ? d.first_pct : d.next_pct) + '%', photo: r.av, bg: avatarBg(r.name.length * 7919 + i),
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {

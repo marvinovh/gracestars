@@ -214,6 +214,75 @@ async def logout(request):
     return ok()
 
 
+# ---------------------------------------------------------------- аватарки пользователей
+
+AV_DIR = os.path.join("data", "avatars")
+AV_TTL, AV_NONE_TTL = 7 * 86400, 86400          # фото обновляем раз в неделю, «нет фото» перепроверяем раз в сутки
+_AV_PX = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")  # прозрачный 1x1: у кого фото нет, под ним видна буква
+_av_sem = None
+
+def _av_key() -> bytes:
+    return hashlib.sha256(b"avatar:" + B.BOT_TOKEN.encode()).digest()
+
+def avatar_url(uid) -> str:
+    """подписанная ссылка на аватарку: <img> не умеет слать заголовки авторизации, подпись выдается только тем, кто имеет право видеть список"""
+    sig = hmac.new(_av_key(), str(int(uid)).encode(), hashlib.sha256).hexdigest()[:20]
+    return f"/avatar/{int(uid)}?s={sig}"
+
+async def _av_load(uid: int) -> bytes | None:
+    """JPEG 160×160 из фото профиля (Bot API getUserProfilePhotos), с дисковым кэшем; None — фото нет/скрыто"""
+    os.makedirs(AV_DIR, exist_ok=True)
+    jp, none = os.path.join(AV_DIR, f"{uid}.jpg"), os.path.join(AV_DIR, f"{uid}.none")
+    now = time.time()
+    if os.path.exists(jp) and now - os.path.getmtime(jp) < AV_TTL:
+        return open(jp, "rb").read()
+    if os.path.exists(none) and now - os.path.getmtime(none) < AV_NONE_TTL:
+        return None
+    global _av_sem
+    if _av_sem is None:
+        _av_sem = asyncio.Semaphore(4)
+    async with _av_sem:
+        try:
+            res, e = await B.tg_api("getUserProfilePhotos", {"user_id": uid, "limit": 1})
+            photos = (res or {}).get("photos") or []
+            if e or not photos:
+                open(none, "w").close()
+                if os.path.exists(jp) and not e:
+                    os.remove(jp)
+                return open(jp, "rb").read() if os.path.exists(jp) else None
+            fid = sorted(photos[0], key=lambda x: x.get("width", 0))[-1]["file_id"]
+            f = await B.bot.get_file(fid)
+            buf = await B.bot.download_file(f.file_path)
+            from PIL import Image
+            import io
+            im = Image.open(io.BytesIO(buf.read())).convert("RGB")
+            w, h = im.size; m = min(w, h)
+            im = im.crop(((w - m) // 2, (h - m) // 2, (w - m) // 2 + m, (h - m) // 2 + m)).resize((160, 160))
+            out = io.BytesIO(); im.save(out, "JPEG", quality=82)
+            open(jp, "wb").write(out.getvalue())
+            if os.path.exists(none): os.remove(none)
+            return out.getvalue()
+        except Exception as ex:
+            logging.warning(f"avatar {uid}: {ex}")
+            if os.path.exists(jp):
+                return open(jp, "rb").read()
+            return None
+
+async def avatar_handler(request):
+    try:
+        uid = int(request.match_info["uid"])
+    except ValueError:
+        return web.Response(status=404)
+    sig = request.query.get("s", "")
+    good = hmac.new(_av_key(), str(uid).encode(), hashlib.sha256).hexdigest()[:20]
+    if not hmac.compare_digest(sig, good):
+        return web.Response(status=403)
+    data = await _av_load(uid)
+    if data:
+        return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=43200"})
+    return web.Response(body=_AV_PX, content_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
 # ---------------------------------------------------------------- клиент: магазин
 
 def pricing_params(uid: int) -> dict:
@@ -677,7 +746,7 @@ async def referrals(request):
     refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (uid,))
     total = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ?", (uid,))[0]
     return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=B.REF_FIRST_PCT, next_pct=B.REF_NEXT_PCT, total=total,
-              refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2])} for r in refs])
+              refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
 
 # ---------------------------------------------------------------- клиент: рулетка
@@ -1050,7 +1119,7 @@ async def admin_clients(request):
         if qtext and qtext.lstrip("@") not in (name + str(uid)).lower():
             continue
         out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
-                    "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked)})
+                    "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid)})
     if f == "all":   # «все» — сначала новые
         out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
     else:            # топ и подозрительные — по тратам
@@ -1075,7 +1144,7 @@ async def admin_user(request):
         ref = {"id": ref_id, "name": uname_of(ru[1] if ru else None, ref_id)}
     refs_income = sum(B._referral_income_estimate(r[0]) for r in qa("SELECT user_id FROM users WHERE referrer_id = ?", (uid,)))
     exp = B.discount_expires_at(uid)
-    return ok(id=uid, name=uname_of(name, uid), balance=balance or 0, orders=oc or 0, stars=sb or 0, spent=spent or 0, created=created or 0,
+    return ok(id=uid, av=avatar_url(uid), name=uname_of(name, uid), balance=balance or 0, orders=oc or 0, stars=sb or 0, spent=spent or 0, created=created or 0,
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income,
@@ -1084,7 +1153,7 @@ async def admin_user(request):
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
     refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 50", (uid,))
-    return ok(rows=[{"id": r[0], "name": uname_of(r[1], r[0]), "orders": r[2] or 0, "stars": r[3] or 0, "income": B._referral_income_estimate(r[0])} for r in refs])
+    return ok(rows=[{"id": r[0], "name": uname_of(r[1], r[0]), "orders": r[2] or 0, "stars": r[3] or 0, "income": B._referral_income_estimate(r[0]), "av": avatar_url(r[0])} for r in refs])
 
 async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
@@ -1392,6 +1461,7 @@ def make_app() -> web.Application:
     r.add_post("/api/checkout", U(checkout))
     r.add_post("/api/pay", U(pay))
     r.add_get("/api/order/{ref}", U(order_status))
+    r.add_get("/avatar/{uid}", avatar_handler)
     r.add_get("/api/review/offer", U(review_offer_api))
     r.add_post("/api/achievements/claim", U(achievement_claim))
     r.add_post("/api/review", U(review_rate_api))
