@@ -502,6 +502,34 @@ class DeskSupport extends Screen {
     try { this.cards[id] = await api('/admin/tickets/' + id); App.schedule(); } catch (e) { }
   }
   pickF(f) { this.setState({ f }); }
+  onReplyDraft(e) { this.state.draft = e.target.value; }
+  onReplyKey(e) {
+    const ev = e.nativeEvent;
+    if (e.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+    e.preventDefault();
+    this.sendReply();
+  }
+  async sendReply() {
+    const id = this.state.sel, text = (this.state.draft || '').trim();
+    if (!id || this.state.sending) return;
+    if (!text) return UI.toast('напишите ответ', 'err');
+    this.state.sending = true;
+    try {
+      await api('/admin/tickets/' + id + '/reply', { body: { text } });
+      this.clearReply();
+    } catch (e) {
+      UI.err(e);
+      if (/сохранено/.test(e.message)) this.clearReply();
+    }
+    this.state.sending = false;
+    await this.fetchCard(id, true);
+    this.setState({});
+  }
+  clearReply() {
+    this.state.draft = '';
+    const ta = document.querySelector('[data-desk-reply]');
+    if (ta) ta.value = '';
+  }
   async closeSel() {
     const id = this.state.sel;
     if (!id) return;
@@ -535,7 +563,8 @@ class DeskSupport extends Screen {
       sLabel: c ? c.label : '', sId: c ? 'id ' + c.id : '', sCreated: c ? 'создано ' + F.date(c.created) : '',
       sStatus: c ? (c.status === 'open' ? 'открыто' : 'закрыто') : '', sStFg: c && c.status === 'open' ? '#4CE06A' : '#9A949E',
       sStBg: c && c.status === 'open' ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.12)',
-      canClose: !!c && c.status === 'open', msgs, hasMsgs: msgs.length > 0, noMsgs: msgs.length === 0,
+      canClose: !!c && c.status === 'open', canReply: !!c && c.status === 'open', msgs, hasMsgs: msgs.length > 0, noMsgs: msgs.length === 0,
+      replySend() { self.sendReply(); }, onReplyDraft(e) { self.onReplyDraft(e); }, onReplyKey(e) { self.onReplyKey(e); },
       askNotify: perm === 'default', notifyOn: perm === 'granted', notifyBlocked: perm === 'denied', notifyNA: perm === 'unsupported',
       notifyAsk() { ticketNotifyAsk(); }, closeSel() { self.closeSel(); },
     });

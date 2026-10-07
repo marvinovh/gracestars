@@ -967,6 +967,17 @@ async def admin_ticket_close(request):
         return err(str(e))
     return ok(done=True)
 
+async def admin_ticket_reply(request):
+    tid = int(request.match_info["tid"])
+    text = str((await body(request)).get("text") or "").strip()
+    if not 1 <= len(text) <= 2000:
+        return err("напишите ответ (до 2000 символов)")
+    try:
+        await B.ticket_reply_admin(tid, text)
+    except B.TicketError as e:
+        return err(str(e))
+    return ok(done=True)
+
 async def admin_tickets_state(request):
     open_n = qa("SELECT COUNT(*) FROM tickets WHERE status = 'open'")[0][0]
     max_id = qa("SELECT COALESCE(MAX(id), 0) FROM tickets")[0][0]
@@ -1636,6 +1647,7 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/tickets/state", A(admin_tickets_state))
     r.add_get("/api/admin/tickets/{tid:\\d+}", A(admin_ticket))
     r.add_post("/api/admin/tickets/{tid:\\d+}/close", A(admin_ticket_close))
+    r.add_post("/api/admin/tickets/{tid:\\d+}/reply", A(admin_ticket_reply))
     r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle))
     r.add_get("/api/admin/delivery", A(admin_delivery))
     r.add_get("/api/admin/orders", A(admin_orders))

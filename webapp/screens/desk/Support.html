@@ -82,6 +82,13 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div data-raw style="max-width: 82%; border-radius: 14px; padding: 9px 12px; background: {{m.bg}}; color: {{m.fg}}; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere">{{m.text}}</div>
 </div></template>
 </div>
+<template data-if="canReply"><div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; align-items: flex-end; gap: 8px">
+<textarea data-desk-reply data-keep rows="2" maxlength="2000" onInput="{{onReplyDraft}}" onKeyDown="{{onReplyKey}}" placeholder="ответ клиенту" style="flex: 1; min-width: 0; max-height: 160px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 14px; padding: 10px 12px; resize: vertical; outline: none; box-sizing: border-box"></textarea>
+<button type="button" onClick="{{replySend}}" style="height: 44px; padding: 0 18px; border-radius: 14px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; flex: none">отправить</button>
+</div>
+<span style="font-size: 12px; color: #6F6A73">enter — отправить, shift+enter — новая строка. ответ уйдёт клиенту в бот и продублируется в топик группы</span>
+</div></template>
 <template data-if="canClose"><button type="button" onClick="{{closeSel}}" style="height: 44px; border-radius: 14px; border: 0; background: rgba(255,105,97,0.12); color: #FF8A84; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">закрыть обращение</button></template>
 <span style="font-size: 12px; color: #6F6A73; line-height: 1.4">закрытие удаляет топик обращения в группе; клиент получит уведомление. если топик удалили вручную в группе, обращение тоже считается закрытым.</span>
 </template>

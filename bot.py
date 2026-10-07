@@ -6951,6 +6951,25 @@ async def ucard_delete_do(callback: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> аккаунт <code>{uid}</code> удален.", kb)
 
+async def ticket_chat_open(message: types.Message, state: FSMContext) -> bool:
+    if message.from_user is None or message.from_user.id in ADMIN_IDS:
+        return False
+    if await state.get_state() is not None:
+        return False
+    return db_query("SELECT 1 FROM tickets WHERE user_id = ? AND status = 'open'", (message.from_user.id,), fetchone=True) is not None
+
+@dp.message(ticket_chat_open, F.text, ~F.text.startswith("/"))
+async def ticket_chat_text(message: types.Message):
+    text = message.text.strip()
+    if not text:
+        return
+    if len(text) > 1000:
+        return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> сообщение длиннее 1000 символов — разбейте на несколько.")
+    try:
+        await ticket_send_user(message.from_user.id, text)
+    except TicketError as e:
+        await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {html.escape(str(e))}")
+
 # --- БЫСТРАЯ ПОКУПКА И СЕКРЕТНАЯ КОМАНДА АДМИНОВ ---
 
 @dp.message(F.text.isdigit())
@@ -7293,6 +7312,27 @@ async def ticket_close_admin(tid: int):
         await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_CLOSED_TEXT}")
     except Exception as e:
         logging.error(f"ticket close notify error: {e}")
+
+async def ticket_reply_admin(tid: int, text: str):
+    row = db_query("SELECT user_id, thread_id, status FROM tickets WHERE id = ?", (tid,), fetchone=True)
+    if row is None:
+        raise TicketError("обращение не найдено")
+    uid, thread_id, status = row
+    if status != 'open':
+        raise TicketError("обращение закрыто, клиент может открыть новое")
+    now = int(time.time())
+    db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'support', ?, ?)", (tid, text, now), commit=True)
+    db_query("UPDATE tickets SET last_at = ? WHERE id = ?", (now, tid), commit=True)
+    if thread_id and LOG_GROUP_ID:
+        try:
+            await bot.send_message(LOG_GROUP_ID, f"ответ из десктопа:\n{html.escape(text)}", message_thread_id=thread_id)
+        except Exception as e:
+            logging.error(f"ticket desk mirror error: {e}")
+    try:
+        await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> поддержка:\n{html.escape(text)}")
+    except Exception as e:
+        logging.error(f"ticket deliver error: {e}")
+        raise TicketError("сохранено, но клиент не получил сообщение (возможно, заблокировал бота)")
 
 async def ticket_watch_scheduler():
     await asyncio.sleep(120)

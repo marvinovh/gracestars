@@ -163,7 +163,7 @@ const Tpl = {
   preload(names) { names.forEach(n => this.load(n).catch(() => { })); },
 };
 
-const EV_MAP = { onclick: 'click', onchange: 'change', onmousedown: 'mousedown', onmousemove: 'mousemove', onmouseup: 'mouseup', onmouseleave: 'mouseleave', oninput: 'input' };
+const EV_MAP = { onclick: 'click', onchange: 'change', onmousedown: 'mousedown', onmousemove: 'mousemove', onmouseup: 'mouseup', onmouseleave: 'mouseleave', oninput: 'input', onkeydown: 'keydown' };
 const BOOL_ATTRS = { disabled: 1, checked: 1, hidden: 1, open: 1 };
 const RX = /\{\{\s*([\w.$]+)\s*\}\}/g;
 
@@ -251,7 +251,7 @@ function evProxy(e, el) {
   return { target: e.target, currentTarget: el, clientX: e.clientX, clientY: e.clientY, key: e.key, nativeEvent: e,
     preventDefault() { e.preventDefault(); }, stopPropagation() { e.stopPropagation(); } };
 }
-['click', 'input', 'change', 'mousedown', 'mousemove', 'mouseup'].forEach(type => {
+['click', 'input', 'change', 'mousedown', 'mousemove', 'mouseup', 'keydown'].forEach(type => {
   document.addEventListener(type, e => {
     const el = e.target.closest && e.target.closest('[data-on-' + type + ']');
     if (!el) return;

@@ -343,6 +343,12 @@ class SupportScreen extends Screen {
       inputPh: closed ? 'новое сообщение' : 'ваш вопрос',
       sendOp: this.state.sending ? '0.5' : '1',
       back() { App.back(); }, onDraft(e) { self.state.draft = e.target.value; }, send() { self.send(); },
+      onKey(e) {
+        const ev = e.nativeEvent;
+        if (e.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+        e.preventDefault();
+        self.send();
+      },
     };
   }
 }

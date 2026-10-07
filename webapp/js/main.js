@@ -13,7 +13,7 @@ const TABS = new Set(['Main', 'Profile', 'Referrals', 'admin/Home', 'admin/Order
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order',
   'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']);
-const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready']);
+const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready', 'polling']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------------- нижнее меню: liquid glass, линза переезжает между вкладками, можно вести пальцем ---------------- */
@@ -185,7 +185,7 @@ const App = {
         return node;
       },
       onBeforeElUpdated(from, to) {
-        if (from === document.activeElement && from.tagName === 'TEXTAREA') to.textContent = from.value;
+        if (from.tagName === 'TEXTAREA' && (from === document.activeElement || from.hasAttribute('data-keep'))) to.textContent = from.value;
         if (from.tagName === 'DETAILS' && from.open) to.setAttribute('open', '');
         if (from.tagName === 'VIDEO') return false;   // видео не трогаем — не перезапускается и не мигает
         return !from.isEqualNode(to);
