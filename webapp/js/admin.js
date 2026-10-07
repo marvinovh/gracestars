@@ -49,6 +49,15 @@ async function fundBot() {
   } catch (e) { UI.err(e); }
 }
 
+/* здоровье интеграций: цвета состояний и итог для шапки блока (мини-апп и десктоп) */
+const HSTATE = { ok: '#32D74B', warn: '#FFB340', fail: '#FF453A', none: '#6F6A73' };
+function healthSummary(items) {
+  const bad = items.filter(i => i.state === 'fail').length, warn = items.filter(i => i.state === 'warn').length;
+  if (bad) return { fg: '#FF8A84', text: bad + ' ' + F.plural(bad, 'сбой', 'сбоя', 'сбоев') };
+  if (warn) return { fg: '#FFB340', text: warn + ' под вопросом' };
+  return { fg: '#4CE06A', text: 'всё в порядке' };
+}
+
 class AdminHome extends Screen {
   async load() { this.d = await api('/admin/summary?p=7'); this.every(60000, async () => { try { this.d = await api('/admin/summary?p=7'); App.schedule(); } catch (e) { } }); }
   renderVals() {
@@ -59,6 +68,7 @@ class AdminHome extends Screen {
     const line = smoothPath(pts.length > 1 ? pts : [[0, 62], [350, 62]]);
     const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
     const prob = d.problems.length;
+    const H = d.health || { items: [], errors: [], errors_24h: 0 }, hs = healthSummary(H.items);
     const runColor = d.runway == null ? '#9A949E' : d.runway < 3 ? '#FF8A84' : d.runway < 10 ? '#FFB340' : '#4CE06A';
     return {
       salesBg: d.paused ? 'rgba(255,105,97,0.14)' : 'rgba(50,215,75,0.14)', salesFg: d.paused ? '#FF8A84' : '#4CE06A', salesDot: d.paused ? '#FF453A' : '#32D74B', salesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
@@ -74,6 +84,9 @@ class AdminHome extends Screen {
       cost: F.num(d.cost, 4), frag: F.num(d.frag_total, 4) + ' TON' + (d.frag_comm ? ' + ' + F.num(d.frag_comm) + '%' : ''), tonRub: F.num(d.ton_rub, 2),
       wallet: F.num(d.wallet, 1), approx: F.int(d.approx), runway: d.runway == null ? 'нет продаж' : '~' + Math.round(d.runway) + ' ' + F.plural(Math.round(d.runway), 'день', 'дня', 'дней'),
       runColor, walletPct: Math.min(100, d.runway == null ? 100 : d.runway / 30 * 100).toFixed(0) + '%', fund: fundBot,
+      health: H.items.map(i => ({ label: i.label, text: i.text, dot: HSTATE[i.state] || HSTATE.none })),
+      healthSum: hs.text, healthFg: hs.fg, hasErrs: H.errors.length > 0, errors24: H.errors_24h,
+      errors: H.errors.map(e => ({ text: e.text, when: F.ago(e.ts) })),
     };
   }
 }

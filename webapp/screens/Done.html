@@ -72,7 +72,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #FF
 <button type="button" onClick="{{rvSkip}}" style="flex: 0 0 auto; height: 46px; padding: 0 18px; border-radius: 23px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">позже</button>
 <button type="button" onClick="{{rvSend}}" style="flex: 1; height: 46px; border-radius: 23px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{rvOp}}">{{rvBtn}}</button>
 </div>
-<template data-if="rvBad"><a href="https://t.me/gracebot_support" style="text-align: center; font-size: 14px; font-weight: 600; color: #FFA53A; text-decoration: none">написать в поддержку</a></template>
+<template data-if="rvBad"><button type="button" onClick="{{toSupport}}" style="border: 0; background: transparent; font-family: inherit; cursor: pointer; text-align: center; font-size: 14px; font-weight: 600; color: #FFA53A; padding: 0">написать в поддержку</button></template>
 </div></template>
 
 <template data-if="rvThanks"><div style="align-self: stretch; border-radius: 22px; background: rgba(50,215,75,0.08); border: 0.5px solid rgba(50,215,75,0.3); padding: 14px 16px; text-align: center; font-size: 15px; font-weight: 700; color: #4CE06A">{{rvThanksText}}</div></template>

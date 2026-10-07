@@ -740,8 +740,26 @@ async def profile(request):
     streak = B.current_streak(uid)
     return ok(first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
-              disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL,
-              support_url="https://t.me/gracebot_support")
+              disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)
+
+async def support_get(request):
+    uid = uid_of(request)
+    row = B.ticket_latest(uid)
+    msgs = []
+    if row:
+        msgs = qa("SELECT side, text, ts FROM ticket_msgs WHERE ticket_id = ? ORDER BY id DESC LIMIT 100", (row[0],))[::-1]
+    return ok(status=row[2] if row else None, messages=[{"side": s, "text": t, "ts": ts} for s, t, ts in msgs])
+
+async def support_send(request):
+    uid = uid_of(request)
+    text = str((await body(request)).get("text") or "").strip()
+    if not 1 <= len(text) <= 1000:
+        return err("напишите вопрос (до 1000 символов)")
+    try:
+        await B.ticket_send_user(uid, text)
+    except B.TicketError as e:
+        return err(str(e), 429 if "слишком" in str(e) else 503)
+    return ok()
 
 async def referrals(request):
     uid = uid_of(request)
@@ -916,7 +934,18 @@ async def admin_summary(request):
         paused=B.fragment_paused(),
         period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
                 "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
-        recent=recent)
+        recent=recent, health=B.health_report(limit=5))
+
+
+async def admin_health(request):
+    return ok(**B.health_report(limit=50))
+
+async def admin_competitors(request):
+    try:
+        days = int(request.query.get("days", "30"))
+    except ValueError:
+        days = 30
+    return ok(**B.price_history(days))
 
 
 # ---------------------------------------------------------------- админка: воронка, выдача
@@ -1558,10 +1587,14 @@ def make_app() -> web.Application:
     r.add_post("/api/order/{ref}/check", U(order_check))
     r.add_get("/api/profile", U(profile))
     r.add_get("/api/referrals", U(referrals))
+    r.add_get("/api/support", U(support_get))
+    r.add_post("/api/support/message", U(support_send))
     r.add_get("/api/roulette", U(roulette))
     r.add_post("/api/roulette/spin", U(roulette_spin))
     r.add_get("/api/admin/summary", A(admin_summary))
     r.add_get("/api/admin/funnel", A(admin_funnel))
+    r.add_get("/api/admin/health", A(admin_health))
+    r.add_get("/api/admin/competitors", A(admin_competitors))
     r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle))
     r.add_get("/api/admin/delivery", A(admin_delivery))
     r.add_get("/api/admin/orders", A(admin_orders))

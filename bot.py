@@ -22,6 +22,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
 import json
 import contextvars
+from collections import deque
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
@@ -395,6 +396,15 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS reminders (user_id INTEGER PRIMARY KEY, for_purchase_ts INTEGER, sent_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS suspicious_seen (user_id INTEGER PRIMARY KEY, flagged_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS live_home (chat_id INTEGER PRIMARY KEY, msg_id INTEGER, user_id INTEGER, is_admin INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, thread_id INTEGER, status TEXT DEFAULT 'open', created_at INTEGER, last_at INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets (thread_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_user ON tickets (user_id, id)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ticket_msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER, side TEXT, text TEXT, ts INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_ticket_msgs_t ON ticket_msgs (ticket_id, id)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS price_points (handle TEXT, ts INTEGER, price REAL, PRIMARY KEY (handle, ts))")
+    cursor.execute("CREATE TABLE IF NOT EXISTS our_price_points (ts INTEGER PRIMARY KEY, price REAL, markup REAL)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS anomaly_log (kind TEXT, ts INTEGER, text TEXT)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_kind ON anomaly_log (kind, ts)")
     try: cursor.execute("ALTER TABLE live_home ADD COLUMN expires INTEGER")
     except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS promo_uses (code TEXT, user_id INTEGER, PRIMARY KEY (code, user_id))")
@@ -463,6 +473,15 @@ def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
     if commit: conn.commit()
     conn.close()
     return result
+
+def db_insert(query: str, args=()) -> int:
+    conn = sqlite3.connect("data/database.db")
+    try:
+        cur = conn.execute(query, args)
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
 
 DISCOUNT_TTL_DAYS = 3  # скидки из рулетки и за серию покупок сгорают через 3 дня
 REF_FIRST_PCT = 15.0   # реферал: % с первой покупки приглашенного
@@ -1012,6 +1031,7 @@ async def get_ton_balance_raw(address: str):
                             if data.get("ok"):
                                 val = int(data.get("result", 0)) / 1e9
                                 _bal_cache.update(ts=time.time(), val=val, good_ts=time.time())
+                                note_api("toncenter", True)
                                 return val
                         elif resp.status == 429:
                             await asyncio.sleep(1.5 * (attempt + 1))
@@ -1019,6 +1039,7 @@ async def get_ton_balance_raw(address: str):
             except Exception as e:
                 logging.error(f"ton balance error: {e}")
             await asyncio.sleep(1.0)
+        note_api("toncenter", False, "toncenter не ответил")
         return None
 
 async def get_ton_balance(address: str) -> float:
@@ -1762,13 +1783,41 @@ async def create_yookassa_payment(amount_rub: float, description: str, pay_metho
         }, uuid.uuid4())
     return await asyncio.to_thread(_create)
 
+API_HEALTH: dict = {}
+ERR_RING = deque(maxlen=300)
+
+def note_api(name: str, good: bool, err="") -> None:
+    now = int(time.time())
+    h = API_HEALTH.setdefault(name, {"ok": None, "ts": 0, "ok_ts": 0, "err": ""})
+    h["ts"], h["ok"] = now, good
+    if good:
+        h["ok_ts"], h["err"] = now, ""
+    else:
+        h["err"] = str(err)[:200]
+
+class _ErrRing(logging.Handler):
+    def emit(self, record):
+        try:
+            ERR_RING.append((record.created, record.name, record.getMessage()[:300]))
+        except Exception:
+            pass
+
+async def _noted(name: str, coro):
+    try:
+        res = await coro
+    except Exception as e:
+        note_api(name, False, e)
+        raise
+    note_api(name, True)
+    return res
+
 async def check_yookassa_payment(payment_id: str):
     if payment_id.startswith("platega:"):
-        return await check_platega_payment(payment_id)
+        return await _noted("platega", check_platega_payment(payment_id))
     if payment_id.startswith("cryptobot:"):
         return await check_cryptobot_payment(payment_id)
     def _check(): return Payment.find_one(payment_id)
-    return await asyncio.to_thread(_check)
+    return await _noted("yookassa", asyncio.to_thread(_check))
 
 # --- пауза продаж при недоступности fragment ---
 
@@ -1827,7 +1876,9 @@ async def fragment_health_scheduler():
             kind = None
             try:
                 await asyncio.to_thread(fragment_client.get_queue_status)
+                note_api("fragment", True)
             except Exception as e:
+                note_api("fragment", False, e)
                 kind = fragment_outage_kind(e)
                 if kind: logging.warning(f"fragment health: {e}")
             if kind:
@@ -2669,18 +2720,20 @@ async def price_update_scheduler():
             await check_bot_star_balance()
             await check_wallet_runway_alert()
             await surge_expiry_notice()
-            
+            record_competitor_points()
+
             if ton_rub > 0:
                 markup = get_markup_percent()
                 cost_rub = current_star_cost_ton * ton_rub
                 new_price = round(cost_rub * (1 + (markup / 100.0)), 2)
-                
+
                 res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
                 old_price = round(float(res[0]), 2) if res and res[0] else 0.0
                 if last_logged_price == 0.0: last_logged_price = old_price
-                
-                if new_price != old_price:
+
+                if new_price != old_price or not db_query("SELECT 1 FROM our_price_points LIMIT 1", fetchone=True):
                     set_star_price(new_price)
+                    db_query("INSERT OR REPLACE INTO our_price_points (ts, price, markup) VALUES (?, ?, ?)", (int(time.time()), new_price, markup), commit=True)
                     if abs(new_price - last_logged_price) >= 0.10:
                         log_msg = (
                             f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>автоматическое обновление цены</b>\n\n"
@@ -2874,7 +2927,7 @@ async def process_profile(callback: types.CallbackQuery):
         [InlineKeyboardButton(text="пополнить баланс", callback_data="topup_start", icon_custom_emoji_id="5323467815699655644")],
         [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
          InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
-        [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
+        [app_btn("поддержка", "support", "start_menu", "5323655978216893657")],
         [InlineKeyboardButton(text="оферта", url=OFFER_URL, icon_custom_emoji_id="5323362898238551250"),
          InlineKeyboardButton(text="политика", url=POLICY_URL, icon_custom_emoji_id="5323362898238551250")],
         [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
@@ -4047,7 +4100,7 @@ async def review_rate(callback: types.CallbackQuery, state: FSMContext):
                 "напишите, что пошло не так — мы разберемся и ответим.")
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="написать, что не так", callback_data=f"rvt_{row[0]}", icon_custom_emoji_id="5323305508885539743")],
-            [InlineKeyboardButton(text="поддержка", url="https://t.me/gracebot_support", icon_custom_emoji_id="5323655978216893657")],
+            [app_btn("поддержка", "support", "start_menu", "5323655978216893657")],
         ])
     try: await callback.message.edit_text(text, reply_markup=kb)
     except Exception: pass
@@ -6946,9 +6999,251 @@ async def handle_quick_number_input(message: types.Message, state: FSMContext):
 
     await start_fast_order(message, state, user_id, amount, f"@{username}")
 
+# --- история цен конкурентов ---
+
+REACT_WINDOW = 6 * 3600  # за сколько после нашего изменения ищем реакцию конкурента (парсер раз в 3 ч)
+
+def record_competitor_points():
+    now = int(time.time())
+    autos = load_auto_prices()
+    for h in COMPETITORS:
+        a = autos.get(h) or {}
+        if not a.get("price"):
+            continue
+        last = db_query("SELECT price FROM price_points WHERE handle = ? ORDER BY ts DESC LIMIT 1", (h,), fetchone=True)
+        if last is None or abs(last[0] - float(a["price"])) > 1e-6:
+            db_query("INSERT OR REPLACE INTO price_points (handle, ts, price) VALUES (?, ?, ?)", (h, int(a.get("ts") or now), float(a["price"])), commit=True)
+
+def _price_series(table: str, key, since: int) -> list:
+    cond, args = ("handle = ?", (key,)) if key else ("1 = 1", ())
+    prev = db_query(f"SELECT ts, price FROM {table} WHERE {cond} AND ts < ? ORDER BY ts DESC LIMIT 1", args + (since,), fetchone=True)
+    rows = db_query(f"SELECT ts, price FROM {table} WHERE {cond} AND ts >= ? ORDER BY ts", args + (since,), fetchall=True) or []
+    out = [{"ts": since, "price": prev[1]}] if prev else []
+    return out + [{"ts": t, "price": p} for t, p in rows]
+
+def price_history(days: int) -> dict:
+    now = int(time.time())
+    days = max(1, min(days, 365))
+    since = now - days * 86400
+    ours = _price_series("our_price_points", None, since)
+    our_changes = [p["ts"] for p in ours if p["ts"] > since]
+    bots = []
+    for h in COMPETITORS:
+        pts = _price_series("price_points", h, since)
+        comp_changes = [p["ts"] for p in pts if p["ts"] > since]
+        lags = []
+        for t in our_changes:
+            nxt = next((c for c in comp_changes if t < c <= t + REACT_WINDOW), None)
+            if nxt is not None:
+                lags.append(nxt - t)
+        bots.append({"handle": h, "points": pts, "last": pts[-1]["price"] if pts else None, "changes": len(comp_changes),
+                     "reacted": len(lags), "avg_lag": int(sum(lags) / len(lags)) if lags else None})
+    return {"days": days, "since": since, "now": now, "ours": ours, "our_changes": len(our_changes),
+            "window_h": REACT_WINDOW // 3600, "bots": bots}
+
+# --- панель здоровья интеграций ---
+
+API_LABELS = (("fragment", "fragment"), ("toncenter", "toncenter · кошелек"), ("yookassa", "ЮKassa"), ("platega", "Platega"))
+
+def _api_item(key: str, label: str, now: int) -> dict:
+    h = API_HEALTH.get(key)
+    if not h:
+        return {"key": key, "label": label, "state": "none", "text": "с последнего запуска проверок не было"}
+    if h["ok"] is False:
+        return {"key": key, "label": label, "state": "fail", "text": f"{h['err'] or 'ошибка'} · {_ago(now - h['ts'])} назад"}
+    if now - h["ts"] > 1800:
+        return {"key": key, "label": label, "state": "warn", "text": f"запросов не было {_ago(now - h['ts'])}"}
+    return {"key": key, "label": label, "state": "ok", "text": f"ответ {_ago(now - h['ts'])} назад"}
+
+def _parser_item(now: int) -> dict:
+    autos = load_auto_prices()
+    fresh = failing = last = 0
+    for h in COMPETITORS:
+        a = autos.get(h) or {}
+        ts = a.get("ts") or 0
+        if a.get("price") and now - ts < COMP_AUTO_FRESH_SEC:
+            fresh += 1
+        if (a.get("err_ts") or 0) > ts:
+            failing += 1
+        last = max(last, ts)
+    n = len(COMPETITORS)
+    state = "fail" if fresh == 0 else ("ok" if fresh == n and not failing else "warn")
+    text = f"свежих цен {fresh} из {n}"
+    if failing:
+        text += f", сбой у {failing}"
+    if last:
+        text += f" · обновление {_ago(now - last)} назад"
+    return {"key": "parser", "label": "парсер конкурентов", "state": state, "text": text}
+
+def recent_errors(limit: int = 5) -> list:
+    return [{"ts": int(t), "src": src, "text": txt} for t, src, txt in list(ERR_RING)[-limit:][::-1]]
+
+def health_report(limit: int = 5) -> dict:
+    now = int(time.time())
+    items = [_api_item(k, lbl, now) for k, lbl in API_LABELS]
+    if fragment_paused():
+        for it in items:
+            if it["key"] == "fragment":
+                it["state"], it["text"] = "fail", "покупка звезд на паузе · " + it["text"]
+    items.append(_parser_item(now))
+    return {"items": items, "errors": recent_errors(limit),
+            "errors_24h": sum(1 for e in ERR_RING if now - e[0] <= 86400), "ts": now}
+
+# --- аномалии ---
+
+ANOMALY_COOLDOWN = 6 * 3600
+ANOMALY_TITLES = {"unpaid": "растут неоплаченные счета", "conv": "упала конверсия в оплату",
+                  "errors": "много ошибок в боте", "delivery": "сбои выдачи звезд"}
+
+def _unpaid_stats(t0: int, t1: int):
+    row = db_query("SELECT COUNT(*), COALESCE(SUM(status = 'pending'), 0) FROM orders WHERE created_at >= ? AND created_at < ? AND user_id NOT IN " + NOT_ADMIN, (t0, t1), fetchone=True)
+    return row[0] or 0, row[1] or 0
+
+def _check_unpaid(now: int):
+    rt, ru = _unpaid_stats(now - 7200, now - 1800)
+    bt, bu = _unpaid_stats(now - 7 * 86400, now - 7200)
+    if rt < 10 or bt < 30:
+        return None
+    rate, base = ru / rt, bu / bt
+    if rate - base >= 0.25:
+        return f"неоплаченных счетов за последние 2 ч: {ru} из {rt} ({rate:.0%}), обычно {base:.0%}"
+    return None
+
+def _conv_stats(t0: int, t1: int):
+    buy = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'buy_open' AND ts >= ? AND ts < ? AND user_id NOT IN " + NOT_ADMIN, (t0, t1), fetchone=True)[0] or 0
+    paid = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = 'paid' AND ts >= ? AND ts < ? AND user_id NOT IN " + NOT_ADMIN, (t0, t1), fetchone=True)[0] or 0
+    return buy, paid
+
+def _check_conv(now: int):
+    rb, rp = _conv_stats(now - 86400, now)
+    bb, bp = _conv_stats(now - 8 * 86400, now - 86400)
+    if rb < 30 or bb < 100 or bp == 0:
+        return None
+    rate, base = rp / rb, bp / bb
+    if rate < base * 0.5:
+        return f"«открыл покупку → оплатил» за сутки: {rate:.0%} ({rp} из {rb}), обычно {base:.0%}"
+    return None
+
+def _check_errors(now: int):
+    rows = [e for e in ERR_RING if now - e[0] <= 3600]
+    if not rows:
+        return None
+    counts = {}
+    for _, _, txt in rows:
+        counts[txt[:120]] = counts.get(txt[:120], 0) + 1
+    top, n = max(counts.items(), key=lambda kv: kv[1])
+    if n >= 5:
+        return f"одна и та же ошибка {n} раз за час: {top}"
+    if len(rows) >= 15:
+        return f"ошибок за час: {len(rows)}, последняя: {rows[-1][2]}"
+    return None
+
+def _check_delivery(now: int):
+    n = db_query("SELECT COUNT(*) FROM fragment_attempts WHERE ok = 0 AND ts >= ?", (now - 3600,), fetchone=True)[0] or 0
+    if n >= 3:
+        return f"неудачных попыток выдачи fragment за час: {n}"
+    return None
+
+def _anomaly_fired(kind: str) -> bool:
+    row = db_query("SELECT ts FROM anomaly_log WHERE kind = ? ORDER BY ts DESC LIMIT 1", (kind,), fetchone=True)
+    return row is not None and time.time() - row[0] < ANOMALY_COOLDOWN
+
+async def anomaly_scheduler():
+    await asyncio.sleep(180)
+    while True:
+        try:
+            now = int(time.time())
+            checks = (("unpaid", _check_unpaid(now)), ("conv", _check_conv(now)),
+                      ("errors", _check_errors(now)), ("delivery", _check_delivery(now)))
+            for kind, text in checks:
+                if text and not _anomaly_fired(kind):
+                    db_query("INSERT INTO anomaly_log (kind, ts, text) VALUES (?, ?, ?)", (kind, now, text), commit=True)
+                    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch <b>аномалия: {ANOMALY_TITLES[kind]}</b>\n{html.escape(text)}", TOPIC_MAIN)
+        except Exception as e:
+            logging.error(f"anomaly_scheduler error: {e}")
+        await asyncio.sleep(600)
+
+# --- тикеты поддержки: каждое обращение — отдельный топик в группе логов ---
+
+class TicketError(Exception):
+    pass
+
+TICKET_MAX_PER_MIN = 5
+TICKET_ICON = "5323305508885539743"
+
+def _ticket_label(uid: int) -> str:
+    row = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    name = (row[0] or "").lstrip("@") if row else ""
+    return f"@{name}" if re.fullmatch(r"[A-Za-z0-9_]{4,}", name) else f"id {uid}"
+
+def ticket_latest(uid: int):
+    return db_query("SELECT id, thread_id, status FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,), fetchone=True)
+
+async def ticket_send_user(uid: int, text: str):
+    if not LOG_GROUP_ID:
+        raise TicketError("поддержка временно недоступна")
+    now = int(time.time())
+    recent = db_query("SELECT COUNT(*) FROM ticket_msgs WHERE side = 'user' AND ts >= ? AND ticket_id IN (SELECT id FROM tickets WHERE user_id = ?)", (now - 60, uid), fetchone=True)[0]
+    if recent >= TICKET_MAX_PER_MIN:
+        raise TicketError("слишком часто, подождите минуту")
+    row = db_query("SELECT id, thread_id FROM tickets WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", (uid,), fetchone=True)
+    label = _ticket_label(uid)
+    if row is None:
+        try:
+            topic = await bot.create_forum_topic(LOG_GROUP_ID, f"обращение · {label}"[:128])
+        except Exception as e:
+            logging.error(f"ticket topic error: {e}")
+            raise TicketError("не получилось открыть обращение, попробуйте позже")
+        thread_id = topic.message_thread_id
+        tid = db_insert("INSERT INTO tickets (user_id, thread_id, status, created_at, last_at) VALUES (?, ?, 'open', ?, ?)", (uid, thread_id, now, now))
+        try:
+            await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку\n\n"
+                                   f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}", message_thread_id=thread_id)
+        except Exception as e:
+            logging.error(f"ticket announce error: {e}")
+    else:
+        tid, thread_id = row
+    try:
+        await bot.send_message(LOG_GROUP_ID, f"<b>{html.escape(label)}</b>:\n{html.escape(text)}", message_thread_id=thread_id)
+    except Exception as e:
+        logging.error(f"ticket send error: {e}")
+        db_query("UPDATE tickets SET status = 'closed' WHERE id = ?", (tid,), commit=True)
+        raise TicketError("обращение закрыто, отправьте сообщение ещё раз — откроем новое")
+    db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'user', ?, ?)", (tid, text, now), commit=True)
+    db_query("UPDATE tickets SET last_at = ? WHERE id = ?", (now, tid), commit=True)
+
+@dp.message(F.message_thread_id.is_not(None))
+async def ticket_admin_reply(message: types.Message):
+    if not LOG_GROUP_ID or str(message.chat.id) != str(LOG_GROUP_ID):
+        return
+    if message.from_user is None or message.from_user.id not in ADMIN_IDS:
+        return
+    row = db_query("SELECT id, user_id FROM tickets WHERE thread_id = ? AND status = 'open'", (message.message_thread_id,), fetchone=True)
+    text = (message.text or "").strip()
+    if row is None or not text:
+        return
+    tid, uid = row
+    now = int(time.time())
+    if text.lower() == "/закрыть":
+        db_query("UPDATE tickets SET status = 'closed', last_at = ? WHERE id = ?", (now, tid), commit=True)
+        await bot.send_message(LOG_GROUP_ID, "обращение закрыто, клиент может открыть новое", message_thread_id=message.message_thread_id)
+        try:
+            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> обращение закрыто. если вопрос остался — напишите в поддержку ещё раз, откроем новое.")
+        except Exception as e:
+            logging.error(f"ticket close notify error: {e}")
+        return
+    db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'support', ?, ?)", (tid, text, now), commit=True)
+    db_query("UPDATE tickets SET last_at = ? WHERE id = ?", (now, tid), commit=True)
+    try:
+        await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> поддержка:\n{html.escape(text)}")
+    except Exception as e:
+        logging.error(f"ticket deliver error: {e}")
+        await bot.send_message(LOG_GROUP_ID, "не доставлено: клиент не получил сообщение (возможно, заблокировал бота)", message_thread_id=message.message_thread_id)
+
 async def main():
     init_db()
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger().addHandler(_ErrRing(level=logging.ERROR))
     await bot.delete_webhook(drop_pending_updates=False)
     await get_home_photo_id()
     if fragment_pause_kind() == 'auth':
@@ -6977,6 +7272,7 @@ async def main():
     asyncio.create_task(abandoned_invoice_reminder_scheduler())
     asyncio.create_task(daily_stats_scheduler())
     asyncio.create_task(price_update_scheduler())
+    asyncio.create_task(anomaly_scheduler())
     asyncio.create_task(unpaid_orders_scheduler())
     asyncio.create_task(auto_payment_watcher_scheduler())
     live_home.load()

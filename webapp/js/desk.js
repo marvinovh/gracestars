@@ -371,3 +371,81 @@ class DeskSettings extends Screen {
     });
   }
 }
+
+const HEALTH_FG = { ok: '#9A949E', warn: '#FFB340', fail: '#FF8A84', none: '#9A949E' };
+class DeskHealth extends Screen {
+  async load() {
+    const [h] = await Promise.all([api('/admin/health'), loadSidebar()]);
+    this.h = h;
+    if (!this.polling) { this.polling = true; this.every(20000, () => this.refresh()); }
+  }
+  async refresh() {
+    try { this.h = await api('/admin/health'); this.setState({}); } catch (e) { }
+  }
+  renderVals() {
+    const H = this.h || { items: [], errors: [], errors_24h: 0 };
+    const sum = healthSummary(H.items);
+    const errors = H.errors.map(e => ({ when: F.ago(e.ts), src: e.src, text: e.text }));
+    return Object.assign(sidebarVals(), {
+      items: H.items.map(i => ({ label: i.label, text: i.text, dot: HSTATE[i.state] || HSTATE.none, fg: HEALTH_FG[i.state] || HEALTH_FG.none })),
+      sumText: sum.text, sumFg: sum.fg, errors, hasErrs: errors.length > 0, noErrs: errors.length === 0,
+      errors24: F.int(H.errors_24h), errCol: H.errors_24h ? '#FFB340' : '#9A949E',
+    });
+  }
+}
+
+const CMP_PERIODS = [7, 30, 90];
+function cmpStepPath(pts, X, Y) {
+  if (!pts.length) return '';
+  let d = '';
+  pts.forEach((p, i) => { const x = X(p.ts).toFixed(2), y = Y(p.price).toFixed(2); d += i ? ' H' + x + ' V' + y : 'M' + x + ' ' + y; });
+  return d + ' H100';
+}
+function cmpLag(sec) { const m = Math.max(1, Math.round(sec / 60)); return m < 60 ? m + ' мин' : Math.round(m / 60) + ' ч'; }
+
+class DeskCompetitors extends Screen {
+  constructor(p) { super(p); this.state = { days: 30, busy: false }; }
+  async load() {
+    const [d] = await Promise.all([api('/admin/competitors?days=' + this.state.days), loadSidebar()]);
+    this.d = d;
+  }
+  async pick(days) {
+    if (days === this.state.days) return;
+    this.setState({ days, busy: true });
+    try { this.d = await api('/admin/competitors?days=' + days); } catch (e) { UI.err(e); }
+    this.setState({ busy: false });
+  }
+  renderVals() {
+    const self = this, st = this.state;
+    const d = this.d || { bots: [], ours: [], our_changes: 0, since: 0, now: 0, window_h: 6 };
+    const span = Math.max(1, d.now - d.since);
+    const X = ts => Math.max(0, Math.min(100, (ts - d.since) / span * 100));
+    const ourNowP = d.ours.length ? d.ours[d.ours.length - 1].price : null;
+    const ourMarks = d.ours.filter(p => p.ts > d.since);
+    const bots = d.bots.map(b => {
+      const bp = b.points, all = bp.concat(d.ours).map(p => p.price);
+      const lo = all.length ? Math.min(...all) : 0, hi = all.length ? Math.max(...all) : 0;
+      const Y = p => hi > lo ? 92 - (p - lo) / (hi - lo) * 84 : 50;
+      const last = b.last;
+      const cmp = last != null && ourNowP != null
+        ? (last < ourNowP ? 'дешевле нас на ' + F.num(ourNowP - last, 2) + ' ₽' : last > ourNowP ? 'дороже нас на ' + F.num(last - ourNowP, 2) + ' ₽' : 'цена как у нас') : '';
+      const om = d.our_changes;
+      let note = om ? 'реакций на наши изменения: ' + b.reacted + ' из ' + om : 'наших изменений цены за период не было';
+      if (om && b.avg_lag != null) note += ', обычно через ' + cmpLag(b.avg_lag);
+      return {
+        handle: b.handle, last: last != null ? F.num(last, 2) + ' ₽' : '—', cmp,
+        cmpFg: last != null && ourNowP != null && last < ourNowP ? '#FF8A84' : '#4CE06A',
+        dBot: cmpStepPath(bp, X, Y), dOurs: cmpStepPath(d.ours, X, Y),
+        marks: ourMarks.map(p => ({ x: X(p.ts).toFixed(2) + '%', tip: F.time(p.ts) + ' · мы: ' + F.num(p.price, 2) + ' ₽' })),
+        dots: bp.filter(p => p.ts > d.since).map(p => ({ x: X(p.ts).toFixed(2) + '%', y: Y(p.price).toFixed(2) + '%', tip: F.time(p.ts) + ' · ' + F.num(p.price, 2) + ' ₽' })),
+        note, changesTxt: 'сам сменил цену ' + b.changes + ' ' + F.plural(b.changes, 'раз', 'раза', 'раз') + ' за период',
+      };
+    });
+    return Object.assign(sidebarVals(), {
+      periods: CMP_PERIODS.map(v => { const on = v === st.days; return { label: v + ' ' + F.plural(v, 'день', 'дня', 'дней'), bg: on ? GRAD : '#1D1A21', fg: on ? '#1A0E00' : '#FFFFFF', pick() { self.pick(v); } }; }),
+      bots, noData: d.bots.every(b => !b.points.length),
+      ourNow: ourNowP != null ? F.num(ourNowP, 2) + ' ₽' : '—', ourChanges: F.int(d.our_changes),
+      rangeTxt: d.since ? 'с ' + F.dm(d.since) + ' по ' + F.dm(d.now) : '', windowH: String(d.window_h),
+    });
+  }
+}

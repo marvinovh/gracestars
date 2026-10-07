@@ -93,6 +93,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="width: {{walletPct}}; transition: width .6s; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div>
 <button type="button" onClick="{{fund}}" style="height: 44px; border-radius: 22px; border: 0; background: rgba(255,140,39,0.14); color: #FFC46B; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">Пополнить баланс бота ★</button>
 </div>
+<div style="background: #141217; border-radius: 20px; border: 0.5px solid rgba(255,255,255,0.06); padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px"><span style="font-size: 17px; font-weight: 700">здоровье интеграций</span><span style="font-size: 13px; font-weight: 700; color: {{healthFg}}">{{healthSum}}</span></div>
+<template data-for="health" data-as="h"><div style="display: flex; align-items: center; gap: 10px"><span style="width: 8px; height: 8px; border-radius: 4px; background: {{h.dot}}; box-shadow: 0 0 8px {{h.dot}}; flex: none"></span><span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">{{h.label}}</span><span style="font-size: 12px; color: #9A949E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{h.text}}</span></span></div></template>
+<template data-if="hasErrs"><div style="display: flex; flex-direction: column; gap: 8px; border-top: 0.5px solid rgba(255,255,255,0.06); padding-top: 12px">
+<span style="font-size: 12px; color: #9A949E">последние ошибки бота · за сутки {{errors24}}</span>
+<template data-for="errors" data-as="e"><div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 11px; color: #6F6A73">{{e.when}}</span><span style="font-size: 13px; color: #FFB4AE; word-break: break-word">{{e.text}}</span></div></template>
+</div></template>
+</div>
 <div style="padding: 0 6px; font-size: 12px; color: #6F6A73">Логи транзакций уходят в подключенную группу.</div>
 </div>
 

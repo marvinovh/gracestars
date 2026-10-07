@@ -93,7 +93,11 @@ class CheckoutScreen extends Screen {
       const s = await api('/order/' + this.state.order);
       if (!this.alive) return;
       if (s.status === 'done') { UI.haptic('success'); App.go('Done', { r: s }, { replace: true }); return; }
-      if (s.status === 'failed') { UI.toast(s.error || 'выдача не удалась — напишите в поддержку, деньги не потеряются', 'err'); this.setState({ phase: 'select', order: null }); return; }
+      if (s.status === 'failed') {
+        this.setState({ phase: 'select', order: null });
+        UI.confirm((s.error ? s.error + '. ' : '') + 'деньги не потеряются — написать в поддержку?').then(ok => { if (ok && this.alive) App.go('Support', {}); });
+        return;
+      }
       if (s.status === 'expired') { UI.toast('счёт истёк — создайте новый', 'err'); this.setState({ phase: 'select', order: null, url: null }); return; }
       if (s.status === 'delivering' && this.state.phase !== 'delivering') this.setState({ phase: 'delivering' });
       if (s.paused && !this.pauseShown) { this.pauseShown = true; UI.toast('оплата получена, fragment временно недоступен — заказ выдастся автоматически'); }
@@ -196,6 +200,7 @@ class DoneScreen extends Screen {
       rvPh: bad ? 'опишите, что не получилось' : 'необязательно', rvVal: rv ? rv.text : '', rvBad: !!bad,
       onRvText(e) { rv.text = e.target.value; },
       rvSkip() { rv.phase = 'done'; rv.skipped = true; App.schedule(); }, rvSend() { self.sendText(); },
+      toSupport() { UI.haptic('select'); App.go('Support', {}); },
       rvBtn: rv && rv.busy ? 'отправляем…' : 'отправить', rvOp: rv && rv.busy ? '0.6' : '1',
       rvThanksText: rv && rv.skipped ? 'спасибо за оценку ' + '★'.repeat(rv.rating) + '!' : 'спасибо! отзыв сохранен',
       headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
@@ -268,6 +273,7 @@ class ProfileScreen extends Screen {
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
       orders, noOrders: !orders.length, ordersCount: orders.length + ' ' + F.plural(orders.length, 'заказ', 'заказа', 'заказов'),
       offerUrl: d.offer_url || '#', policyUrl: d.policy_url || '#',
+      openSupport() { UI.haptic('select'); App.go('Support', {}); },
     };
   }
 }
@@ -296,6 +302,47 @@ class ReferralsScreen extends Screen {
         UI.haptic('medium');
         UI.open('https://t.me/share/url?url=' + encodeURIComponent(d.link) + '&text=' + encodeURIComponent('Telegram Stars дешевле, чем в приложении — покупаю тут ⭐'));
       },
+    };
+  }
+}
+
+/* ---------------- поддержка: чат, один открытый обращение на клиента ---------------- */
+class SupportScreen extends Screen {
+  constructor(p) { super(p); this.d = { status: null, messages: [] }; this.state = { sending: false, draft: '' }; }
+  async load() { this.d = await api('/support'); this.every(5000, () => this.refresh()); }
+  async refresh() {
+    if (!this.alive) return;
+    try { this.d = await api('/support'); App.schedule(); } catch (e) { }
+  }
+  async send() {
+    if (this.state.sending) return;
+    const ta = document.querySelector('[data-support-input]');
+    const text = ((ta ? ta.value : this.state.draft) || '').trim();
+    if (!text) return UI.toast('напишите вопрос', 'err');
+    this.setState({ sending: true });
+    try {
+      await api('/support/message', { body: { text } });
+      if (ta) ta.value = '';
+      this.state.draft = '';
+      UI.haptic('success');
+      await this.refresh();
+    } catch (e) { UI.err(e); }
+    this.setState({ sending: false });
+  }
+  renderVals() {
+    const self = this, d = this.d || {}, closed = d.status === 'closed';
+    const msgs = (d.messages || []).slice().reverse().map(m => {
+      const mine = m.side === 'user';
+      return { text: m.text, time: F.time(m.ts), who: mine ? 'вы' : 'поддержка', align: mine ? 'flex-end' : 'flex-start',
+        radius: mine ? '18px 18px 6px 18px' : '18px 18px 18px 6px', bg: mine ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#141217',
+        fg: mine ? '#1A0E00' : '#FFFFFF', border: mine ? 'none' : '0.5px solid rgba(255,255,255,0.08)' };
+    });
+    return {
+      msgs, noMsgs: !msgs.length, closed,
+      statusText: closed ? 'обращение закрыто' : d.status === 'open' ? 'ответим в этом чате' : 'напишите, что случилось — ответим здесь',
+      inputPh: closed ? 'новое сообщение' : 'ваш вопрос',
+      sendOp: this.state.sending ? '0.5' : '1',
+      back() { App.back(); }, onDraft(e) { self.state.draft = e.target.value; }, send() { self.send(); },
     };
   }
 }

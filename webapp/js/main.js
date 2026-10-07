@@ -2,16 +2,17 @@
 'use strict';
 
 const ROUTES = {
-  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen,
+  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen, 'Support': SupportScreen,
   'admin/Home': AdminHome, 'admin/Funnel': AdminFunnel, 'admin/Delivery': AdminDelivery, 'admin/Orders': AdminOrders, 'admin/Order': AdminOrder,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
+  'desk/Health': DeskHealth, 'desk/Competitors': DeskCompetitors,
 };
 const TABS = new Set(['Main', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
-  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings']);
+  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order',
-  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings']);
+  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
 const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -302,7 +303,7 @@ const App = {
     }
   },
   prefetchAll() {
-    if (G.desk) return this.prefetch(['desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings']);
+    if (G.desk) return this.prefetch(['desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors']);
     const adm = G.me && G.me.is_admin;
     Tpl.preload(['Checkout', 'Done'].concat(adm ? ['admin/Funnel', 'admin/Delivery', 'admin/Order', 'admin/User'] : []));
     this.prefetch(['Main', 'Profile', 'Roulette', 'Referrals'].concat(adm ? ['admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings'] : []));
@@ -397,7 +398,7 @@ const App = {
       // кнопки бота открывают мини-апп сразу на нужной странице: ?page=roulette|profile|referrals (или start_param)
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
       const pg = new URLSearchParams(location.search).get('page') || sp;
-      const first = { roulette: 'Roulette', profile: 'Profile', referrals: 'Referrals' }[pg] || 'Main';
+      const first = { roulette: 'Roulette', profile: 'Profile', referrals: 'Referrals', support: 'Support' }[pg] || 'Main';
       const firstP = this.go(first, {});
       if (first === 'Roulette') { this.stack = [{ name: 'Main', params: {} }, { name: 'Roulette', params: {} }]; this.syncBack(); }
       await meP;
