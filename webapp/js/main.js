@@ -267,7 +267,8 @@ const App = {
     } catch (e) {
       clearTimeout(spin);
       if (my !== this.seq) return;
-      holder.innerHTML = '<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:#9A949E;font-size:15px"><span>' + F.esc(lc(e.message || 'ошибка загрузки')) + '</span><button type="button" style="height:44px;padding:0 20px;border-radius:22px;border:0;background:rgba(255,140,39,0.16);color:#FFC46B;font-family:inherit;font-size:15px;font-weight:700" onclick="App.reload()">повторить</button></div>';
+      holder.innerHTML = '<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:#9A949E;font-size:15px"><span>' + F.esc(lc(e.message || 'ошибка загрузки')) + '</span><button type="button" style="height:44px;padding:0 20px;border-radius:22px;border:0;background:rgba(255,140,39,0.16);color:#FFC46B;font-family:inherit;font-size:15px;font-weight:700">повторить</button></div>';
+      const rb = holder.querySelector('button'); if (rb) rb.addEventListener('click', () => App.reload());
       return;
     }
     clearTimeout(spin);

@@ -143,6 +143,8 @@ def uid_of(request) -> int:
 async def weblogin_start(request):
     nonce = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:16]
     qc("DELETE FROM web_logins WHERE created_at < ?", (int(time.time()) - 900,))
+    if (q1("SELECT COUNT(*) FROM web_logins")[0] or 0) > 300:
+        return err("слишком много запросов входа — попробуйте через несколько минут", 429)
     ip = request.headers.get("X-Real-IP") or request.remote or "?"
     ua = (request.headers.get("User-Agent") or "?")[:200]
     qc("INSERT INTO web_logins (nonce, created_at, ip, ua) VALUES (?, ?, ?, ?)", (nonce, int(time.time()), ip, ua))
@@ -1442,14 +1444,76 @@ NO_CACHE = {"Cache-Control": "no-cache"}
 async def index(request):
     return web.FileResponse(os.path.join(WEB_DIR, "index.html"), headers=NO_CACHE)
 
+# ---------------------------------------------------------------- защита: заголовки и ограничение частоты запросов
+
+# мини-апп открывается внутри telegram (webview/iframe web.telegram.org), поэтому фреймить его можно только telegram-доменам
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; "
+       "font-src 'self'; connect-src 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://telegram.org; "
+       "base-uri 'self'; form-action 'none'; object-src 'none'")
+SEC_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+_rl: dict = {}   # (ключ, ip) -> [время запросов]
+
+def client_ip(request) -> str:
+    """реальный ip: за nginx (127.0.0.1) берем X-Real-IP, иначе адрес соединения"""
+    peer = request.remote or "?"
+    if peer in ("127.0.0.1", "::1", "172.17.0.1") or peer.startswith("172."):
+        return (request.headers.get("X-Real-IP") or request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or peer)[:64]
+    return peer
+
+def rate_limited(request, key: str, limit: int, per: int = 60) -> bool:
+    """скользящее окно: не больше limit запросов за per секунд с одного ip по группе key"""
+    now = time.time()
+    k = (key, client_ip(request))
+    q = [t for t in _rl.get(k, ()) if now - t < per]
+    q.append(now)
+    _rl[k] = q
+    if len(_rl) > 20000:   # чистим старое, чтобы словарь не рос
+        for kk in [kk for kk, v in _rl.items() if not v or now - v[-1] > 300]:
+            _rl.pop(kk, None)
+    return len(q) > limit
+
+def limit_group(request):
+    """(группа, лимит в минуту): вход и перебор — строго, остальное — щедро (мини-апп грузит экраны пачками)"""
+    p, m = request.path, request.method
+    if p == "/api/weblogin" and m == "POST":
+        return "wl_start", 6
+    if p.startswith("/api/weblogin/"):
+        return "wl_poll", 90
+    if p.startswith("/avatar/"):
+        return "avatar", 600
+    if p.startswith("/api/"):
+        return "api", 900
+    return None
+
 @web.middleware
 async def headers_mw(request, handler):
-    resp = await handler(request)
-    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    lg = limit_group(request)
+    if lg and rate_limited(request, lg[0], lg[1]):
+        resp = web.json_response({"error": "слишком много запросов — подождите минуту"}, status=429, headers={"Retry-After": "60"})
+    else:
+        try:
+            resp = await handler(request)
+        except web.HTTPException as e:
+            resp = e
+    for k, v in SEC_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    resp.headers.pop("Server", None)
     if request.path.startswith(("/js/", "/screens/", "/style.css")):
         resp.headers["Cache-Control"] = "no-cache"
     elif request.path.startswith(("/assets/", "/vendor/")):
         resp.headers["Cache-Control"] = "public, max-age=21600, stale-while-revalidate=86400"  # картинки, шрифты, видео баннера
+    elif request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    if isinstance(resp, web.HTTPException):
+        raise resp
     return resp
 
 def make_app() -> web.Application:
