@@ -193,12 +193,12 @@ class DeskClients extends Screen {
     const list = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0).slice(0, 200);
     const rows = list.map((u, i) => {
       const on = u.id === st.sel;
-      return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
-        av: u.susp ? '#7A3B38' : PAL[i % PAL.length], selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
+      return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, photo: u.av, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
+        av: u.susp ? '#7A3B38' : avatarBg(u.id), selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
         pick() { self.setState({ sel: u.id }); self.fetchCard(u.id); } };
     });
     const u = this.cards[st.sel];
-    const s = u ? { initial: F.initial(u.name), name: u.name, id: u.id, since: F.dm(u.created), bal: F.money(u.balance), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent),
+    const s = u ? { photo: u.av, initial: F.initial(u.name), name: u.name, id: u.id, since: F.dm(u.created), bal: F.money(u.balance), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent),
       disc: u.discount ? F.num(u.discount) + '%' + (u.discount_until ? ' до ' + F.dm(u.discount_until) : '') : 'нет', streak: u.streak + ' дн · ' + u.bonus,
       roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
       ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · ≈ ' + F.money0(u.refs_income) + ' ₽' : '0' } : {};

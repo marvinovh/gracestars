@@ -216,7 +216,7 @@ class AdminClients extends Screen {
       q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
       sortLabel: st.sort === 'new' ? 'Сначала новые' : 'По сумме покупок', toggleSort() { UI.haptic('select'); self.setState({ sort: st.sort === 'new' ? 'spent' : 'new' }); },
       users: rows.slice(0, 120).map((u, i) => ({ name: u.name, initial: F.initial(u.name), orders: u.orders + ' ' + F.plural(u.orders, 'заказ', 'заказа', 'заказов'),
-        since: u.since ? MONTHS[new Date(u.since * 1000).getMonth()] : '—', spent: F.money(u.spent), stars: F.int(u.stars), bg: u.susp ? '#7A3B38' : PAL[i % PAL.length], href: 'User.dc.html?id=' + u.id })),
+        since: u.since ? MONTHS[new Date(u.since * 1000).getMonth()] : '—', spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id })),
       empty: !rows.length,
     };
   }
@@ -232,7 +232,7 @@ async function showUserOrders(uid) {
 }
 async function showUserRefs(uid) {
   const r = await api('/admin/user/' + uid + '/refs');
-  const rows = r.rows.map(x => `<a href="User.dc.html?id=${x.id}" style="min-height:52px;display:flex;align-items:center;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;color:#fff;text-decoration:none"><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-weight:700">${F.esc(x.name)}</span><span style="font-size:12px;color:#9A949E">${x.orders} зак. · ${F.int(x.stars)} ★</span></span><span style="font-size:13px;color:#FFC46B;font-weight:700">≈ ${F.money(x.income)} ₽</span></a>`).join('');
+  const rows = r.rows.map(x => `<a href="User.dc.html?id=${x.id}" style="min-height:52px;display:flex;align-items:center;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;color:#fff;text-decoration:none"><span style="position:relative;overflow:hidden;width:36px;height:36px;border-radius:18px;background:${avatarBg(x.id)};color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">${F.esc(F.initial(x.name))}<img src="${F.esc(x.av)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-weight:700">${F.esc(x.name)}</span><span style="font-size:12px;color:#9A949E">${x.orders} зак. · ${F.int(x.stars)} ★</span></span><span style="font-size:13px;color:#FFC46B;font-weight:700">≈ ${F.money(x.income)} ₽</span></a>`).join('');
   UI.sheet({ title: 'Рефералы', html: `<div>${rows || '<div style="color:#9A949E;font-size:14px;text-align:center;padding:20px">рефералов нет</div>'}</div>`, onMount(bg, close) { bg.addEventListener('click', e => { if (e.target.closest('a[href]')) close(null); }); } });
 }
 function userCardActions(self, u, reload) {
@@ -270,7 +270,7 @@ class AdminUser extends Screen {
   renderVals() {
     const u = this.u;
     return Object.assign({
-      initial: F.initial(u.name), name: u.name, uid: u.id, balance: F.money(u.balance), orders: F.int(u.orders), stars: F.int(u.stars),
+      initial: F.initial(u.name), photo: u.av, name: u.name, uid: u.id, balance: F.money(u.balance), orders: F.int(u.orders), stars: F.int(u.stars),
       created: F.date(u.created), buys: u.sold_n ? F.int(u.sold_stars) + ' ★ на ' + F.money0(u.sold_sum) + ' ₽ · посл. ' + F.dm(u.last_buy) : 'нет',
       topups: u.topups_n + ' на ' + F.money0(u.topups_sum) + ' ₽', disc: u.discount ? F.num(u.discount) + '%' + (u.discount_until ? ' до ' + F.dm(u.discount_until) : '') : 'нет',
       streak: u.streak + ' дн. · ' + u.bonus, roul: 'спинов ' + u.spins + (u.last_spin ? ' · посл. ' + F.dm(u.last_spin) : ''),
