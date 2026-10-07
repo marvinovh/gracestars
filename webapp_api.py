@@ -898,7 +898,7 @@ async def admin_summary(request):
     prev_profit = pr_rev - pr_cost
     turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
     topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ?", (st,))[0]
-    new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ?", (st,))[0]
+    new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ?", (0 if p not in ("t", "7", "30") else st,))[0]
     sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ?", (st,))
     pfc = B.funnel_counts(int(st))
     recent = _orders_rows(limit=6)
