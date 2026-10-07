@@ -75,7 +75,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0"><span style="font-size: 20px; font-weight: 700; overflow-wrap: anywhere">{{sLabel}}</span><span style="font-size: 13px; color: #9A949E">{{sId}} · {{sCreated}}</span></div>
 <span style="font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 10px; color: {{sStFg}}; background: {{sStBg}}">{{sStatus}}</span>
 </div>
-<div style="display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; padding: 4px 2px">
+<div data-chat style="display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; padding: 4px 2px">
 <template data-if="noMsgs"><span style="font-size: 14px; color: #9A949E">сообщений нет</span></template>
 <template data-for="msgs" data-as="m"><div style="display: flex; flex-direction: column; align-items: {{m.justify}}; gap: 3px">
 <span style="font-size: 11px; color: #6F6A73">{{m.who}} · {{m.time}}</span>

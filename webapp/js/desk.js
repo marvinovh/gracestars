@@ -488,7 +488,7 @@ class DeskSupport extends Screen {
     this.d = r;
     if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id;
     if (this.state.sel != null) this.fetchCard(this.state.sel, true);
-    if (!this.polling) { this.polling = true; this.every(15000, () => this.refresh()); }
+    if (!this.polling) { this.polling = true; this.every(4000, () => this.refresh()); }
   }
   async refresh() {
     try {
@@ -502,6 +502,15 @@ class DeskSupport extends Screen {
     try { this.cards[id] = await api('/admin/tickets/' + id); App.schedule(); } catch (e) { }
   }
   pickF(f) { this.setState({ f }); }
+  afterRender() {
+    const box = document.querySelector('[data-chat]');
+    if (!box) return;
+    const c = this.state.sel != null ? this.cards[this.state.sel] : null;
+    const key = this.state.sel + ':' + (c ? c.messages.length : 0);
+    if (key === this._chatKey) return;
+    this._chatKey = key;
+    box.scrollTop = box.scrollHeight;
+  }
   onReplyDraft(e) { this.state.draft = e.target.value; }
   onReplyKey(e) {
     const ev = e.nativeEvent;

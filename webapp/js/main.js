@@ -191,6 +191,7 @@ const App = {
         return !from.isEqualNode(to);
       },
     });
+    if (scr.afterRender) scr.afterRender();
     // фирменная анимация в баннере: muted-видео запускаем явно (некоторые webview не стартуют autoplay сами)
     this.el.querySelectorAll('video[autoplay]').forEach(v => {
       if (!v.canPlayType('video/mp4; codecs="avc1.42E01E"') || v.error) {   // нет кодека — показываем картинку-баннер
