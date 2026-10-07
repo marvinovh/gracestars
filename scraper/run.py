@@ -35,7 +35,7 @@ BOTS = {
     "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_npm),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП", "Создать заказ", "url:Оплатить"], parse_lame),
-    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)$", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
+    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
 }
 
 def load():
