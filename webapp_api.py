@@ -1179,10 +1179,12 @@ async def admin_user_action(request):
         return ok(balance=nb)
     if action == "gift":
         text = (d.get("text") or "").strip()[:120] or "подарок от grace"
-        okk = await B.send_telegram_gift(uid, B.GIFT_BEAR_ID, text)
-        if okk:
+        st = await B.send_telegram_gift(uid, B.GIFT_BEAR_ID, text, reason="вручную, мини-апп")
+        if st == "sent":
             await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} отправил подарок пользователю {uid} (мини-апп). текст: {html.escape(text)}", B.TOPIC_GIFT)
-        return ok(done=True) if okk else err("не удалось — проверьте баланс звезд бота")
+        if st == "queued":
+            return ok(done=True, queued=True)
+        return ok(done=True) if st == "sent" else err("не удалось отправить подарок — см. топик подарков")
     if action == "message":
         text = (d.get("text") or "").strip()
         if not text:

@@ -424,6 +424,7 @@ def init_db():
     
     cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS pending_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, gift_id TEXT, price INTEGER, text TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_err TEXT, sent_at INTEGER)")
 
     default_markup = os.getenv("MARKUP_PERCENT", "20.0")
     
@@ -859,13 +860,50 @@ async def append_purchase_log(tx_id: int, extra: str) -> bool:
     db_query("UPDATE transactions SET log_text = ? WHERE id = ?", (new_text, tx_id), commit=True)
     return True
 
-async def check_bot_star_balance():
-    """баланс звезд самого бота (для мишек): алерт в топик с инфо, если меньше LOW_STARS_LIMIT"""
+GIFT_QUEUE_MAX_TRIES = 5   # после стольких неудачных отправок подарок из очереди помечается failed
+
+async def bot_stars_amount() -> int | None:
+    """звезды на балансе самого бота или None, если telegram не ответил (None — не то же самое, что 0)"""
     res, err = await tg_api("getMyStarBalance", {})
     if err or res is None:
-        logging.error(f"getMyStarBalance error: {err}")
+        return None
+    return int(res.get("amount", 0))
+
+def gift_queue_len() -> int:
+    return db_query("SELECT COUNT(*) FROM pending_gifts WHERE status = 'pending'", fetchone=True)[0] or 0
+
+async def gift_pick(gift_id: str) -> tuple[str, int | None]:
+    """какой подарок отправить: нужный, а если он распродан — замена (дешевле 15 ⭐, иначе первый доступный).
+    возвращает (id, цена в ⭐); цена None, если getAvailableGifts не ответил"""
+    actual = str(gift_id)
+    res, err = await tg_api("getAvailableGifts", {})
+    if err or res is None:
+        return actual, None
+    gifts = res.get("gifts", [])
+    valid = next((g for g in gifts if str(g.get("id")) == actual), None)
+    if not valid or (valid.get("remaining_count") is not None and valid.get("remaining_count") == 0):
+        affordable = [g for g in gifts if g.get("star_count", 9999) <= 15 and (g.get("remaining_count") is None or g.get("remaining_count") > 0)]
+        if affordable:
+            valid = affordable[0]
+            logging.info(f"Оригинальный подарок распродан. Выбрана замена: ID {valid.get('id')}")
+        elif gifts:
+            valid = gifts[0]
+            logging.info(f"Дешевых подарков нет, выбран первый доступный: ID {valid.get('id')}")
+    if valid is None:
+        return actual, None
+    return str(valid.get("id")), int(valid.get("star_count", 0)) or None
+
+async def gift_send_api(user_id: int, gift_id: str, text: str) -> str | None:
+    """sendGift: None при успехе, иначе текст ошибки telegram"""
+    _, err = await tg_api("sendGift", {"user_id": user_id, "gift_id": gift_id, "text": text})
+    return err
+
+async def check_bot_star_balance():
+    """баланс звезд бота (подарки): алерт в топик подарков, если меньше LOW_STARS_LIMIT (один раз при переходе порога)"""
+    amount = await bot_stars_amount()
+    if amount is None:
+        logging.error("getMyStarBalance: нет ответа")
         return
-    amount = int(res.get("amount", 0))
     row = db_query("SELECT value FROM settings WHERE key = 'bot_stars_low'", fetchone=True)
     was_low = bool(row and row[0] == "1")
     if amount < LOW_STARS_LIMIT and not was_low:
@@ -873,59 +911,82 @@ async def check_bot_star_balance():
         await log_to_group(
             f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>низкий баланс звезд бота!</b>\n\n"
             f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> осталось: <b>{amount} ⭐</b> (меньше {LOW_STARS_LIMIT})\n"
-            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> пополните баланс, иначе мишки за первую покупку и рулетку не выдадутся.",
-            TOPIC_MAIN)
+            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> пополните баланс. подарки за первую покупку и ручные подарки уходят в очередь "
+            f"({gift_queue_len()} в очереди) и отправятся, когда баланс снова будет не меньше {LOW_STARS_LIMIT} ⭐.",
+            TOPIC_GIFT)
     elif amount >= LOW_STARS_LIMIT and was_low:
         db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_stars_low', '0')", commit=True)
 
-async def send_telegram_gift(user_id: int, gift_id: str, text: str) -> bool:
+async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str = "") -> str:
+    """подарок от бота пользователю. возвращает:
+    'sent' — отправлен; 'queued' — звезд на балансе бота не хватает, подарок в pending_gifts
+    (flush_gift_queue отправит, когда баланс будет не меньше LOW_STARS_LIMIT); 'failed' — telegram отказал (в топик подарков с id)"""
+    why = f" ({reason})" if reason else ""
+    have = None
     try:
-        actual_gift_id = str(gift_id)
-        
-        url_get = f"https://api.telegram.org/bot{BOT_TOKEN}/getAvailableGifts"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url_get) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    if data.get("ok"):
-                        gifts = data.get("result", {}).get("gifts", [])
-                        
-                        valid_gift = next((g for g in gifts if str(g.get("id")) == actual_gift_id), None)
-                        
-                        if not valid_gift or (valid_gift.get("remaining_count") is not None and valid_gift.get("remaining_count") == 0):
-                            affordable_gifts = [
-                                g for g in gifts 
-                                if g.get("star_count", 9999) <= 15 and (g.get("remaining_count") is None or g.get("remaining_count") > 0)
-                            ]
-                            
-                            if affordable_gifts:
-                                actual_gift_id = str(affordable_gifts[0].get("id"))
-                                logging.info(f"Оригинальный подарок распродан. Выбрана замена: ID {actual_gift_id}")
-                            elif gifts:
-                                actual_gift_id = str(gifts[0].get("id"))
-                                logging.info(f"Дешевых подарков нет, выбран первый доступный: ID {actual_gift_id}")
-
-        url_send = f"https://api.telegram.org/bot{BOT_TOKEN}/sendGift"
-        payload = {
-            "user_id": user_id, 
-            "gift_id": actual_gift_id, 
-            "text": text
-        }
-        
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url_send, json=payload) as resp:
-                res_data = await resp.json()
-                if not res_data.get("ok"):
-                    logging.error(f"Telegram server says - {res_data.get('description')}")
-                    return False
-                else:
-                    logging.info(f"Успешно отправлен подарок (ID: {actual_gift_id}) пользователю {user_id}")
-                    asyncio.create_task(check_bot_star_balance())
-                    return True
-                    
+        gift, price = await gift_pick(gift_id)
+        have = await bot_stars_amount()
+        if price and have is not None and have < price:
+            db_query("INSERT INTO pending_gifts (user_id, gift_id, price, text, created_at) VALUES (?, ?, ?, ?, ?)",
+                     (user_id, gift, price, text, int(time.time())), commit=True)
+            await log_to_group(
+                f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> подарок пользователю <code>{user_id}</code>{why} в очереди: "
+                f"на балансе бота {have} ⭐, нужно {price} ⭐. в очереди: {gift_queue_len()}",
+                TOPIC_GIFT)
+            await check_bot_star_balance()
+            return "queued"
+        err = await gift_send_api(user_id, gift, text)
+        if err is None:
+            asyncio.create_task(check_bot_star_balance())
+            return "sent"
+        err_text = str(err)
     except Exception as e:
-        logging.error(f"Error sending gift to {user_id}: {e}")
-        return False
+        logging.error(f"send_telegram_gift {user_id}: {e}")
+        err_text = f"{type(e).__name__}: {e}"
+    await log_to_group(
+        f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> подарок пользователю <code>{user_id}</code>{why} не отправлен: "
+        f"{html.escape(err_text[:200])}. баланс бота: {have if have is not None else 'не узнали'} ⭐",
+        TOPIC_GIFT)
+    return "failed"
+
+async def send_first_purchase_gift(user_id: int, uname: str):
+    """мишка за первую покупку; лог «отправлен» — только при успехе (при очереди/сбое пишет send_telegram_gift)"""
+    if await send_telegram_gift(user_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!", reason="за первую покупку") == "sent":
+        await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {user_id} ({uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+
+async def flush_gift_queue():
+    """отправляет подарки из очереди, когда баланс бота не меньше LOW_STARS_LIMIT; по порядку, пока хватает звезд на цену подарка"""
+    rows = db_query("SELECT id, user_id, gift_id, price, text, attempts FROM pending_gifts WHERE status = 'pending' ORDER BY id", fetchall=True)
+    if not rows:
+        return
+    have = await bot_stars_amount()
+    if have is None or have < LOW_STARS_LIMIT:
+        return
+    for rid, uid, gift, price, text, attempts in rows:
+        if have < price:
+            break
+        err = await gift_send_api(uid, gift, text)
+        if err is None:
+            have -= price
+            db_query("UPDATE pending_gifts SET status = 'sent', sent_at = ?, attempts = ? WHERE id = ?", (int(time.time()), attempts + 1, rid), commit=True)
+            await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> отправлен подарок из очереди пользователю <code>{uid}</code>. в очереди осталось: {gift_queue_len()}", TOPIC_GIFT)
+        else:
+            attempts += 1
+            status = "failed" if attempts >= GIFT_QUEUE_MAX_TRIES else "pending"
+            db_query("UPDATE pending_gifts SET attempts = ?, last_err = ?, status = ? WHERE id = ?", (attempts, str(err)[:200], status, rid), commit=True)
+            await log_to_group(
+                f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> подарок из очереди пользователю <code>{uid}</code> не отправлен "
+                f"(попытка {attempts} из {GIFT_QUEUE_MAX_TRIES}): {html.escape(str(err)[:200])}"
+                + (". больше не пробуем, см. базу" if status == "failed" else ""),
+                TOPIC_GIFT)
+
+async def gift_queue_scheduler():
+    while True:
+        try:
+            await flush_gift_queue()
+        except Exception as e:
+            logging.error(f"gift_queue_scheduler: {e}")
+        await asyncio.sleep(60)
 
 _bal_cache = {"ts": 0.0, "val": None, "good_ts": 0.0}
 _bal_lock = asyncio.Lock()
@@ -2295,8 +2356,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                     except: pass
 
                 if is_first_purchase:
-                    await send_telegram_gift(user_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
-                    await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {user_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+                    await send_first_purchase_gift(user_id, buyer_uname)
                     
                 await check_wallet_and_adjust_markup()
             else:
@@ -3479,8 +3539,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
             except: pass
 
         if is_first_purchase:
-            await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
-            await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {buyer_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+            await send_first_purchase_gift(buyer_id, buyer_uname)
             
         await check_wallet_and_adjust_markup()
         return True
@@ -3618,8 +3677,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
                          method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, "", is_first)
     attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
     if is_first:
-        await send_telegram_gift(buyer_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!")
-        await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {buyer_id} ({buyer_uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
+        await send_first_purchase_gift(buyer_id, buyer_uname)
     await check_wallet_and_adjust_markup()
     return deliver_sec
 
@@ -5836,10 +5894,12 @@ async def admin_send_gift_text(message: types.Message, state: FSMContext):
     target_id = data['gift_user_id']
     gift_text = message.text
     
-    success = await send_telegram_gift(target_id, GIFT_BEAR_ID, gift_text)
+    status = await send_telegram_gift(target_id, GIFT_BEAR_ID, gift_text, reason="вручную")
     
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{target_id}", icon_custom_emoji_id="5323458882167676451")]])
-    if success:
+    if status == "queued":
+        await render_screen(message, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> звезд на балансе бота мало — подарок пользователю <code>{target_id}</code> в очереди, отправится после пополнения.", kb)
+    elif status == "sent":
         admin_uname = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
         target_u = get_user(target_id)
         target_uname = html.escape(str(target_u[1])) if target_u and target_u[1] else "без юзернейма"
@@ -6901,6 +6961,7 @@ async def main():
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(gift_radar_scheduler())
+    asyncio.create_task(gift_queue_scheduler())
     try:
         await webapp_api.start(sys.modules[__name__])
     except Exception as e:

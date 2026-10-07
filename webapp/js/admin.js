@@ -245,7 +245,7 @@ function userCardActions(self, u, reload) {
     },
     async sendGift() {
       const v = await UI.sheet({ title: 'Отправить подарок', text: 'Мишка (15 ★ с баланса бота) с вашей подписью.', fields: [{ label: 'Текст к подарку', ph: 'поздравляем!' }], action: 'Отправить' });
-      if (v) userAction(u.id, 'gift', { text: v[0] }, 'подарок отправлен');
+      if (v) api('/admin/user/' + u.id + '/gift', { body: { text: v[0] } }).then(r => UI.toast(r && r.queued ? 'звезд бота мало — подарок в очереди' : 'подарок отправлен')).catch(e => UI.err(e));
     },
     async sendMsg() {
       const v = await UI.sheet({ title: 'Сообщение', fields: [{ label: 'Текст', textarea: true, ph: 'текст сообщения…' }], action: 'Отправить' });

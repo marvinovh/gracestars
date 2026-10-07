@@ -174,6 +174,13 @@
 - Стикер подарка (custom_emoji) нельзя отправить `send_sticker` («can't send emoji stickers») — поэтому картинка. Если рендер не вышел — уходит текст без картинки.
 - Bot API отдает только обычные подарки (сейчас 11, цены 15–100 ⭐); лимитированные появятся с `total_count/remaining_count`. `users.gift_alerts` больше не используется.
 
+## Подарки от бота и очередь (`pending_gifts`)
+- `send_telegram_gift(user_id, gift_id, text, reason)` возвращает `'sent' | 'queued' | 'failed'`. Перед отправкой `gift_pick` (нужный подарок или замена, как в радаре) и `bot_stars_amount()` (getMyStarBalance): если звезд меньше цены подарка — строка в `pending_gifts` (`status='pending'`), лог в топик подарков, `'queued'`.
+- Отказ telegram → `'failed'` и строка в топике подарков с id пользователя и текстом ошибки. Лог «отправлен» пишется только при `'sent'`: `send_first_purchase_gift` (мишка за первую покупку, 3 места выдачи) и ручные подарки (бот и мини-апп, `reason="вручную"`; мини-апп получает `queued=True`, фронт показывает «звезд бота мало — подарок в очереди»).
+- `gift_queue_scheduler` раз в 60 с → `flush_gift_queue`: если баланс ≥ `LOW_STARS_LIMIT` — по порядку отправляет, пока хватает на цену подарка; после `GIFT_QUEUE_MAX_TRIES` (5) неудач — `status='failed'`, в топике подарков попытка N из 5.
+- Алерт «низкий баланс звезд бота» (`check_bot_star_balance`, один раз при переходе порога) — в **топик подарков** (`TOPIC_GIFT`), с числом подарков в очереди.
+- Проверено на копии базы с моками `tg_api` (очередь, flush, сбой, 5 неудач, лог); реальный sendGift в тестах не вызывался.
+
 ## Грабли
 - `render_screen()` шлёт фото+подпись; у подписи лимит 1024 видимых символа → длиннее автоматически идёт обычным текстом (`render_long_screen`).
 - Объекты aiogram (`CallbackQuery`) **frozen** — нельзя менять `callback.data`.
@@ -229,10 +236,10 @@
 Секретная команда: админ пишет число ≥50 → бесплатная выдача себе.
 
 ## Фоновые задачи (`main()`)
-fragment_health, purchase_reminder, wallet_watcher (баланс TON каждые 10 c + уведомление о пополнении ≥0.1 TON), price_alert, suspicious, abandoned_invoice_reminder, daily_stats, price_update (каждые 5 мин: цена Fragment, баланс кошелька, звёзды бота <50, runway, конец всплеска), unpaid_orders, auto_payment_watcher, live_home.
+fragment_health, gift_queue_scheduler (очередь подарков, раз в 60 с), purchase_reminder, wallet_watcher (баланс TON каждые 10 c + уведомление о пополнении ≥0.1 TON), price_alert, suspicious, abandoned_invoice_reminder, daily_stats, price_update (каждые 5 мин: цена Fragment, баланс кошелька, звёзды бота <50, runway, конец всплеска), unpaid_orders, auto_payment_watcher, live_home.
 
 ## Таблицы sqlite
-`users orders transactions star_costs promocodes promo_uses roulette_history sub_checks settings fsm live_home pay_urls price_alerts competitors reminders suspicious_seen events funnel_nudges fragment_attempts flash_sales vpn_coupons`.
+`users orders transactions star_costs promocodes promo_uses roulette_history sub_checks settings fsm live_home pay_urls price_alerts competitors reminders suspicious_seen events funnel_nudges fragment_attempts flash_sales vpn_coupons pending_gifts`.
 `settings` ключи: `markup_percent saved_markup_percent low_balance_mode star_price star_cost_ton star_base_ton star_commission_pct fragment_paused surge_until last_wallet_ton last_ton_rub network_fee_ton bot_stars_low runway_alert_ts costs_backfilled`.
 Важные колонки: `users.orders_count` (0 = «новичок»), `discount/discount_expires/discount_src`, `bonus_spins`, `streak_*`, `blocked/block_reason`; `orders.discount_pct/discount_src`; `transactions.recipient/tx_hash/premium_months`.
 
