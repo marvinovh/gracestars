@@ -1231,7 +1231,8 @@ def _seg_counts():
     return {k: len(B.get_filtered_users_for_broadcast(k)) for k in ("all", "0", "1", "2plus")}
 
 async def admin_marketing(request):
-    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes ORDER BY rowid DESC")]
+    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL ORDER BY rowid DESC")]
+    promos_deleted = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4], "deleted_at": r[5]} for r in qa("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")]
     now = int(time.time())
     flashes = []
     for r in qa("SELECT id, title, pct, segment, starts_at, ends_at, active FROM flash_sales ORDER BY id DESC LIMIT 8"):
@@ -1239,7 +1240,7 @@ async def admin_marketing(request):
         flashes.append({"id": r[0], "title": r[1], "pct": r[2], "segment": r[3], "seg_name": B.FLASH_SEGMENTS.get(r[3], r[3]), "ends": r[5],
                         "active": bool(r[6]) and r[5] > now, "orders": s["orders"], "revenue": s["revenue"]})
     odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
-    return ok(promos=promos, flashes=flashes, segments=_seg_counts(), odds=odds, odds_default=[{"type": t, "val": v, "chance": c} for t, v, c in B.ROULETTE_ODDS_DEFAULT],
+    return ok(promos=promos, promos_deleted=promos_deleted, flashes=flashes, segments=_seg_counts(), odds=odds, odds_default=[{"type": t, "val": v, "chance": c} for t, v, c in B.ROULETTE_ODDS_DEFAULT],
               flash_segments=B.FLASH_SEGMENTS)
 
 async def admin_promo_create(request):
@@ -1257,11 +1258,28 @@ async def admin_promo_create(request):
         return err("код: латиница и цифры, без пробелов")
     if uses <= 0 or val <= 0 or (ptype == "stars" and val < 50) or (ptype == "discount" and val > 90):
         return err("проверьте значение и число активаций")
-    if q1("SELECT 1 FROM promocodes WHERE code = ?", (code,)):
-        return err("такой промокод уже есть")
+    existing = q1("SELECT deleted_at FROM promocodes WHERE code = ?", (code,))
+    if existing:
+        return err("код занят удалённым промокодом (статистика сохранена), придумайте другой" if existing[0] else "такой промокод уже есть")
     qc("INSERT INTO promocodes (code, type, value, uses_left, used_count) VALUES (?, ?, ?, ?, 0)", (code, ptype, val, uses))
     await B.log_to_group(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> админ {uid_of(request)} создал промокод {html.escape(code)} ({ptype} {val:g}, активаций {uses}) (мини-апп)", B.TOPIC_PROMO)
     return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=promo_{code}")
+
+async def admin_promo_info(request):
+    code = request.match_info["code"]
+    p = q1("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE code = ?", (code,))
+    if not p:
+        return err("промокод не найден", 404)
+    return ok(code=p[0], type=p[1], value=p[2], left=p[3], used=p[4], deleted=bool(p[5]), deleted_at=p[5],
+              stats=await B.promo_stats(p[0]))
+
+async def admin_promo_delete(request):
+    code = request.match_info["code"]
+    if not q1("SELECT 1 FROM promocodes WHERE code = ? AND deleted_at IS NULL", (code,)):
+        return err("промокод не найден или уже удалён", 404)
+    qc("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL", (int(time.time()), code))
+    await B.log_to_group(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> админ {uid_of(request)} удалил промокод {html.escape(code)} (мини-апп)", B.TOPIC_PROMO)
+    return ok()
 
 async def admin_flash_create(request):
     d = await body(request)
@@ -1556,6 +1574,8 @@ def make_app() -> web.Application:
     r.add_post("/api/admin/user/{uid:\\d+}/{action}", A(admin_user_action))
     r.add_get("/api/admin/marketing", A(admin_marketing))
     r.add_post("/api/admin/promo", A(admin_promo_create))
+    r.add_get("/api/admin/promo/{code}", A(admin_promo_info))
+    r.add_post("/api/admin/promo/{code}/delete", A(admin_promo_delete))
     r.add_post("/api/admin/flash", A(admin_flash_create))
     r.add_post("/api/admin/flash/{sid:\\d+}/stop", A(admin_flash_stop))
     r.add_post("/api/admin/broadcast", A(admin_broadcast))

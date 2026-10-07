@@ -213,8 +213,29 @@ class DeskClients extends Screen {
 }
 
 class DeskMarketing extends Screen {
-  constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy' }; }
+  constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy', psel: null, pstat: null }; }
   async load() { const [d] = await Promise.all([api('/admin/marketing'), loadSidebar()]); this.d = d; }
+  async showPromo(code) {
+    this.setState({ psel: code, pstat: null });
+    try {
+      const r = await api('/admin/promo/' + encodeURIComponent(code));
+      if (this.state.psel === code) this.setState({ pstat: r });
+    } catch (e) {
+      if (this.state.psel === code) this.setState({ psel: null });
+      UI.err(e);
+    }
+  }
+  async deletePromo(code) {
+    if (!(await UI.confirm('удалить промокод ' + code.toUpperCase() + '? код перестанет работать, статистика сохранится'))) return;
+    try {
+      await api('/admin/promo/' + encodeURIComponent(code) + '/delete', { body: {} });
+      UI.toast('промокод удалён');
+      const fresh = await api('/admin/marketing');
+      this.d.promos = fresh.promos;
+      this.d.promos_deleted = fresh.promos_deleted;
+      await this.showPromo(code);
+    } catch (e) { UI.err(e); }
+  }
   saveOddsSoon() { clearTimeout(this.oddsT); this.oddsT = setTimeout(() => Mk.saveOdds(this, this.d.odds.map(o => o.chance)), 700); }
   renderVals() {
     const self = this, st = this.state, d = this.d;
@@ -229,9 +250,27 @@ class DeskMarketing extends Screen {
     const bcur = B.find(b => b[0] === st.btn);
     const total = d.odds.reduce((a, o) => a + o.chance, 0);
     const act = d.flashes.find(f => f.active), now = Date.now() / 1000;
+    const ps = st.pstat, pst = ps ? ps.stats : null, sel = st.psel;
+    const pRow = p => ({ code: p.code.toUpperCase(), val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%', open() { self.showPromo(p.code); } });
+    const money = v => F.money0(v) + ' ₽';
+    const pStats = pst ? [
+      { label: 'привели людей', value: F.int(pst.users), color: '#FFFFFF' },
+      { label: 'из них новых', value: F.int(pst.new_users), color: '#FFFFFF' },
+      { label: 'купили', value: F.int(pst.buyers), color: '#FFFFFF' },
+      { label: 'заказов', value: F.int(pst.orders), color: '#FFFFFF' },
+      { label: 'оборот', value: money(pst.revenue), color: '#FFFFFF' },
+      { label: 'прибыль (оценка)', value: money(pst.profit), color: '#FFFFFF' },
+      { label: 'раздали', value: pst.type === 'discount' ? 'не считается' : money(pst.spent), color: '#FFFFFF' },
+      { label: 'итого', value: (pst.net > 0 ? '+' : '') + money(pst.net), color: pst.net < 0 ? '#FF8A84' : '#FFC46B' },
+    ] : [];
+    const pNote = pst ? (pst.type === 'discount' ? 'скидка: расход не считается, итого = прибыль с привлечённых' : 'прибыль — оценка по текущей себестоимости звёзд; итого = прибыль минус раздано') : '';
     return Object.assign(sidebarVals(), {
-      promos: d.promos.map(p => ({ code: p.code.toUpperCase(), val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%' })),
-      totalUses: F.int(d.promos.reduce((a, p) => a + p.used, 0)),
+      promos: d.promos.map(pRow), promosDeleted: d.promos_deleted.map(pRow), hasDeleted: d.promos_deleted.length > 0,
+      pShow: !!sel, pLoading: !!sel && !ps, pReady: !!ps, pCode: sel ? String(sel).toUpperCase() : '', pVal: ps ? promoVal(ps) : '',
+      pClose() { self.setState({ psel: null, pstat: null }); }, pStats, pNote,
+      pCanDel: !!ps && !ps.deleted, pDeleted: !!ps && !!ps.deleted, pDelDate: ps && ps.deleted_at ? F.dm(ps.deleted_at) : '',
+      pDelete() { if (ps) self.deletePromo(ps.code); },
+      totalUses: F.int([...d.promos, ...d.promos_deleted].reduce((a, p) => a + p.used, 0)),
       ptypes: ['balance', 'discount', 'stars'].map(k => ({ label: PTD[k][0], bg: st.ptype === k ? GRAD : 'transparent', fg: st.ptype === k ? '#1A0E00' : '#C9C3CC', pick() { self.setState({ ptype: k }); } })),
       valLabel: PTD[st.ptype][1], valPh: PTD[st.ptype][2],
       pval: st.pval, onPval(e) { self.setState({ pval: e.target.value }); }, puses: st.puses, onPuses(e) { self.setState({ puses: e.target.value }); },

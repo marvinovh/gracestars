@@ -301,6 +301,8 @@ def init_db():
     """)
     try: cursor.execute("ALTER TABLE promocodes ADD COLUMN used_count INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE promocodes ADD COLUMN deleted_at INTEGER")
+    except sqlite3.OperationalError: pass
     
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS transactions (
@@ -2793,7 +2795,7 @@ async def cmd_start(message: types.Message, state: FSMContext):
             
     if len(args) > 1 and args[1].startswith("promo_"):
         promo_code = args[1].replace("promo_", "", 1).lower()
-        promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ?", (promo_code,), fetchone=True)
+        promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ? AND deleted_at IS NULL", (promo_code,), fetchone=True)
         if promo and db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, message.from_user.id), fetchone=True):
             promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вы уже активировали этот промокод.\n\n"
         elif promo and promo[2] > 0:
@@ -4220,11 +4222,12 @@ async def promo_stats_text(code: str) -> str:
 async def admin_promo_stats(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS:
         return await callback.answer("нет доступа", show_alert=True)
-    codes = [r[0] for r in db_query("SELECT code FROM promocodes", fetchall=True)]
+    codes = db_query("SELECT code, deleted_at FROM promocodes", fetchall=True)
     lines = []
-    for c in codes:
+    for c, deleted_at in codes:
         st = await promo_stats(c)
-        lines.append((st["net"], f"<b>{html.escape(c)}</b>: людей {st['users']} (новых {st['new_users']}), купили {st['buyers']}, оборот {st['revenue']:.0f} ₽, раздали {st['spent']:.0f} ₽ → <b>{st['net']:+.0f} ₽</b>"))
+        mark = " (удалён)" if deleted_at else ""
+        lines.append((st["net"], f"<b>{html.escape(c)}</b>{mark}: людей {st['users']} (новых {st['new_users']}), купили {st['buyers']}, оборот {st['revenue']:.0f} ₽, раздали {st['spent']:.0f} ₽ → <b>{st['net']:+.0f} ₽</b>"))
     lines.sort(key=lambda x: -x[0])
     text = ("<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>статистика по промокодам</b>\n\n"
             + ("\n".join(l for _, l in lines) if lines else "промокодов пока нет.")
@@ -6141,7 +6144,7 @@ async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     
-    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes", fetchall=True)
+    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL", fetchall=True)
     kb_buttons = [[InlineKeyboardButton(text="создать промокод", callback_data="promo_add", icon_custom_emoji_id="5323449209901326661"),
                    InlineKeyboardButton(text="статистика", callback_data="admin_promo_stats", icon_custom_emoji_id="5321210703011422112")]]
     
@@ -6175,7 +6178,7 @@ async def promo_info_view(callback: types.CallbackQuery, state: FSMContext):
 
 async def render_promo_details(event, code: str):
     stats_block = ""
-    promo = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE code = ?", (code,), fetchone=True)
+    promo = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE code = ? AND deleted_at IS NULL", (code,), fetchone=True)
     if not promo:
         if isinstance(event, types.CallbackQuery):
             return await event.answer("промокод не найден.", show_alert=True)
@@ -6206,7 +6209,7 @@ async def render_promo_details(event, code: str):
 async def promo_delete_handler(callback: types.CallbackQuery, state: FSMContext):
     if callback.from_user.id not in ADMIN_IDS: return
     code = callback.data.replace("promo_del_", "")
-    db_query("DELETE FROM promocodes WHERE code = ?", (code,), commit=True)
+    db_query("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL", (int(time.time()), code), commit=True)
     await callback.answer(f"промокод {code} успешно удален!", show_alert=True)
     await admin_promos(callback, state)
 
@@ -6232,7 +6235,7 @@ async def promo_add_uses_process(message: types.Message, state: FSMContext):
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"promo_info_{code}", icon_custom_emoji_id="5323458882167676451")]])
         return await render_screen(message, "пожалуйста, введите целое число:", kb)
         
-    db_query("UPDATE promocodes SET uses_left = MAX(0, uses_left + ?) WHERE code = ?", (add_val, code), commit=True)
+    db_query("UPDATE promocodes SET uses_left = MAX(0, uses_left + ?) WHERE code = ? AND deleted_at IS NULL", (add_val, code), commit=True)
     await state.clear()
     await render_promo_details(message, code)
 
@@ -6324,8 +6327,10 @@ async def promo_code_step(message: types.Message, state: FSMContext):
         await render_screen(message, text, kb)
         await state.clear()
     except sqlite3.IntegrityError:
+        deleted = db_query("SELECT deleted_at FROM promocodes WHERE code = ?", (code,), fetchone=True)
+        warn = "такой промокод был удалён, его статистика сохранена. придумайте другой:" if deleted and deleted[0] else "такой промокод уже существует! придумайте другой:"
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
-        await render_screen(message, "такой промокод уже существует! придумайте другой:", kb)
+        await render_screen(message, warn, kb)
 
 # --- РАССЫЛКА С ФИЛЬТРАЦИЕЙ, КОНСТРУКТОРОМ КНОПОК И ПРЕДПРОСМОТРОМ ---
 
