@@ -401,7 +401,8 @@ class DeskHealth extends Screen {
   }
 }
 
-const CMP_PERIODS = [7, 30, 90];
+const CMP_PERIODS = [1, 3, 7, 30, 90];
+const cmpPeriodLabel = v => v === 1 ? 'сегодня' : v + ' ' + F.plural(v, 'день', 'дня', 'дней');
 function cmpStepPath(pts, X, Y) {
   if (!pts.length) return '';
   let d = '';
@@ -466,7 +467,7 @@ class DeskCompetitors extends Screen {
       };
     });
     return Object.assign(sidebarVals(), {
-      periods: CMP_PERIODS.map(v => { const on = v === st.days; return { label: v + ' ' + F.plural(v, 'день', 'дня', 'дней'), bg: on ? GRAD : '#1D1A21', fg: on ? '#1A0E00' : '#FFFFFF', pick() { self.pick(v); } }; }),
+      periods: CMP_PERIODS.map(v => { const on = v === st.days; return { label: cmpPeriodLabel(v), bg: on ? GRAD : '#1D1A21', fg: on ? '#1A0E00' : '#FFFFFF', pick() { self.pick(v); } }; }),
       bots, noData: d.bots.every(b => !b.points.length),
       ourNow: ourNowP != null ? F.num(ourNowP, 2) + ' ₽' : '—', ourChanges: F.int(d.our_changes),
       rangeTxt: d.since ? 'с ' + F.dm(d.since) + ' по ' + F.dm(d.now) : '', windowH: String(d.window_h),
