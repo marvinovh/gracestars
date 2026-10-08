@@ -29,6 +29,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from yookassa import Configuration, Payment
+from yookassa.domain.exceptions import NotFoundError
 import requests
 from fragment_api.exceptions import FragmentAPIError, FragmentServiceError, InvalidResponseError, QueueTimeoutError, AuthenticationError, InsufficientBalanceError, UserNotFoundError, ValidationError
 from dotenv import load_dotenv
@@ -1830,6 +1831,36 @@ async def check_yookassa_payment(payment_id: str):
         return await check_cryptobot_payment(payment_id)
     def _check(): return Payment.find_one(payment_id)
     return await _noted("yookassa", asyncio.to_thread(_check))
+
+PROBE_PAYMENT_ID = "00000000-0000-4000-8000-000000000000"
+
+async def probe_payment_apis():
+    try:
+        await asyncio.to_thread(Payment.find_one, PROBE_PAYMENT_ID)
+        note_api("yookassa", True)
+    except NotFoundError:
+        note_api("yookassa", True)
+    except Exception as e:
+        note_api("yookassa", False, e)
+    if PLATEGA_ENABLED:
+        try:
+            headers = {"X-MerchantId": PLATEGA_MERCHANT_ID, "X-Secret": PLATEGA_SECRET}
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.get(f"{PLATEGA_URL}/transaction/{PROBE_PAYMENT_ID}", headers=headers) as resp:
+                    if resp.status not in (200, 404):
+                        raise RuntimeError(f"platega {resp.status}")
+            note_api("platega", True)
+        except Exception as e:
+            note_api("platega", False, e)
+
+async def api_probe_scheduler():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            await probe_payment_apis()
+        except Exception as e:
+            logging.error(f"api_probe_scheduler error: {e}")
+        await asyncio.sleep(300)
 
 # --- пауза продаж при недоступности fragment ---
 
@@ -7427,6 +7458,7 @@ async def main():
     asyncio.create_task(anomaly_scheduler())
     asyncio.create_task(unpaid_orders_scheduler())
     asyncio.create_task(auto_payment_watcher_scheduler())
+    asyncio.create_task(api_probe_scheduler())
     live_home.load()
     asyncio.create_task(live_home_scheduler())
     try:
