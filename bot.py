@@ -3926,6 +3926,14 @@ def update_user_stats_premium(user_id: int, amount_rub: float):
     """покупка premium считается покупкой, но без реферального бонуса и без звезд"""
     db_query("UPDATE users SET orders_count = orders_count + 1, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
 
+async def stars_sale_log(buyer_id: int, amount_rub: float, stars: int, recipient: str, method: str, src: str, disc_pct, disc_src, is_first: bool):
+    """лог продажи звезд в топик покупок (для ручной выдачи из проблемных заказов); запоминает сообщение у последней транзакции покупателя"""
+    u = get_user(buyer_id)
+    buyer_uname = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
+    log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд", recipient, amount_rub, buyer_id, buyer_uname,
+                             method, src, discount_log_line(amount_rub, disc_pct, disc_src), is_first)
+    attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
+
 async def premium_sale_log(buyer_id: int, price: float, months: int, recipient: str, method: str, src: str, is_first: bool):
     """лог продажи premium в топик покупок; запоминает сообщение у последней транзакции покупателя (для оценки)"""
     u = get_user(buyer_id)
@@ -5411,18 +5419,20 @@ async def pb_redeliver_ask(callback: types.CallbackQuery):
 async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str = "выдано повторно админом"):
     """заказ из «проблемных» выдан (повторной покупкой или подтвержден по кошельку): статистика, транзакция, уведомление, лог"""
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
+    ub = get_user(o["user_id"])
+    was_first = bool(ub and ub[3] == 0)
     if o.get("premium"):
         ref_id, bonus = None, 0
-        ub = get_user(o["user_id"])
-        was_first = bool(ub and ub[3] == 0)
         update_user_stats_premium(o["user_id"], o["amount"])
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
                  (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]), commit=True)
         await premium_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), was_first)
     else:
         ref_id, bonus = update_user_stats(o["user_id"], o["amount"], o["stars"])
-        db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                 (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None), commit=True)
+        d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True) or (None, None)
+        db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, d_row[0], d_row[1]), commit=True)
+        await stars_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), d_row[0], d_row[1], was_first)
     db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"{how} {callback.from_user.id}", oid), commit=True)
     track(o["user_id"], "delivered", "повторно")
     try: await bot.send_message(o["user_id"], (f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])} активирован для {html.escape(str(o['recipient']))}! приносим извинения за задержку." if o.get("premium")
