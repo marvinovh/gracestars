@@ -88,6 +88,18 @@ Configuration.secret_key = YOO_SECRET
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
+_bg_tasks: set = set()
+_orig_create_task = asyncio.create_task
+
+def _create_task_keep_ref(coro, **kw):
+    t = _orig_create_task(coro, **kw)
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+    return t
+
+asyncio.create_task = _create_task_keep_ref
+
+
 class SQLiteStorage(BaseStorage):
     """FSM-хранилище в sqlite: состояния диалогов переживают перезагрузку бота"""
     def __init__(self, path: str = "data/database.db"):
@@ -2466,15 +2478,15 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             await notice  # финальное сообщение должно прийти строго после «оплата получена»
             
             if success:
-                ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
-                await register_purchase_day(user_id)
-                track(user_id, "delivered", via=order_via(oid))
-                asyncio.create_task(check_surge())
                 deliver_sec = time.time() - paid_ts
                 d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
                 db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
+                ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
+                await register_purchase_day(user_id)
+                track(user_id, "delivered", via=order_via(oid))
+                asyncio.create_task(check_surge())
                 await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
                 asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
@@ -2891,9 +2903,15 @@ async def daily_stats_scheduler():
         next_run = now_msk.replace(hour=0, minute=0, second=0, microsecond=0)
         if now_msk >= next_run: next_run += datetime.timedelta(days=1)
         await asyncio.sleep((next_run - now_msk).total_seconds())
-        await send_daily_report()
+        try:
+            await send_daily_report()
+        except Exception as e:
+            logging.error(f"daily_stats_scheduler: дневной отчет: {e}")
         if next_run.day == 1:
-            await send_monthly_report(next_run)
+            try:
+                await send_monthly_report(next_run)
+            except Exception as e:
+                logging.error(f"daily_stats_scheduler: месячный отчет: {e}")
 
 async def price_update_scheduler():
     last_logged_price = 0.0
@@ -3760,13 +3778,13 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     
     if success:
+        deliver_sec = time.time() - paid_ts
+        db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
         await register_purchase_day(buyer_id)
         track(buyer_id, "delivered", via="miniapp" if event is None else None)
         asyncio.create_task(check_surge())
-        deliver_sec = time.time() - paid_ts
-        db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
