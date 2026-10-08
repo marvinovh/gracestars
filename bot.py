@@ -5320,12 +5320,35 @@ async def send_gift_alerts(new_gifts: list) -> tuple[int, int]:
             await asyncio.sleep(1)
     return sent, len(ids)
 
+async def check_gift_upgrades(gifts: list):
+    """апгрейд подарка в nft: telegram отдает upgrade_star_count у подарков, которые можно апгрейдить.
+    новый апгрейд или новая цена — в инфо радара (подписчикам не рассылаем)"""
+    now = {str(g["id"]): int(g["upgrade_star_count"]) for g in gifts if g.get("upgrade_star_count")}
+    raw = _setting("known_upgrades", "")
+    if not raw:   # первый запуск: запоминаем текущие апгрейды, никого не оповещаем
+        _set_setting("known_upgrades", json.dumps(now))
+        return
+    known = {k: int(v) for k, v in json.loads(raw).items()}
+    if now == known:
+        return
+    _set_setting("known_upgrades", json.dumps(now))
+    by_id = {str(g["id"]): g for g in gifts}
+    lines = []
+    for gid, price in now.items():
+        if known.get(gid) == price:
+            continue
+        was = f" (было {known[gid]} ⭐)" if gid in known else ""
+        lines.append(f"подарок {by_id[gid].get('star_count')} ⭐ → апгрейд в nft: <b>{price} ⭐</b>{was}")
+    if lines:
+        await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар апгрейдов:</b>\n" + "\n".join(lines), TOPIC_MAIN)
+
 async def check_new_gifts():
     res, err = await tg_api("getAvailableGifts", {})
     if err or not res:
         logging.warning(f"getAvailableGifts: {err}")
         return
     gifts = res.get("gifts", [])
+    await check_gift_upgrades(gifts)
     ids = [str(g["id"]) for g in gifts]
     raw = _setting("known_gifts", "")
     if not raw:   # первый запуск: запоминаем текущий список, никого не оповещаем
