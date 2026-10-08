@@ -302,7 +302,7 @@ class DeskMarketing extends Screen {
 }
 
 class DeskSettings extends Screen {
-  constructor(p) { super(p); this.state = { saved: 0, hsel: new Date().getHours() }; }
+  constructor(p) { super(p); this.state = { saved: 0, hsel: (new Date().getUTCHours() + 3) % 24 }; }
   async load() { const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar()]); this.d = d; this.hm = hm; this.reset(); }
   reset() {
     const d = this.d, v = {};
