@@ -411,7 +411,7 @@ function cmpStepPath(pts, X, Y) {
 function cmpLag(sec) { const m = Math.max(1, Math.round(sec / 60)); return m < 60 ? m + ' мин' : Math.round(m / 60) + ' ч'; }
 
 class DeskCompetitors extends Screen {
-  constructor(p) { super(p); this.state = { days: 30, busy: false }; }
+  constructor(p) { super(p); this.state = { days: 30, busy: false, hts: null }; }
   async load() {
     const [d] = await Promise.all([api('/admin/competitors?days=' + this.state.days), loadSidebar()]);
     this.d = d;
@@ -439,12 +439,29 @@ class DeskCompetitors extends Screen {
       const om = d.our_changes;
       let note = om ? 'реакций на наши изменения: ' + b.reacted + ' из ' + om : 'наших изменений цены за период не было';
       if (om && b.avg_lag != null) note += ', обычно через ' + cmpLag(b.avg_lag);
+      const hts = st.hts, hover = hts != null && d.since > 0;
+      const frac = hover ? Math.max(0, Math.min(1, (hts - d.since) / span)) : 0;
+      const at = pts => { let r = null; for (const p of pts) { if (p.ts <= hts) r = p; else break; } return r; };
+      const botAt = hover ? at(bp) : null, ourAt = hover ? at(d.ours) : null;
+      const diff = botAt && ourAt ? (botAt.price < ourAt.price ? 'дешевле нас на ' + F.num(ourAt.price - botAt.price, 2) + ' ₽'
+        : botAt.price > ourAt.price ? 'дороже нас на ' + F.num(botAt.price - ourAt.price, 2) + ' ₽' : 'цена как у нас') : '';
       return {
         handle: b.handle, last: last != null ? F.num(last, 2) + ' ₽' : '—', cmp,
         cmpFg: last != null && ourNowP != null && last < ourNowP ? '#FF8A84' : '#4CE06A',
         dBot: cmpStepPath(bp, X, Y), dOurs: cmpStepPath(d.ours, X, Y),
         marks: ourMarks.map(p => ({ x: X(p.ts).toFixed(2) + '%', tip: F.time(p.ts) + ' · мы: ' + F.num(p.price, 2) + ' ₽' })),
         dots: bp.filter(p => p.ts > d.since).map(p => ({ x: X(p.ts).toFixed(2) + '%', y: Y(p.price).toFixed(2) + '%', tip: F.time(p.ts) + ' · ' + F.num(p.price, 2) + ' ₽' })),
+        hv: hover, hvX: (frac * 100).toFixed(2) + '%', hvSide: frac > 0.5 ? 'right' : 'left', hvOff: (frac > 0.5 ? 100 - frac * 100 : frac * 100).toFixed(2) + '%',
+        hvTime: hover ? F.time(hts) : '', hvBot: botAt ? F.num(botAt.price, 2) + ' ₽' : 'нет данных', hvOur: ourAt ? F.num(ourAt.price, 2) + ' ₽' : 'нет данных', hvDiff: diff,
+        hvHasBot: !!botAt, hvBotY: botAt ? Y(botAt.price).toFixed(2) + '%' : '0%', hvHasOur: !!ourAt, hvOurY: ourAt ? Y(ourAt.price).toFixed(2) + '%' : '0%',
+        move(e) {
+          if (!d.since) return;
+          const r = e.currentTarget.getBoundingClientRect();
+          const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+          const t = d.since + f * span;
+          if (self.state.hts == null || Math.abs(t - self.state.hts) > span / 300) self.setState({ hts: t });
+        },
+        leave() { if (self.state.hts != null) self.setState({ hts: null }); },
         note, changesTxt: 'сам сменил цену ' + b.changes + ' ' + F.plural(b.changes, 'раз', 'раза', 'раз') + ' за период',
       };
     });
