@@ -2186,7 +2186,12 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 return fragment_client.buy_stars(**buy_kwargs)
             delay, deadline = 0.3, time.time() + fragment_client.poll_timeout
             while time.time() < deadline:
-                st = fragment_client.get_status(queued.request_id)
+                try:
+                    st = fragment_client.get_status(queued.request_id)
+                except (requests.exceptions.RequestException, FragmentServiceError, InvalidResponseError) as pe:
+                    logging.warning(f"fragment get_status {queued.request_id}: {pe} — покупка в очереди, продолжаем опрос")
+                    time.sleep(2)
+                    continue
                 if st.status == QueueStatus.COMPLETED:
                     return fragment_client._purchase_result_from_dict(st.result or {})
                 if st.status == QueueStatus.FAILED:
@@ -2230,6 +2235,8 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
         if ctx is not None:
             ctx["err"] = e
             ctx["err_text"] = str(e)
+            if isinstance(e, (QueueTimeoutError, requests.exceptions.ReadTimeout)):
+                ctx["ambiguous"] = True
         log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
         kind = fragment_outage_kind(e)
         if kind:
@@ -2488,8 +2495,12 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 await check_wallet_and_adjust_markup()
             else:
                 db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
-                await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
-                await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id} / {buyer_uname}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
+                if fctx.get("ambiguous"):
+                    await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды — оплата не потеряна, напишем сразу, как разберемся.", kb)
+                    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). звезды могли дойти — <b>не выдавайте повторно вслепую</b>: кнопка «выдать повторно» в «проблемных заказах» сама проверит кошелек.", TOPIC_MAIN)
+                else:
+                    await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
+                    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id} / {buyer_uname}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
     finally:
         payment_locks.discard(payment_id)
 
@@ -3781,8 +3792,8 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
     if refund_discount is None:
         await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {fail_info}. требуется ручной возврат!", TOPIC_MAIN)
-    elif isinstance(ctx.get("err"), QueueTimeoutError):
-        # таймаут очереди: звезды могли дойти — автоматически не возвращаем, чтобы не отдать деньги дважды
+    elif ctx.get("ambiguous"):
+        # таймаут очереди или ответа: звезды могли дойти — автоматически не возвращаем, чтобы не отдать деньги дважды
         await render_screen(event, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды, и вернем деньги, если нет. напишите в поддержку, если вопрос не решится.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при оплате с баланса: {fail_info}. деньги списаны и НЕ возвращены — проверьте, дошли ли звезды, и верните вручную.", TOPIC_MAIN)
     else:
@@ -3825,9 +3836,14 @@ async def premium_eligible(username: str):
         return True, ""
 
 async def find_premium_payment(months: int, t_from: float, wait: float = 0.0):
-    """исходящая транзакция кошелька на сумму premium после t_from, которой еще нет ни в одной выдаче: (время, TON, hash) или None.
+    return await find_wallet_payment(premium_ton(months), t_from, wait)
+
+async def find_stars_payment(stars: int, t_from: float, wait: float = 0.0):
+    return await find_wallet_payment(stars * get_star_cost_ton_db(), t_from, wait)
+
+async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0):
+    """исходящая транзакция кошелька на сумму est TON (±8%) после t_from, которой еще нет ни в одной выдаче: (время, TON, hash) или None.
     wait — сколько секунд еще подождать, если транзакции пока не видно"""
-    est = premium_ton(months)
     if est <= 0:
         return None
     deadline = time.time() + wait
@@ -5416,6 +5432,11 @@ async def pb_redeliver_ask(callback: types.CallbackQuery):
     what = f"premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
     await render_screen(callback, f"<b>выдать повторно {what} на {html.escape(str(o['recipient']))}?</b>\n\nfragment спишет TON с кошелька. если заказ уже дошел, получатель получит его дважды.", _confirm_kb(f"pb_reyes_{oid}", oid, "да, выдать"))
 
+async def _prior_payment(o: dict):
+    """есть ли в кошельке оплата этого проблемного заказа (значит fragment уже выдал, повторная покупка была бы второй)"""
+    t_from = float(o.get("paid_at") or 0) - 30
+    return await (find_premium_payment(o["stars"], t_from) if o.get("premium") else find_stars_payment(o["stars"], t_from))
+
 async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str = "выдано повторно админом"):
     """заказ из «проблемных» выдан (повторной покупкой или подтвержден по кошельку): статистика, транзакция, уведомление, лог"""
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
@@ -5455,17 +5476,16 @@ async def pb_redeliver_do(callback: types.CallbackQuery):
         return await callback.answer("уже выполняется", show_alert=True)
     payment_locks.add(lock)
     try:
-        await callback.answer("проверяю кошелек…" if o.get("premium") else "отправляю во fragment…")
+        await callback.answer("проверяю кошелек…")
         fctx = {}
-        if o.get("premium"):
-            prior = await find_premium_payment(o["stars"], float(o.get("paid_at") or 0) - 30)
-            if prior:
-                kb_p = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="premium уже выдан — зафиксировать", callback_data=f"pb_pfix_{oid}", style="success", icon_custom_emoji_id="5323615283401763691")],
-                    [InlineKeyboardButton(text="к заказу", callback_data=f"pb_{oid}", icon_custom_emoji_id="5323458882167676451")]])
-                return await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>повторно не выдаю: в кошельке уже есть оплата premium</b>\n\n"
-                                           f"{prior[1]:.2f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a> после оплаты заказа #{oid}. fragment, скорее всего, уже выдал premium — повторная покупка спишет TON второй раз.\n\n"
-                                           "проверьте в fragment/у клиента, что premium активен. если да — нажмите «зафиксировать»: заказ закроется как выданный, клиенту уйдет уведомление, оплата привяжется к продаже.", kb_p)
+        prior = await _prior_payment(o)
+        if prior:
+            kb_p = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="уже выдан — зафиксировать", callback_data=f"pb_pfix_{oid}", style="success", icon_custom_emoji_id="5323615283401763691")],
+                [InlineKeyboardButton(text="к заказу", callback_data=f"pb_{oid}", icon_custom_emoji_id="5323458882167676451")]])
+            return await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>повторно не выдаю: в кошельке уже есть оплата этого заказа</b>\n\n"
+                                       f"{prior[1]:.2f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a> после оплаты заказа #{oid}. fragment, скорее всего, уже выдал заказ — повторная покупка спишет TON второй раз.\n\n"
+                                       "проверьте в fragment/у клиента, что premium или звезды дошли. если да — нажмите «зафиксировать»: заказ закроется как выданный, клиенту уйдет уведомление, оплата привяжется к продаже.", kb_p)
         ok = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
         back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
         if not ok:
@@ -5479,17 +5499,18 @@ async def pb_redeliver_do(callback: types.CallbackQuery):
 async def pb_premium_fix(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
-    if not o or not o.get("premium"): return await callback.answer("заказ уже обработан", show_alert=True)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     lock = f"redeliver:{oid}"
     if lock in payment_locks:
         return await callback.answer("уже выполняется", show_alert=True)
     payment_locks.add(lock)
     try:
-        prior = await find_premium_payment(o["stars"], float(o.get("paid_at") or 0) - 30)
+        prior = await _prior_payment(o)
         if not prior:
             return await callback.answer("оплаты в кошельке не нашел — зафиксировать нечего", show_alert=True)
         await callback.answer()
-        asyncio.create_task(record_premium_cost(o["stars"], SimpleNamespace(cost_ton=prior[1], commission_ton=0)))
+        res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+        asyncio.create_task(record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
         await _problem_delivered(callback, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку админом")
     finally:
         payment_locks.discard(lock)
