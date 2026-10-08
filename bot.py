@@ -437,6 +437,7 @@ def init_db():
     
     cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS pending_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, gift_id TEXT, price INTEGER, text TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_err TEXT, sent_at INTEGER)")
 
     default_markup = os.getenv("MARKUP_PERCENT", "20.0")
@@ -590,6 +591,8 @@ def update_user_stats(user_id: int, amount_rub: float, stars: int):
         bonus_pct = (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
         bonus = amount_rub * bonus_pct
         db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bonus, user_before[5]), commit=True)
+        db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)",
+                 (user_before[5], user_id, bonus, int(time.time())), commit=True)
         return user_before[5], bonus
     return None, 0
 
@@ -2651,6 +2654,26 @@ def _delta(cur: float, prev: float) -> str:
 def _rub(x: float) -> str:
     return f"{x:,.0f}".replace(",", " ") + " ₽"
 
+def _rub2(x: float) -> str:
+    return f"{x:,.2f}".replace(",", " ") + " ₽"
+
+def _ref_name(uid, uname) -> str:
+    return html.escape("@" + uname.lstrip("@") if uname else str(uid))
+
+def referral_earnings(start_ts: int, end_ts: int) -> list:
+    return db_query("SELECT rb.referrer_id, u.username, SUM(rb.amount), COUNT(*), COALESCE(u.balance, 0) FROM referral_bonuses rb LEFT JOIN users u ON u.user_id = rb.referrer_id WHERE rb.created_at >= ? AND rb.created_at < ? GROUP BY rb.referrer_id ORDER BY SUM(rb.amount) DESC", (start_ts, end_ts), fetchall=True)
+
+def referral_day_lines(start_ts: int, end_ts: int) -> list[str]:
+    rows = referral_earnings(start_ts, end_ts)
+    if not rows:
+        return []
+    L = [f"\n<b>рефералы за день</b>", f"заработали {len(rows)} чел., начислено <b>{_rub2(sum(r[2] for r in rows))}</b>"]
+    for uid, uname, s, n, bal in rows[:10]:
+        L.append(f"{_ref_name(uid, uname)} — +{_rub2(s)} ({n} {ru_plural(n, 'начисление', 'начисления', 'начислений')}) · баланс {_rub2(bal)}")
+    if len(rows) > 10:
+        L.append(f"и ещё {len(rows) - 10}")
+    return L
+
 async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.datetime) -> str:
     """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
@@ -2707,6 +2730,7 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     if r_n:
         t_avg, t_n = reviews_summary()
         L.append(f"оценок за день: {r_n}, средняя {r_avg:.1f} · всего ★ {t_avg:.1f} ({t_n})".replace(".", ","))
+    L.extend(referral_day_lines(start_ts, end_ts))
 
     # состояние бота
     L.append(f"\n<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>сейчас</b>")
@@ -2742,6 +2766,86 @@ async def send_daily_report():
     if not ok or not fits:
         await log_to_group(text, TOPIC_MAIN)
 
+async def build_monthly_report(start_ts: int, end_ts: int) -> str:
+    """отчет за месяц [start_ts, end_ts): деньги, дни, клиенты, воронка, выдача, рефералы"""
+    q = lambda sql, args=(): db_query(sql, args, fetchone=True)
+    args = (start_ts, end_ts)
+    T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
+    start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
+    pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
+    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", args)[0]
+    p_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (pm_start, start_ts))[0]
+    p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (pm_start, start_ts))[0]
+    profit, p_profit = rev - cost, p_rev - p_cost
+    days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
+                    + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
+
+    users_new = q("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", args)[0]
+    buyers = q("SELECT COUNT(DISTINCT user_id) " + T, args)[0]
+    first_buyers = q("SELECT COUNT(*) FROM (SELECT user_id, MIN(created_at) m FROM transactions GROUP BY user_id) WHERE m >= ? AND m < ?", args)[0]
+    repeat = q("SELECT COUNT(*) FROM (SELECT user_id " + T + " GROUP BY user_id HAVING COUNT(*) >= 2)", args)[0]
+
+    pays = db_query("SELECT payment_id, pay_type FROM orders WHERE status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", args, fetchall=True)
+    n_plat = sum(1 for p, t in pays if t != "topup" and (str(p).startswith("platega:") or str(p).startswith("cryptobot:")))
+    n_yoo = sum(1 for p, t in pays if t != "topup" and not (str(p).startswith("platega:") or str(p).startswith("cryptobot:")))
+    n_bal = max(0, n_tx - n_yoo - n_plat)
+    top_n, top_sum = q("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", args)
+    d_n, d_sum = q("SELECT COUNT(*), COALESCE(SUM(amount_rub / (1 - discount_pct / 100.0) - amount_rub), 0) " + T + " AND discount_pct > 0", args)
+
+    fun = {st: q("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND ts < ?", (st, start_ts, end_ts))[0] for st in ("start", "buy_open", "invoice", "paid", "delivered")}
+    ev_since = int(_setting("events_since", 0) or 0)
+    avg_sec, n_sec = q("SELECT AVG(deliver_sec), COUNT(deliver_sec) " + T + " AND deliver_sec IS NOT NULL", args)
+    att = db_query("SELECT ok FROM fragment_attempts WHERE ts >= ? AND ts < ?", args, fetchall=True)
+    fails = sum(1 for (ok,) in att if not ok)
+    spin_n = q("SELECT COUNT(*) FROM roulette_history WHERE created_at >= ? AND created_at < ?", args)[0]
+    r_n, r_avg = q("SELECT COUNT(*), COALESCE(AVG(rating), 0) FROM reviews WHERE rating IS NOT NULL AND rated_at >= ? AND rated_at < ? AND user_id NOT IN " + NOT_ADMIN, args)
+
+    refs = referral_earnings(start_ts, end_ts)
+    ref_new = q("SELECT COUNT(*) FROM users WHERE referrer_id IS NOT NULL AND created_at >= ? AND created_at < ?", args)[0]
+
+    L = [f"<b>отчет за {start_dt.strftime('%m.%Y')}</b>"]
+    L.append(f"\n<b>деньги</b>")
+    L.append(f"выручка: <b>{_rub(rev)}</b>{_delta(rev, p_rev)}")
+    L.append(f"чистая прибыль: <b>{_rub(profit)}</b>{_delta(profit, p_profit)}" + (f", маржа {profit / rev * 100:.1f}%" if rev else ""))
+    L.append(f"заказов: {n_tx} · средний чек {_rub(rev / n_tx if n_tx else 0)} · звёзд продано {stars}" + (f" · premium {prem_n}" if prem_n else ""))
+    L.append(f"пополнения баланса: {top_n} на {_rub(top_sum)} · скидок отдано {d_n} на {_rub(d_sum)}")
+    if days:
+        L.append(f"лучший день: {days[0][0]} — {_rub(days[0][1])}" + (f", худший: {days[-1][0]} — {_rub(days[-1][1])}" if len(days) > 1 else ""))
+    L.append(f"оплата: сбп/карта {n_yoo} · крипта {n_plat} · с баланса {n_bal}")
+
+    L.append(f"\n<b>клиенты</b>")
+    L.append(f"новых пользователей: <b>{users_new}</b> · покупали: {buyers}, впервые в этом месяце: {first_buyers}, купили 2+ раза: {repeat}")
+    L.append(f"\n<b>воронка</b>" + (f" <i>(журнал с {datetime.datetime.fromtimestamp(ev_since, MSK).strftime('%d.%m')}, раньше шаги не писались)</i>" if ev_since > start_ts else ""))
+    L.append(f"старт {fun['start']} → покупка открыта {fun['buy_open']} → счёт {fun['invoice']} → оплата {fun['paid']} → выдача {fun['delivered']}")
+    L.append(f"\n<b>выдача и рулетка</b>")
+    L.append(f"среднее время выдачи: {f'{avg_sec:.0f} сек' if n_sec else '—'} · попыток fragment {len(att)}, сбоев {fails}")
+    L.append(f"спинов рулетки: {spin_n} · отзывов {r_n}" + (f", средняя ★ {r_avg:.1f}".replace(".", ",") if r_n else ""))
+
+    L.append(f"\n<b>рефералы</b>")
+    ref_total = sum(r[2] for r in refs)
+    L.append(f"новых по ссылкам: {ref_new} · заработали {len(refs)} чел., начислено <b>{_rub2(ref_total)}</b>")
+    for uid, uname, s, n, bal in refs[:15]:
+        L.append(f"{_ref_name(uid, uname)} — +{_rub2(s)} ({n} {ru_plural(n, 'начисление', 'начисления', 'начислений')}) · баланс {_rub2(bal)}")
+    if len(refs) > 15:
+        L.append(f"и ещё {len(refs) - 15}")
+
+    wal = float(_setting("last_wallet_ton", 0) or 0)
+    L.append(f"\n<b>сейчас</b>")
+    L.append(f"кошелек: {wal:.2f} TON, запас {runway_text(wal)} · проблемных заказов: {len(find_problem_orders())}")
+    return "\n".join(L)
+
+async def send_monthly_report(next_run: datetime.datetime):
+    if not LOG_GROUP_ID: return
+    prev = next_run - datetime.timedelta(days=1)
+    start = prev.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    try:
+        text = await build_monthly_report(int(start.timestamp()), int(next_run.timestamp()))
+    except Exception as e:
+        logging.error(f"build_monthly_report: {e}")
+        return
+    await log_to_group(text, TOPIC_MAIN)
+
 async def daily_stats_scheduler():
     while True:
         now_msk = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
@@ -2749,6 +2853,8 @@ async def daily_stats_scheduler():
         if now_msk >= next_run: next_run += datetime.timedelta(days=1)
         await asyncio.sleep((next_run - now_msk).total_seconds())
         await send_daily_report()
+        if next_run.day == 1:
+            await send_monthly_report(next_run)
 
 async def price_update_scheduler():
     last_logged_price = 0.0
