@@ -2113,6 +2113,25 @@ async def backfill_star_costs():
         db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (?, ?, ?)", (stars, stars * unit, ts), commit=True)
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('costs_backfilled', '1')", commit=True)
 
+def backfill_referral_bonuses():
+    """разово: восстанавливаем начисления рефералам за прошлые покупки звезд; баланс не трогаем — он уже включал их"""
+    if db_query("SELECT value FROM settings WHERE key = 'referral_backfilled'", fetchone=True):
+        return
+    referrers = dict(db_query("SELECT user_id, referrer_id FROM users WHERE referrer_id IS NOT NULL", fetchall=True))
+    logged = {(r, int(t)) for r, t in db_query("SELECT referee_id, created_at FROM referral_bonuses", fetchall=True)}
+    seen: dict[int, int] = {}
+    for _, uid, stars, prem, amount, ts in db_query("SELECT id, user_id, stars, premium_months, amount_rub, created_at FROM transactions ORDER BY created_at, id", fetchall=True):
+        is_first = seen.get(uid, 0) == 0
+        seen[uid] = seen.get(uid, 0) + 1
+        ref = referrers.get(uid)
+        if not ref or not stars or prem is not None:
+            continue
+        if any((uid, int(ts) + d) in logged for d in (-2, -1, 0, 1, 2)):
+            continue
+        bonus = amount * (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
+        db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)", (ref, uid, bonus, ts), commit=True)
+    db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('referral_backfilled', '1')", commit=True)
+
 def net_profit(since: int = 0) -> tuple[float, float, float]:
     rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ?", (since,), fetchone=True)[0]
@@ -7540,6 +7559,7 @@ async def main():
     await backfill_star_costs()
     cfg_apply_all()
     backfill_events()
+    backfill_referral_bonuses()
     asyncio.create_task(fragment_health_scheduler())
     asyncio.create_task(purchase_reminder_scheduler())
     asyncio.create_task(wallet_watcher_scheduler())
