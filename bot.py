@@ -2381,6 +2381,9 @@ def order_pay_label(oid) -> str:
     r = db_query("SELECT pay_method, payment_id FROM orders WHERE id = ?", (oid,), fetchone=True)
     return pay_label(*(r or (None, None)))
 
+def referee_label(uid: int, uname) -> str:
+    return f"@{html.escape(str(uname).lstrip('@'))}" if uname else f"id {uid}"
+
 def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buyer_id: int, buyer_uname: str, method: str, src: str, discount_line: str = "", first: bool = False) -> str:
     """сообщение о продаже в логах: заголовок, затем абзацы — что куплено, оплата, покупатель, скидка/первая покупка"""
     return (f"{emoji} <b>успешная продажа</b>\n"
@@ -2470,7 +2473,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                     ref_u = get_user(ref_id)
                     ref_uname = html.escape(str(ref_u[1])) if ref_u and ref_u[1] else "без юзернейма"
                     await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> начислен реф. бонус: {bonus:.2f} руб. юзеру id: {ref_id} ({ref_uname})\n<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс юзера: {(ref_u[2] if ref_u else 0):.2f} руб.", TOPIC_REF)
-                    try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+                    try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(user_id, user_before and user_before[1])} купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
                     except: pass
 
                 if is_first_purchase:
@@ -3758,7 +3761,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
             ref_u = get_user(ref_id)
             ref_uname = html.escape(str(ref_u[1])) if ref_u and ref_u[1] else "без юзернейма"
             await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> начислен реф. бонус: {bonus:.2f} руб. юзеру id: {ref_id} ({ref_uname})\n<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс юзера: {(ref_u[2] if ref_u else 0):.2f} руб.", TOPIC_REF)
-            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(buyer_id, user_before and user_before[1])} купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
             except: pass
 
         if is_first_purchase:
@@ -5398,7 +5401,7 @@ async def pb_redeliver_do(callback: types.CallbackQuery):
                                                        else f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {o['stars']} звезд отправлены на аккаунт {html.escape(str(o['recipient']))}! приносим извинения за задержку."))
         except Exception: pass
         if bonus > 0:
-            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
+            try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(o['user_id'], (get_user(o['user_id']) or [None, None])[1])} купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
             except Exception: pass
         what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
         await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {callback.from_user.id} повторно выдал заказ #{oid}: {what} для {html.escape(str(o['recipient']))}", TOPIC_MAIN)
