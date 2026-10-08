@@ -3926,6 +3926,13 @@ def update_user_stats_premium(user_id: int, amount_rub: float):
     """покупка premium считается покупкой, но без реферального бонуса и без звезд"""
     db_query("UPDATE users SET orders_count = orders_count + 1, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
 
+async def premium_sale_log(buyer_id: int, price: float, months: int, recipient: str, method: str, src: str, is_first: bool):
+    """лог продажи premium в топик покупок; запоминает сообщение у последней транзакции покупателя (для оценки)"""
+    u = get_user(buyer_id)
+    buyer_uname = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
+    plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname, method, src, "", is_first)
+    attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
+
 async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot", method: str | None = None):
     """запись продажи premium: статистика, транзакция, лог, подарок за первую покупку. возвращает секунды от оплаты до выдачи"""
     user_before = get_user(buyer_id)
@@ -3936,9 +3943,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     deliver_sec = time.time() - paid_ts
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
-    plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname,
-                         method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, "", is_first)
-    attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
+    await premium_sale_log(buyer_id, price, months, recipient, method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, is_first)
     if is_first:
         await send_first_purchase_gift(buyer_id, buyer_uname)
     await check_wallet_and_adjust_markup()
@@ -5408,9 +5413,12 @@ async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str =
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
     if o.get("premium"):
         ref_id, bonus = None, 0
+        ub = get_user(o["user_id"])
+        was_first = bool(ub and ub[3] == 0)
         update_user_stats_premium(o["user_id"], o["amount"])
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
                  (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]), commit=True)
+        await premium_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), was_first)
     else:
         ref_id, bonus = update_user_stats(o["user_id"], o["amount"], o["stars"])
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
