@@ -906,13 +906,13 @@ async def admin_summary(request):
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
         r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
-        c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (a, b))[0]
+        c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
         rev.append(round(r)); prof.append(round(r - c)); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st))
     pr_rev = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
-    pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
+    pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (prev_st, st))[0]
     prev_profit = pr_rev - pr_cost
     turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
     topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ?", (st,))[0]

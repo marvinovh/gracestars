@@ -326,6 +326,8 @@ def init_db():
             created_at INTEGER
         )
     """)
+    try: cursor.execute("ALTER TABLE star_costs ADD COLUMN free INTEGER DEFAULT 0")
+    except sqlite3.OperationalError: pass
     
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS orders (
@@ -2078,7 +2080,7 @@ async def tx_hash_backfill_scheduler():
             logging.error(f"tx_hash_backfill: {e}")
         await asyncio.sleep(120)
 
-async def record_star_cost(stars: int, result=None):
+async def record_star_cost(stars: int, result=None, free: bool = False):
     """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети"""
     try:
         est_ton = stars * get_star_cost_ton_db()
@@ -2096,7 +2098,7 @@ async def record_star_cost(stars: int, result=None):
                     break
         fee_ton = await get_network_fee_ton()
         cost_rub = (actual_ton + fee_ton) * await get_ton_rub()
-        db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (?, ?, ?)", (stars, cost_rub, int(time.time())), commit=True)
+        db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (?, ?, ?, ?)", (stars, cost_rub, int(time.time()), int(free)), commit=True)
         logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {cost_rub:.4f} руб.")
     except Exception as e:
         logging.error(f"record_star_cost error: {e}")
@@ -2134,7 +2136,7 @@ def backfill_referral_bonuses():
 
 def net_profit(since: int = 0) -> tuple[float, float, float]:
     rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
-    cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ?", (since,), fetchone=True)[0]
+    cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND COALESCE(free, 0) = 0", (since,), fetchone=True)[0]
     return rev, cost, rev - cost
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
@@ -2152,7 +2154,7 @@ def fragment_error_kind(e: Exception) -> str:
     if isinstance(e, ValidationError): return "неверные данные"
     return "прочее"
 
-async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None = None):
+async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None = None, free: bool = False):
     global KYC_ACTIVE
     t_call = time.time()
     try:
@@ -2206,7 +2208,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             log_fragment_attempt(True, "ok", time.time() - t_start)
             if ctx is not None:
                 ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_start, time.time(), _to_float(getattr(result, "cost_ton", None)))
-            asyncio.create_task(record_star_cost(clean_amount, result))
+            asyncio.create_task(record_star_cost(clean_amount, result, free))
             
         return getattr(result, 'success', False)
         
@@ -2220,7 +2222,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>куки fragment (KYC) устарели</b>\n\n"
                 f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
                 f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
-            return await issue_stars_via_fragment(username, amount, ctx)
+            return await issue_stars_via_fragment(username, amount, ctx, free)
         if ctx is not None:
             ctx["err"] = e
             ctx["err_text"] = str(e)
@@ -2702,12 +2704,12 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
     rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", (start_ts, end_ts))
     prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
-    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (start_ts, end_ts))[0]
-    prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (start_ts - 86400, start_ts))[0]
+    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
+    prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts - 86400, start_ts))[0]
     profit, prev_profit = rev - cost, prev_rev - prev_cost
     month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
-    m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (month_start, end_ts))[0]
+    m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (month_start, end_ts))[0]
     prem_rows = db_query("SELECT premium_months, COUNT(*) " + T + " AND premium_months IS NOT NULL GROUP BY premium_months ORDER BY premium_months", (start_ts, end_ts), fetchall=True)
     avg_check = rev / n_tx if n_tx else 0
 
@@ -2796,9 +2798,9 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
     pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
-    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", args)[0]
+    cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", args)[0]
     p_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (pm_start, start_ts))[0]
-    p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ?", (pm_start, start_ts))[0]
+    p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (pm_start, start_ts))[0]
     profit, p_profit = rev - cost, p_rev - p_cost
     days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
                     + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
@@ -7184,7 +7186,7 @@ async def handle_quick_number_input(message: types.Message, state: FSMContext):
             return
             
         await message.answer(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> секретная команда: моментальная выдача {amount} ⭐ на @{username}...")
-        success = await issue_stars_via_fragment(f"@{username}", amount)
+        success = await issue_stars_via_fragment(f"@{username}", amount, free=True)
         
         if success:
             admin_uname = f"@{username}"
