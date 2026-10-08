@@ -67,7 +67,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <div style="flex: 999 1 520px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
 <template data-if="isSusp"><div style="padding: 12px 18px; font-size: 13px; color: #FF8A84; background: rgba(255,105,97,0.06); border-bottom: 0.5px solid rgba(255,105,97,0.2)">Берут рулетку и промокоды, но ничего не покупают</div></template>
-<div style="overflow-x: auto">
+<div style="overflow-x: auto; display: {{tblDisp}}">
 <table style="width: 100%; min-width: 640px; border-collapse: collapse; font-size: 14px">
 <thead><tr style="color: #9A949E; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; text-align: left"><th style="padding: 14px 18px; font-weight: 700; width: 1%; white-space: nowrap">Пользователь</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Баланс</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Покупок</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Звёзд</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Потрачено</th><th style="padding: 14px 10px; font-weight: 700; white-space: nowrap; display: {{colDisp}}">Источник</th><th style="padding: 14px 18px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">С нами с</th></tr></thead>
 <tbody>
@@ -84,6 +84,27 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </template>
 </tbody>
 </table>
+</div>
+<div style="display: {{refsDisp}}">
+<div style="padding: 12px 18px; font-size: 13px; color: #C9C3CC; background: rgba(255,140,39,0.06); border-bottom: 0.5px solid rgba(255,255,255,0.06)">{{refsLine}}</div>
+<div style="overflow-x: auto">
+<table style="width: 100%; min-width: 640px; border-collapse: collapse; font-size: 14px">
+<thead><tr style="color: #9A949E; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; text-align: left"><th style="padding: 14px 18px; font-weight: 700; width: 1%; white-space: nowrap">Рефовод</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Привёл</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Купили</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Оборот</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Заработал</th><th style="padding: 14px 10px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">За 30 дней</th><th style="padding: 14px 18px; font-weight: 700; text-align: right; width: 1%; white-space: nowrap">Баланс</th></tr></thead>
+<tbody>
+<template data-for="rrows" data-as="u">
+<tr class="tr" onClick="{{u.pick}}" style="border-top: 0.5px solid rgba(255,255,255,0.06); background: {{u.selBg}}; box-shadow: {{u.selShadow}}">
+<td style="padding: 11px 18px"><span style="display: flex; align-items: center; gap: 10px"><span style="position: relative; overflow: hidden; width: 34px; height: 34px; border-radius: 17px; background: {{u.av}}; color: #FFFFFF; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">{{u.initial}}<img src="{{u.photo}}" alt="" referrerpolicy="no-referrer" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover"></span><span style="display: flex; flex-direction: column; gap: 1px"><span style="font-weight: 700; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{u.name}}</span><span style="font-size: 12px; color: #9A949E; font-family: ui-monospace, 'SF Mono', monospace">{{u.id}}</span></span></span></td>
+<td style="white-space: nowrap; padding: 11px 10px; text-align: right">{{u.refs}}</td>
+<td style="white-space: nowrap; padding: 11px 10px; text-align: right">{{u.buyers}}</td>
+<td style="white-space: nowrap; padding: 11px 10px; text-align: right">{{u.rev}} ₽</td>
+<td style="white-space: nowrap; padding: 11px 10px; text-align: right; font-weight: 700; color: #FFC46B">{{u.earned}} ₽</td>
+<td style="white-space: nowrap; padding: 11px 10px; text-align: right">{{u.earned30}} ₽</td>
+<td style="white-space: nowrap; padding: 11px 18px; text-align: right">{{u.bal}} ₽</td>
+</tr>
+</template>
+</tbody>
+</table>
+</div>
 </div>
 </div>
 
@@ -108,7 +129,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="color: #9A949E">Серия · бонус-спины</span><span>{{s.streak}}</span></div>
 <div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="color: #9A949E">Рулетка · промокоды</span><span>{{s.roul}}</span></div>
 <div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="color: #9A949E">Пришёл от</span><span>{{s.ref}}</span></div>
-<div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px"><span style="color: #9A949E">Привёл друзей</span><span>{{s.refs}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="color: #9A949E">Привёл друзей</span><span>{{s.refs}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="color: #9A949E">Рефералы купили</span><span>{{s.refsBuy}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px"><span style="color: #9A949E">Заработал за 30 дней</span><span>{{s.earned30}}</span></div>
 </div>
 <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showOrders}}">Заказы</button>

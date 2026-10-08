@@ -190,9 +190,11 @@ class DeskClients extends Screen {
     const self = this, st = this.state, d = this.d;
     const q = st.q.toLowerCase().replace('@', '').trim();
     const list = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0).slice(0, 200);
+    const isRefs = st.f === 'refs';
     const rows = list.map((u, i) => {
       const on = u.id === st.sel;
       return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, photo: u.av, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
+        refs: F.int(u.refs), buyers: F.int(u.buyers), rev: F.money0(u.rev), earned: F.money0(u.earned), earned30: F.money0(u.earned30),
         av: u.susp ? '#7A3B38' : avatarBg(u.id), selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
         pick() { self.setState({ sel: u.id }); self.fetchCard(u.id); } };
     });
@@ -200,12 +202,15 @@ class DeskClients extends Screen {
     const s = u ? { photo: u.av, initial: F.initial(u.name), name: u.name, id: u.id, since: F.dm(u.created), bal: F.money(u.balance), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent),
       disc: u.discount ? F.num(u.discount) + '%' + (u.discount_until ? ' до ' + F.dm(u.discount_until) : '') : 'нет', streak: u.streak + ' дн · ' + u.bonus,
       roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
-      ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · ≈ ' + F.money0(u.refs_income) + ' ₽' : '0' } : {};
-    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['susp', 'Подозрительные']];
+      ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · заработал ' + F.money0(u.refs_income) + ' ₽' : '0',
+      refsBuy: (u.refs_buyers || 0) + ' · оборот ' + F.money0(u.refs_rev) + ' ₽', earned30: F.money0(u.refs_earned30) + ' ₽' } : {};
+    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные']];
     return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
       headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
-      rows, isSusp: st.f === 'susp', hasSel: !!u, colDisp: u ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
+      rows: isRefs ? [] : rows, rrows: isRefs ? rows : [], isRefs, tblDisp: isRefs ? 'none' : '', refsDisp: isRefs ? '' : 'none',
+      refsLine: isRefs ? F.int(d.refs_n) + ' ' + F.plural(d.refs_n, 'рефовод', 'рефовода', 'рефоводов') + ' · привели ' + F.int(d.refs_referred) + ' · заработали ' + F.money0(d.refs_earned) + ' ₽' : '',
+      isSusp: st.f === 'susp', hasSel: !!u, colDisp: u ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
     });
   }
 }

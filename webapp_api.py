@@ -1202,10 +1202,28 @@ async def admin_order_action(request):
 
 # ---------------------------------------------------------------- админка: клиенты
 
+def referrer_rows() -> list[dict]:
+    month_ago = int(time.time()) - 30 * 86400
+    earned = {r[0]: (r[1], r[2]) for r in qa("SELECT referrer_id, COALESCE(SUM(amount), 0), COALESCE(SUM(CASE WHEN created_at >= ? THEN amount ELSE 0 END), 0) FROM referral_bonuses GROUP BY referrer_id", (month_ago,))}
+    bought = {r[0]: (r[1], r[2]) for r in qa("SELECT u.referrer_id, COUNT(DISTINCT t.user_id), COALESCE(SUM(t.amount_rub), 0) FROM transactions t JOIN users u ON u.user_id = t.user_id WHERE u.referrer_id IS NOT NULL GROUP BY u.referrer_id")}
+    out = []
+    for uid, un, bal, refs in qa("SELECT r.user_id, r.username, r.balance, COUNT(f.user_id) FROM users r JOIN users f ON f.referrer_id = r.user_id GROUP BY r.user_id"):
+        e = earned.get(uid, (0, 0)); b = bought.get(uid, (0, 0))
+        out.append({"id": uid, "name": uname_of(un, uid), "bal": bal or 0, "refs": refs, "buyers": b[0], "rev": b[1],
+                    "earned": e[0], "earned30": e[1], "orders": 0, "stars": 0, "spent": 0, "src": "", "since": 0, "susp": False, "av": avatar_url(uid)})
+    out.sort(key=lambda r: -r["earned"])
+    return out
+
 async def admin_clients(request):
     f = request.query.get("f", "all")
     qtext = (request.query.get("q") or "").strip().lower()
     susp_ids = {s["id"] for s in B.find_suspicious()}
+    if f == "refs":
+        full = referrer_rows()
+        rows = [r for r in full if not qtext or qtext.lstrip("@") in (r["name"] + str(r["id"])).lower()]
+        total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
+        return ok(rows=rows[:200], total=total[0], balances=total[1], susp=len(susp_ids),
+                  refs_n=len(full), refs_referred=sum(r["refs"] for r in full), refs_earned=sum(r["earned"] for r in full))
     rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
     out = []
     for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
@@ -1240,18 +1258,21 @@ async def admin_user(request):
     if ref_id:
         ru = B.get_user(ref_id)
         ref = {"id": ref_id, "name": uname_of(ru[1] if ru else None, ref_id)}
-    refs_income = sum(B._referral_income_estimate(r[0]) for r in qa("SELECT user_id FROM users WHERE referrer_id = ?", (uid,)))
+    refs_income = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ?", (uid,))[0]
+    refs_earned30 = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ? AND created_at >= ?", (uid, int(time.time()) - 30 * 86400))[0]
+    refs_bought = q1("SELECT COUNT(DISTINCT t.user_id), COALESCE(SUM(t.amount_rub), 0) FROM transactions t JOIN users u ON u.user_id = t.user_id WHERE u.referrer_id = ?", (uid,))
     exp = B.discount_expires_at(uid)
     return ok(id=uid, av=avatar_url(uid), name=uname_of(name, uid), balance=balance or 0, orders=oc or 0, stars=sb or 0, spent=spent or 0, created=created or 0,
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
-              promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income,
+              promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
               blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, src=src or "не определен")
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
     refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 50", (uid,))
-    return ok(rows=[{"id": r[0], "name": uname_of(r[1], r[0]), "orders": r[2] or 0, "stars": r[3] or 0, "income": B._referral_income_estimate(r[0]), "av": avatar_url(r[0])} for r in refs])
+    income = dict(qa("SELECT referee_id, COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ? GROUP BY referee_id", (uid,)))
+    return ok(rows=[{"id": r[0], "name": uname_of(r[1], r[0]), "orders": r[2] or 0, "stars": r[3] or 0, "income": income.get(r[0], 0), "av": avatar_url(r[0])} for r in refs])
 
 async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
