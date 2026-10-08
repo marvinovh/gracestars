@@ -3853,22 +3853,24 @@ async def premium_eligible(username: str):
         logging.warning(f"проверка premium для {username}: {e}")
         return True, ""
 
-async def find_premium_payment(months: int, t_from: float, wait: float = 0.0):
-    return await find_wallet_payment(premium_ton(months), t_from, wait)
+async def find_premium_payment(months: int, t_from: float, wait: float = 0.0, **kw):
+    return await find_wallet_payment(premium_ton(months), t_from, wait, **kw)
 
-async def find_stars_payment(stars: int, t_from: float, wait: float = 0.0):
-    return await find_wallet_payment(stars * get_star_cost_ton_db(), t_from, wait)
+async def find_stars_payment(stars: int, t_from: float, wait: float = 0.0, **kw):
+    return await find_wallet_payment(stars * get_star_cost_ton_db(), t_from, wait, **kw)
 
-async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0):
+async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to: float | None = None, min_age: float = 0, limit: int = 30):
     """исходящая транзакция кошелька на сумму est TON (±8%) после t_from, которой еще нет ни в одной выдаче: (время, TON, hash) или None.
-    wait — сколько секунд еще подождать, если транзакции пока не видно"""
+    wait — сколько секунд еще подождать, если транзакции пока не видно; t_to — не позже этого времени;
+    min_age — транзакция не моложе N секунд (чтобы обычные выдачи успели привязать к себе свои хэши)"""
     if est <= 0:
         return None
     deadline = time.time() + wait
     while True:
         used = {r[0] for r in db_query("SELECT tx_hash FROM transactions WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
-        cands = [(ts, val / 1e9, h) for ts, val, h in await fetch_wallet_out_txs(30)
-                 if ts >= t_from - 5 and h not in used and abs(val / 1e9 - est) / est <= 0.08]
+        newest = time.time() - min_age
+        cands = [(ts, val / 1e9, h) for ts, val, h in await fetch_wallet_out_txs(limit)
+                 if t_from - 5 <= ts <= min(newest, t_to if t_to is not None else newest) and h not in used and abs(val / 1e9 - est) / est <= 0.08]
         if cands:
             return min(cands)
         if time.time() >= deadline:
@@ -5495,7 +5497,7 @@ async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str =
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, d_row[0], d_row[1]), commit=True)
         await stars_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), d_row[0], d_row[1], was_first)
-    db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"{how} {callback.from_user.id}", oid), commit=True)
+    db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"{how} {callback.from_user.id}" if callback else how, oid), commit=True)
     track(o["user_id"], "delivered", "повторно")
     try: await bot.send_message(o["user_id"], (f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])} активирован для {html.escape(str(o['recipient']))}! приносим извинения за задержку." if o.get("premium")
                                                    else f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {o['stars']} звезд отправлены на аккаунт {html.escape(str(o['recipient']))}! приносим извинения за задержку."))
@@ -5503,9 +5505,66 @@ async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str =
     if bonus > 0:
         try: await bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(o['user_id'], (get_user(o['user_id']) or [None, None])[1])} купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
         except Exception: pass
+    if callback is None:   # автопроверка: лог пишет вызывающий
+        return
     what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
     await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {callback.from_user.id} повторно выдал заказ #{oid}: {what} для {html.escape(str(o['recipient']))}", TOPIC_MAIN)
     await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> заказ #{oid} выдан: {what} для {html.escape(str(o['recipient']))}. покупатель уведомлен.", back)
+
+PB_AUTO_INTERVAL = 300          # как часто бот сам проверяет проблемные заказы по кошельку
+PB_AUTO_WINDOW = 1800           # отправка fragment по заказу ищется в первые 30 мин после оплаты
+PB_AUTO_MAX_AGE = 3 * 86400     # старее — только вручную (в последних 100 транзакциях кошелька их может уже не быть)
+
+async def problem_auto_check():
+    """проблемные заказы: если в кошельке есть отправка fragment на сумму заказа сразу после оплаты — заказ на самом деле выдан.
+    закрываем его как выданный и пишем в инфо; если отправки нет — один раз пишем, что нужна ручная выдача или возврат"""
+    noted = set(json.loads(_setting("pb_auto_noted", "[]")))
+    now = time.time()
+    for o in find_problem_orders():
+        oid = o["id"]
+        if now - o["paid_at"] > PB_AUTO_MAX_AGE:
+            continue
+        lock = f"redeliver:{oid}"
+        if lock in payment_locks:
+            continue
+        payment_locks.add(lock)
+        try:
+            t0 = float(o["paid_at"])
+            find = find_premium_payment if o.get("premium") else find_stars_payment
+            prior = await find(o["stars"], t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
+            what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+            buyer = html.escape(_uname((get_user(o["user_id"]) or [0, None])[1]))
+            if prior:
+                await _problem_delivered(None, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку автоматически")
+                res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+                await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
+                await log_to_group(
+                    f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>автопроверка: заказ #{oid} на самом деле выдан</b>\n\n"
+                    f"{what} для {html.escape(str(o['recipient']))}, покупатель {buyer} (<code>{o['user_id']}</code>)\n"
+                    f"в кошельке отправка {prior[1]:.4f} TON через {humanize_sec(max(0, prior[0] - t0))} после оплаты — <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a>\n"
+                    "заказ закрыт как выданный, продажа записана, покупатель уведомлен.", TOPIC_MAIN)
+            elif now - t0 > PB_AUTO_WINDOW + 600 and oid not in noted:
+                noted.add(oid)
+                _set_setting("pb_auto_noted", json.dumps(sorted(noted)[-300:]))
+                await log_to_group(
+                    f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>автопроверка: заказ #{oid} не выдан</b>\n\n"
+                    f"{what} для {html.escape(str(o['recipient']))}, покупатель {buyer} (<code>{o['user_id']}</code>), {o['amount']:.2f} руб.\n"
+                    f"в кошельке нет отправки на сумму заказа за {PB_AUTO_WINDOW // 60} мин после оплаты — звезды не ушли. "
+                    "нужна ручная выдача или возврат: админка → проблемные заказы. @cakewatch", TOPIC_MAIN)
+        except Exception as e:
+            logging.error(f"problem_auto_check #{oid}: {e}")
+        finally:
+            payment_locks.discard(lock)
+        await asyncio.sleep(2)
+
+async def problem_auto_check_scheduler():
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await problem_auto_check()
+        except Exception as e:
+            logging.error(f"problem_auto_check_scheduler: {e}")
+        await asyncio.sleep(PB_AUTO_INTERVAL)
 
 @dp.callback_query(F.data.regexp(r"^pb_reyes_\d+$"))
 async def pb_redeliver_do(callback: types.CallbackQuery):
@@ -7719,6 +7778,7 @@ async def main():
     asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
+    asyncio.create_task(problem_auto_check_scheduler())
     asyncio.create_task(gift_radar_scheduler())
     asyncio.create_task(gift_queue_scheduler())
     try:
