@@ -4146,7 +4146,6 @@ async def premium_create_invoice(event, state: FSMContext, data: dict, pay_metho
 class ReviewStates(StatesGroup):
     text = State()
 
-REVIEW_ASK_GAP = 3 * 86400   # не спрашиваем одного человека чаще раза в 3 дня
 REVIEWS_MIN_SHOW = 25        # рейтинг на главном показываем, когда отзывов хотя бы столько
 _rev_cache = {"ts": 0.0, "val": (0.0, 0)}
 
@@ -4189,9 +4188,6 @@ def review_offer(user_id: int):
     row = db_query("SELECT rating FROM reviews WHERE user_id = ? AND tx_id = ?", (user_id, tx), fetchone=True)
     if row is not None:
         return tx if not row[0] else None
-    last = db_query("SELECT MAX(created_at) FROM reviews WHERE user_id = ?", (user_id,), fetchone=True)[0]
-    if last and time.time() - last < REVIEW_ASK_GAP:
-        return None
     db_query("INSERT OR IGNORE INTO reviews (user_id, tx_id, created_at) VALUES (?, ?, ?)", (user_id, tx, int(time.time())), commit=True)
     return tx
 
@@ -4230,17 +4226,14 @@ async def review_text_set(user_id: int, tx: int, txt: str):
     return None
 
 async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.5, via: str = "bot"):
-    """после успешной выдачи — отдельное сообщение с оценкой (не чаще раза в REVIEW_ASK_GAP).
+    """после успешной выдачи — отдельное сообщение с оценкой после каждого заказа.
     покупки из мини-аппа не спрашиваем в чате: оценку человек ставит на экране «готово» в самом мини-аппе (review_offer)"""
     if via == "miniapp":
         return
     try:
         await asyncio.sleep(delay)
-        last = db_query("SELECT MAX(created_at) FROM reviews WHERE user_id = ?", (user_id,), fetchone=True)[0]
-        if last and time.time() - last < REVIEW_ASK_GAP:
-            return
         tx = db_query("SELECT MAX(id) FROM transactions WHERE user_id = ?", (user_id,), fetchone=True)[0]
-        if not tx:
+        if not tx or db_query("SELECT 1 FROM reviews WHERE tx_id = ?", (tx,), fetchone=True):
             return
         db_query("INSERT OR IGNORE INTO reviews (user_id, tx_id, created_at) VALUES (?, ?, ?)", (user_id, tx, int(time.time())), commit=True)
         await bot.send_message(chat_id or user_id,
