@@ -4315,11 +4315,14 @@ async def review_text_set(user_id: int, tx: int, txt: str):
         await log_to_group(f"<tg-emoji emoji-id='5323305508885539743'>🌬</tg-emoji> отзыв {row[2]}/5 от {who}:\n<blockquote>{html.escape(txt)}</blockquote>покупка: {_review_item(tx)}", TOPIC_MAIN)
     return None
 
+REVIEW_MINIAPP_FALLBACK = 180
+
 async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.5, via: str = "bot"):
     """после успешной выдачи — отдельное сообщение с оценкой после каждого заказа.
-    покупки из мини-аппа не спрашиваем в чате: оценку человек ставит на экране «готово» в самом мини-аппе (review_offer)"""
+    покупка из мини-аппа: сначала ждем экран «готово» (review_offer создает строку в reviews); если за 3 мин
+    его не было (оплатил СБП в банке и не вернулся) — спрашиваем в чате"""
     if via == "miniapp":
-        return
+        delay = max(delay, REVIEW_MINIAPP_FALLBACK)
     try:
         await asyncio.sleep(delay)
         tx = db_query("SELECT MAX(id) FROM transactions WHERE user_id = ?", (user_id,), fetchone=True)[0]
@@ -5499,6 +5502,7 @@ async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str =
         await stars_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), d_row[0], d_row[1], was_first)
     db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"{how} {callback.from_user.id}" if callback else how, oid), commit=True)
     track(o["user_id"], "delivered", "повторно")
+    asyncio.create_task(ask_review(o["user_id"], delay=5))
     try: await bot.send_message(o["user_id"], (f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])} активирован для {html.escape(str(o['recipient']))}! приносим извинения за задержку." if o.get("premium")
                                                    else f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {o['stars']} звезд отправлены на аккаунт {html.escape(str(o['recipient']))}! приносим извинения за задержку."))
     except Exception: pass

@@ -168,7 +168,7 @@ class CheckoutScreen extends Screen {
 class DoneScreen extends Screen {
   state = { rv: null };
   async load() {
-    // покупка из мини-аппа — оценку просим здесь же, в чат ничего не приходит
+    // покупка из мини-аппа — оценку просим здесь же; если экран не открылся за 3 мин, бот спросит в чате
     try { const o = await api('/review/offer'); if (o.tx) this.state.rv = { tx: o.tx, phase: 'ask', rating: 0, hover: 0, text: '', busy: false }; } catch (e) { }
   }
   async rate(n) {
