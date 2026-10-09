@@ -26,15 +26,23 @@ def parse_fish(t):   # кнопка «Pay 749.45 RUB»
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
 def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
     return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
-def parse_lame(t):   # страница платёжки: «Сумма к оплате 732,95 ₽» (с 07.10 paypear.ru: «Сумма платежа 732,95 ₽»)
-    return last_num(r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽", t)
+def parse_lame(t):   # с 09.10 ссылка «Оплатить» после «Создать заказ!» не приходит — цена с карточки «Проверь заказ перед оплатой»: «Стоимость — 732.95 ₽» (= сумма на странице оплаты)
+    for pat in (r"Стоимость\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽"):
+        if re.search(pat, t):
+            return last_num(pat, t)
+    raise ValueError("сумма не найдена: " + re.sub(r"\s+", " ", t)[-160:])
+def parse_starsov(t):   # «SPB #2» → card.valtor.me: «Сумма платежа: 812,00 RUB»; при ошибке страницы — «Заказ # 12239667 812,00 RUB»; старый pally — «К оплате: 812 ₽»
+    for pat in (r"Сумма платежа:\s*([\d\s.,]+)\s*RUB", r"К оплате:\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
+        if re.search(pat, t):
+            return last_num(pat, t)
+    raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 
 BOTS = {
     "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
     "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
-    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_npm),
+    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_starsov),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
-    "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП", "Создать заказ", "url:Оплатить"], parse_lame),
+    "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП"], parse_lame),
     "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
 }
 
