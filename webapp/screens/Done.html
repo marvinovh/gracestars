@@ -32,9 +32,9 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #FF
 <span class="drop" style="position: absolute; left: 130px; top: 0; width: 5px; height: 10px; border-radius: 2px; background: #FFA53A; animation-delay: -3.7s"></span>
 <span class="drop" style="position: absolute; left: 270px; top: 0; width: 8px; height: 8px; border-radius: 4px; background: #FF8C27; animation-delay: -2.8s"></span>
 
-<div style="position: relative; flex: 1; padding: 0 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px">
+<div style="position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px; display: flex; flex-direction: column; align-items: center; gap: 26px">
 
-<div style="position: relative; width: 200px; height: 200px; display: flex; align-items: center; justify-content: center">
+<div style="position: relative; flex-shrink: 0; margin-top: auto; width: 200px; height: 200px; display: flex; align-items: center; justify-content: center">
 <span class="ring" style="position: absolute; inset: 20px; border-radius: 50%; border: 2px solid rgba(255,140,39,0.7)"></span>
 <span class="ring" style="position: absolute; inset: 20px; border-radius: 50%; border: 2px solid rgba(252,184,37,0.6); animation-delay: -1.4s"></span>
 <svg class="spin" width="200" height="200" viewBox="0 0 200 200" style="position: absolute; inset: 0" fill="none"><circle cx="100" cy="100" r="92" stroke="url(#gsg)" stroke-width="1.5" stroke-dasharray="2 10" stroke-linecap="round"/></svg>
@@ -67,7 +67,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #FF
 
 <template data-if="rvText"><div style="align-self: stretch; border-radius: 22px; background: rgba(20,18,23,0.85); border: 0.5px solid rgba(255,165,58,0.25); padding: 16px; display: flex; flex-direction: column; gap: 12px">
 <span style="font-size: 16px; font-weight: 700; text-align: center">{{rvTitle}}</span>
-<textarea rows="3" maxlength="500" onInput="{{onRvText}}" placeholder="{{rvPh}}" style="border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 15px; padding: 12px 14px; resize: none; outline: none">{{rvVal}}</textarea>
+<textarea rows="3" maxlength="500" onInput="{{onRvText}}" value="{{rvVal}}" placeholder="{{rvPh}}" style="border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.1); background: #1D1A21; color: #FFFFFF; font-family: inherit; font-size: 15px; padding: 12px 14px; resize: none; outline: none"></textarea>
 <div style="display: flex; gap: 8px">
 <button type="button" onClick="{{rvSkip}}" style="flex: 0 0 auto; height: 46px; padding: 0 18px; border-radius: 23px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">позже</button>
 <button type="button" onClick="{{rvSend}}" style="flex: 1; height: 46px; border-radius: 23px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{rvOp}}">{{rvBtn}}</button>
@@ -76,6 +76,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #FF
 </div></template>
 
 <template data-if="rvThanks"><div style="align-self: stretch; border-radius: 22px; background: rgba(50,215,75,0.08); border: 0.5px solid rgba(50,215,75,0.3); padding: 14px 16px; text-align: center; font-size: 15px; font-weight: 700; color: #4CE06A">{{rvThanksText}}</div></template>
+<div style="flex-shrink: 0; height: 0; margin-top: -26px; margin-bottom: auto"></div>
 
 </div>
 

@@ -177,6 +177,10 @@ class DoneScreen extends Screen {
     try { await api('/review', { body: { tx: rv.tx, rating: n } }); rv.rating = n; rv.phase = 'text'; UI.haptic('success'); }
     catch (e) { UI.err(e); rv.hover = 0; }
     rv.busy = false; App.schedule();
+    if (rv.phase === 'text') setTimeout(() => {   // на маленьком экране кнопки «отправить» не видно — докручиваем к блоку
+      const ta = [...document.querySelectorAll('.scr textarea')].pop();
+      if (ta) ta.parentElement.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 80);
   }
   async sendText() {
     const rv = this.state.rv; if (!rv || rv.busy) return;
