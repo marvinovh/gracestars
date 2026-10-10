@@ -913,16 +913,16 @@ async def admin_summary(request):
     rev, prof, pl, pords, pstars = [], [], [], [], []
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
-        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
+        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
         rev.append(round(r)); prof.append(round(r - c)); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st))
-    pr_rev = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
+    pr_rev = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
     pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (prev_st, st))[0]
     prev_profit = pr_rev - pr_cost
-    turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
+    turn = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
     topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ?", (st,))[0]
     new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ?", (0 if p not in ("t", "7", "30") else st,))[0]
     sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ?", (st,))
@@ -1181,6 +1181,9 @@ async def admin_order_action(request):
         try:
             fctx = {}
             prem = o.get("premium")
+            prior = await B._prior_payment(o)   # оплата заказа уже есть в кошельке — fragment, скорее всего, выдал: повторная покупка спишет TON второй раз
+            if prior:
+                return err(f"повторно не выдаю: в кошельке уже есть оплата этого заказа ({prior[1]:.2f} TON, tonviewer.com/transaction/{prior[2]}). проверьте у клиента; если дошло — закройте в боте: «проблемные заказы» → «выдать повторно» → «уже выдан — зафиксировать»")
             okk = await (B.issue_premium_via_fragment if prem else B.issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
             if not okk:
                 return err("fragment не выдал: " + str(fctx.get("err_text", "неизвестная ошибка"))[:150])
@@ -1188,11 +1191,13 @@ async def admin_order_action(request):
                 B.update_user_stats_premium(o["user_id"], o["amount"])
                 qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
                    (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]))
+                B.tx_paid_from_balance(o["user_id"], B.order_balance_part(oid))
                 what = f"premium на {B.PREMIUM_NAMES.get(o['stars'], o['stars'])}"
             else:
                 ref_id, bonus = B.update_user_stats(o["user_id"], o["amount"], o["stars"])
                 qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                    (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None))
+                B.tx_paid_from_balance(o["user_id"], B.order_balance_part(oid))
                 what = f"{o['stars']} ⭐"
                 if bonus > 0:
                     try: await B.bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")

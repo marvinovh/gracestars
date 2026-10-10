@@ -399,7 +399,7 @@ def init_db():
     for col in ("paid_at INTEGER", "delivery_status TEXT", "resolved INTEGER DEFAULT 0", "resolution TEXT", "fail_reason TEXT", "pause_notified INTEGER DEFAULT 0", "pay_method TEXT"):
         try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
-    for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER", "log_msg_id INTEGER", "log_text TEXT"):
+    for col in ("paid_at INTEGER", "deliver_sec REAL", "discount_pct REAL", "discount_src TEXT", "premium_months INTEGER", "log_msg_id INTEGER", "log_text TEXT", "balance_rub REAL DEFAULT 0"):
         try: cursor.execute(f"ALTER TABLE transactions ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS fragment_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ok INTEGER, kind TEXT, sec REAL, err TEXT)")
@@ -2153,7 +2153,7 @@ def backfill_referral_bonuses():
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('referral_backfilled', '1')", commit=True)
 
 def net_profit(since: int = 0) -> tuple[float, float, float]:
-    rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
+    rev = db_query("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND COALESCE(free, 0) = 0", (since,), fetchone=True)[0]
     return rev, cost, rev - cost
 
@@ -2423,6 +2423,32 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
             + (FIRST_PURCHASE_LINE if first else ""))
 
+def order_balance_part(oid) -> float:
+    r = db_query("SELECT COALESCE(balance_part, 0) FROM orders WHERE id = ?", (oid,), fetchone=True)
+    return float(r[0]) if r else 0.0
+
+def tx_paid_from_balance(user_id: int, rub: float):
+    """сколько из последней продажи покупателя оплачено с баланса бота: эти деньги не живые (рефбонусы, награды, возвраты) — в выручку не идут"""
+    if rub and rub > 0:
+        db_query("UPDATE transactions SET balance_rub = ? WHERE id = (SELECT MAX(id) FROM transactions WHERE user_id = ?)", (round(rub, 2), user_id), commit=True)
+
+def backfill_balance_rub():
+    """один раз: старые продажи без оплаченного заказа — это оплата с баланса"""
+    if _setting("balance_rub_backfilled"):
+        return
+    txs = db_query("SELECT id, user_id, stars, COALESCE(premium_months, 0), created_at FROM transactions ORDER BY created_at", fetchall=True)
+    orders = db_query("SELECT user_id, stars, pay_type, COALESCE(paid_at, created_at) FROM orders WHERE status = 'paid' AND pay_type IN ('stars', 'premium') ORDER BY COALESCE(paid_at, created_at)", fetchall=True)
+    used = set()
+    for uid, st, pt, pa in orders:
+        m = next((t for t in txs if t[0] not in used and t[1] == uid and ((t[3] == st) if pt == "premium" else (t[2] == st and not t[3])) and pa - 5 <= t[4] <= pa + 12 * 3600), None)
+        if m:
+            used.add(m[0])
+    ids = [t[0] for t in txs if t[0] not in used]
+    for tid in ids:
+        db_query("UPDATE transactions SET balance_rub = amount_rub WHERE id = ?", (tid,), commit=True)
+    _set_setting("balance_rub_backfilled", "1")
+    logging.info(f"balance_rub: {len(ids)} старых продаж помечены как оплаченные с баланса")
+
 MIX_MIN_REST = 10.0   # оплата «баланс + доплата»: доплата не меньше этого (минимальная сумма счета у платежек)
 
 def balance_split(balance: float, price: float):
@@ -2519,6 +2545,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
                 db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
+                tx_paid_from_balance(user_id, bp)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
                 ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
                 await register_purchase_day(user_id)
@@ -2766,16 +2793,16 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
     T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
-    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", (start_ts, end_ts))
-    prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
+    rev, n_tx, stars, prem_n, bal_rub = q(f"SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0), COALESCE(SUM(balance_rub), 0) {T}", (start_ts, end_ts))
+    prev_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (start_ts - 86400, start_ts))[0]
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
     prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts - 86400, start_ts))[0]
     profit, prev_profit = rev - cost, prev_rev - prev_cost
     month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
-    m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
+    m_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (month_start, end_ts))[0]
     m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (month_start, end_ts))[0]
     prem_rows = db_query("SELECT premium_months, COUNT(*) " + T + " AND premium_months IS NOT NULL GROUP BY premium_months ORDER BY premium_months", (start_ts, end_ts), fetchall=True)
-    avg_check = rev / n_tx if n_tx else 0
+    avg_check = (rev + bal_rub) / n_tx if n_tx else 0   # средний чек — по полной цене заказа
 
     # клиенты
     users_total = q("SELECT COUNT(*) FROM users WHERE created_at < ?", (end_ts,))[0]
@@ -2803,7 +2830,7 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     won = {t: n for t, n in spins}
 
     L = [f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>отчет за {title_dt.strftime('%d.%m.%Y')}</b>\n"]
-    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}")
+    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}" + (f" (+ {_rub(bal_rub)} с баланса, не в выручке)" if bal_rub > 0 else ""))
     dp = _delta(profit, prev_profit).strip(" ()")
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>" + (f" ({', '.join(x for x in ([f'маржа {profit / rev * 100:.1f}%'] if rev else []) + ([dp] if dp else []))})" if (rev or dp) else ""))
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
@@ -2861,12 +2888,12 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
     start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
     pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
-    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
+    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", args)[0]
-    p_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (pm_start, start_ts))[0]
+    p_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (pm_start, start_ts))[0]
     p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (pm_start, start_ts))[0]
     profit, p_profit = rev - cost, p_rev - p_cost
-    days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
+    days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub - COALESCE(balance_rub, 0)) AS s " + T
                     + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
 
     users_new = q("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", args)[0]
@@ -3858,6 +3885,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         deliver_sec = time.time() - paid_ts
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
+        tx_paid_from_balance(buyer_id, price_rub)   # execute_star_delivery — только оплата с баланса (бот и мини-апп)
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
         await register_purchase_day(buyer_id)
         track(buyer_id, "delivered", via="miniapp" if event is None else None)
@@ -4054,7 +4082,7 @@ async def premium_sale_log(buyer_id: int, price: float, months: int, recipient: 
     plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname, method, src, "", is_first)
     attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
 
-async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot", method: str | None = None):
+async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot", method: str | None = None, balance_rub: float = 0):
     """запись продажи premium: статистика, транзакция, лог, подарок за первую покупку. возвращает секунды от оплаты до выдачи"""
     user_before = get_user(buyer_id)
     buyer_uname = html.escape(str(user_before[1])) if user_before and user_before[1] else "без юзернейма"
@@ -4064,6 +4092,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     deliver_sec = time.time() - paid_ts
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
+    tx_paid_from_balance(buyer_id, balance_rub)
     await premium_sale_log(buyer_id, price, months, recipient, method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, is_first)
     if is_first:
         await send_first_purchase_gift(buyer_id, buyer_uname)
@@ -4083,7 +4112,7 @@ async def execute_premium_delivery(event, data: dict, buyer_id: int, price: floa
         await notice
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     if ok:
-        sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса", "miniapp" if event is None else "bot")
+        sec = await premium_finalize_success(buyer_id, price, months, recipient, fctx, paid_ts, "оплата с баланса", "miniapp" if event is None else "bot", balance_rub=price)
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         return await render_screen(event, premium_done_text(months, recipient, sec), kb)
     u = get_user(buyer_id)
@@ -4108,7 +4137,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
     slow.cancel()
     await notice
     if ok:
-        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid), order_pay_label(oid))
+        sec = await premium_finalize_success(user_id, amount_rub, months, recipient, fctx, paid_ts, "оплата через платежную систему", order_via(oid), order_pay_label(oid), balance_rub=order_balance_part(oid))
         db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
         await edit_or_send_screen(chat_id or user_id, msg_id, premium_done_text(months, recipient, sec), kb)
         asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
@@ -5589,12 +5618,14 @@ async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str =
         update_user_stats_premium(o["user_id"], o["amount"])
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
                  (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]), commit=True)
+        tx_paid_from_balance(o["user_id"], order_balance_part(oid))
         await premium_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), was_first)
     else:
         ref_id, bonus = update_user_stats(o["user_id"], o["amount"], o["stars"])
         d_row = db_query("SELECT discount_pct, discount_src FROM orders WHERE id = ?", (oid,), fetchone=True) or (None, None)
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, d_row[0], d_row[1]), commit=True)
+        tx_paid_from_balance(o["user_id"], order_balance_part(oid))
         await stars_sale_log(o["user_id"], o["amount"], o["stars"], o["recipient"], order_pay_label(oid), order_via(oid), d_row[0], d_row[1], was_first)
     db_query("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"{how} {callback.from_user.id}" if callback else how, oid), commit=True)
     track(o["user_id"], "delivered", "повторно")
@@ -7869,6 +7900,7 @@ async def main():
     cfg_apply_all()
     backfill_events()
     backfill_referral_bonuses()
+    backfill_balance_rub()
     asyncio.create_task(fragment_health_scheduler())
     asyncio.create_task(purchase_reminder_scheduler())
     asyncio.create_task(wallet_watcher_scheduler())

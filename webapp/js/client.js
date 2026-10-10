@@ -126,7 +126,7 @@ class CheckoutScreen extends Screen {
     const prem = q.kind === 'premium';
     const mix = q.mix ? {
       hasMix: true, mixUsed: mixOn, mixPart: F.money(q.mix.part), mixPressed: mixOn ? 'true' : 'false',
-      mixSub: mixOn ? 'доплата ' + F.money(q.mix.rest) + ' ₽ способом ниже' : 'на балансе ' + F.money(q.balance) + ' ₽',
+      mixTitle: 'баланс ' + F.money(q.mix.part) + ' ₽', mixSub: mixOn ? 'доплата ' + F.money(q.mix.rest) + ' ₽' : 'не списывается',
       mixBorder: mixOn ? '#4CE06A' : 'rgba(255,255,255,0.07)', mixBg: mixOn ? 'linear-gradient(165deg, rgba(50,215,75,0.16), rgba(50,215,75,0.03) 70%)' : '#141217',
       mixIconBg: mixOn ? '#32D74B' : '#221F26', mixIconFg: mixOn ? '#06210C' : '#C9C3CC', mixTrack: mixOn ? '#32D74B' : '#3A3540', mixKnob: mixOn ? '21px' : '3px',
       mixToggle() { if (locked) return; UI.haptic('select'); self.setState({ useBal: !st.useBal }); },
