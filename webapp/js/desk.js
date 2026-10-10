@@ -102,11 +102,11 @@ class DeskDashboard extends Screen {
     const prevName = { t: 'к вчера', '7': 'к прошлой неделе', '30': 'к прошлому месяцу', a: '' }[st.p];
     const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
     const dn = dl.n || 0, pc = x => dn ? Math.round(x / dn * 100) : 0;
-    const now = new Date();
+    const now = F.msk();
     const days = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
     const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
     return Object.assign(sidebarVals(), {
-      dateLine: days[now.getDay()] + ', ' + now.getDate() + ' ' + mon[now.getMonth()] + ' · данные обновляются каждую минуту',
+      dateLine: days[now.getUTCDay()] + ', ' + now.getUTCDate() + ' ' + mon[now.getUTCMonth()] + ' · данные обновляются каждую минуту',
       periods: ['t', '7', '30', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
       fund: fundBot,
       k: { profit: F.money0(per.profit) + ' ₽', profitDelta: st.p === 'a' ? 'за всё время' : delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName },
@@ -302,7 +302,7 @@ class DeskMarketing extends Screen {
 }
 
 class DeskSettings extends Screen {
-  constructor(p) { super(p); this.state = { saved: 0, hsel: (new Date().getUTCHours() + 3) % 24 }; }
+  constructor(p) { super(p); this.state = { saved: 0, hsel: F.msk().getUTCHours() }; }
   async load() { const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar()]); this.d = d; this.hm = hm; this.reset(); }
   reset() {
     const d = this.d, v = {};

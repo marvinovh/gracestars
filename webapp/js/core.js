@@ -63,15 +63,16 @@ const F = {
   },
   left(s) { s = Math.max(0, s | 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + ' ч ' + m + ' мин'; },
   plural(n, a, b, c) { n = Math.abs(n) % 100; const d = n % 10; if (n > 10 && n < 20) return c; if (d > 1 && d < 5) return b; if (d === 1) return a; return c; },
-  date(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear(); },
-  dm(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0'); },
+  // всё время — по москве, независимо от часового пояса браузера: поля даты читать через getUTC*
+  msk(ts) { return new Date(((ts == null ? Date.now() / 1000 : ts) + 3 * 3600) * 1000); },
+  date(ts) { if (!ts) return '—'; const d = F.msk(ts); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0') + '.' + d.getUTCFullYear(); },
+  dm(ts) { if (!ts) return '—'; const d = F.msk(ts); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0'); },
   time(ts) {
     if (!ts) return '—';
-    const d = new Date(ts * 1000), now = new Date();
-    const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-    if (d.toDateString() === now.toDateString()) return hm;
-    const y = new Date(now); y.setDate(now.getDate() - 1);
-    if (d.toDateString() === y.toDateString()) return 'вчера, ' + hm;
+    const d = F.msk(ts), day = t => Math.floor((t + 3 * 3600) / 86400), today = day(Date.now() / 1000);
+    const hm = String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0');
+    if (day(ts) === today) return hm;
+    if (day(ts) === today - 1) return 'вчера, ' + hm;
     return F.dm(ts) + ', ' + hm;
   },
   ago(ts) { return ts ? F.sec(Date.now() / 1000 - ts) + ' назад' : '—'; },

@@ -6209,7 +6209,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
         safe_balance = max(0, wallet_balance - 0.05)
         approx_stars = int(safe_balance / current_star_cost_ton)
     
-    day_start = int(datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    day_start = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     _, _, profit_all = net_profit()
     _, _, profit_today = net_profit(day_start)
     
@@ -6273,7 +6273,7 @@ async def process_admin_orders(callback: types.CallbackQuery):
     
     for o in orders:
         oid, uid, amt, strs, recip, ptype, status, ts = o
-        dt = datetime.datetime.fromtimestamp(ts).strftime('%d.%m %H:%M')
+        dt = datetime.datetime.fromtimestamp(ts, MSK).strftime('%d.%m %H:%M')
         
         st_icon = "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> оплачен" if status == "paid" else "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> ожидает"
         type_str = (f"покупка звезд ({strs} ⭐ для {html.escape(str(recip))})" if ptype == "stars"
@@ -6313,7 +6313,7 @@ async def process_admin_roulette_history(callback: types.CallbackQuery):
     
     text = f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>история рулетки (стр. {page + 1})</b>\n\n"
     for h in history: 
-        dt = datetime.datetime.fromtimestamp(h[4]).strftime('%d.%m %H:%M')
+        dt = datetime.datetime.fromtimestamp(h[4], MSK).strftime('%d.%m %H:%M')
         prize_name = " ⭐️" if h[2] == 'stars' else ("% скидка" if h[2] == 'discount' else "")
         if h[2] in VPN_TIERS:
             win_text = f"<b>подписка richvpn ({VPN_TIERS[h[2]][1]})</b>"

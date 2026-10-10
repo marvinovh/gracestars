@@ -232,7 +232,7 @@ class AdminClients extends Screen {
       q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
       sortLabel: st.sort === 'new' ? 'Сначала новые' : 'По сумме покупок', toggleSort() { UI.haptic('select'); self.setState({ sort: st.sort === 'new' ? 'spent' : 'new' }); },
       users: rows.slice(0, 120).map((u, i) => ({ name: u.name, initial: F.initial(u.name), orders: u.orders + ' ' + F.plural(u.orders, 'заказ', 'заказа', 'заказов'),
-        since: u.since ? MONTHS[new Date(u.since * 1000).getMonth()] : '—', spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id })),
+        since: u.since ? MONTHS[F.msk(u.since).getUTCMonth()] : '—', spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id })),
       empty: !rows.length,
     };
   }
