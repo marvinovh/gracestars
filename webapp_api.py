@@ -390,6 +390,11 @@ def method_list(uid: int, balance: float, price: float) -> list:
     return [{"id": m, "kind": METHOD_INFO[m][0], "title": METHOD_INFO[m][1], "name": METHOD_INFO[m][2], "provider": METHOD_INFO[m][3],
              "sub": subs[m], "last": m == last} for m in ids]
 
+def mix_of(balance: float, price: float):
+    """баланса не хватает на весь заказ — сколько спишется и сколько доплатить (как кнопка «баланс + доплатить» в боте)"""
+    sp = B.balance_split(balance, price)
+    return {"part": sp[0], "rest": sp[1]} if sp else None
+
 async def resolve_recipient(request, data):
     to = (data.get("to") or "self").strip()
     if to == "self":
@@ -429,14 +434,14 @@ async def checkout(request):
         if not price:
             return err("цена premium обновляется, попробуйте через минуту")
         B.track(uid, "premium_open", via="miniapp")
-        return ok(kind="premium", months=months, recipient=recipient, price=price, methods=method_list(uid, balance, price), balance=balance)
+        return ok(kind="premium", months=months, recipient=recipient, price=price, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
     amount = B.parse_int(str(data.get("amount", "")), B.MIN_STARS, B.MAX_STARS)
     if amount is None:
         return err(f"количество звезд — от {B.MIN_STARS} до {B.MAX_STARS}")
     price, d, src = await stars_price(uid, amount)
     B.track(uid, "amount", str(amount), via="miniapp"); B.track(uid, "recipient", "мини-апп", via="miniapp")
     return ok(kind="stars", amount=amount, recipient=recipient, price=round(price, 2), unit=round(price / amount, 4),
-              discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance)
+              discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
 
 async def pay(request):
     """создание счета (или списание с баланса) — та же логика, что у кнопок оплаты в боте"""
@@ -496,23 +501,25 @@ async def pay(request):
             asyncio.create_task(_job_stars(jid, uid, {"amount": amount, "recipient": recipient}, price, prev_discount, prev_exp, eff_pct, eff_src))
         return ok(order=f"j{jid}", method=method)
 
+    split = B.balance_split((B.get_user(uid) or [0, 0, 0])[2], price) if data.get("use_balance") else None
+    bp, invoice_rub = split if split else (0.0, price)
     try:
-        payment = await B.create_yookassa_payment(price, "", method, user_id=uid)
+        payment = await B.create_yookassa_payment(invoice_rub, "", method, user_id=uid)
     except Exception as ex:
         logging.error(f"webapp: не удалось создать счет ({method}): {ex}")
         return err("не удалось создать счет — попробуйте другой способ оплаты")
     if kind == "premium":
-        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?)",
-           (payment.id, uid, price, amount, recipient, int(time.time()), uid, method))
+        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?, ?)",
+           (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, method, bp))
         B.track(uid, "premium_invoice", method, via="miniapp")
     else:
-        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?)",
-           (payment.id, uid, price, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method))
+        qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?, ?)",
+           (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method, bp))
         B.track(uid, "invoice", method, via="miniapp")
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
     qc("UPDATE orders SET via = 'miniapp' WHERE id = ?", (oid,))
     return ok(order=f"o{oid}", pay_url=payment.confirmation.confirmation_url, method=method,
-              crypto=getattr(payment, "crypto_label", None))
+              crypto=getattr(payment, "crypto_label", None), balance_part=bp, to_pay=invoice_rub)
 
 async def _job_stars(jid, uid, data, price, prev_discount, prev_exp, eff_pct, eff_src):
     t0 = time.time()
@@ -561,7 +568,8 @@ def _order_state(uid, oid):
     elif time.time() - o[7] > 3600:
         st = "expired"
     return {"status": st, "kind": o[5], "amount": o[3], "recipient": o[4], "price": o[2], "id": o[0],
-            "tx": tx[0] if tx else None, "sec": tx[1] if tx else None, "paused": B.fragment_paused() and o[6] == "pending"}
+            "tx": tx[0] if tx else None, "sec": tx[1] if tx else None, "paused": B.fragment_paused() and o[6] == "pending",
+            "error": o[11] if st == "failed" and o[11].startswith("на балансе не хватило") else None}
 
 async def order_status(request):
     uid = uid_of(request)

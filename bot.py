@@ -370,6 +370,8 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN msg_id INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE orders ADD COLUMN balance_part REAL DEFAULT 0")  # оплата «баланс + доплата»: столько списать с баланса при оплате счета (счет — на остаток)
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN gift_alerts INTEGER DEFAULT 0")  # устарело: радар теперь шлет всем
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN home_mode TEXT")  # 'lite' — без rich-сообщений, черновиков и live-правок (на части клиентов android/windows они роняют telegram)
@@ -2403,8 +2405,9 @@ def pay_label(pay_method, payment_id=None) -> str:
     return "юkassa" if pid else "не определен"
 
 def order_pay_label(oid) -> str:
-    r = db_query("SELECT pay_method, payment_id FROM orders WHERE id = ?", (oid,), fetchone=True)
-    return pay_label(*(r or (None, None)))
+    r = db_query("SELECT pay_method, payment_id, COALESCE(balance_part, 0) FROM orders WHERE id = ?", (oid,), fetchone=True)
+    lbl = pay_label(*(r[:2] if r else (None, None)))
+    return lbl + f" + баланс бота {r[2]:.2f} руб." if r and r[2] > 0 else lbl
 
 def referee_label(uid: int, uname) -> str:
     return f"@{html.escape(str(uname).lstrip('@'))}" if uname else f"id {uid}"
@@ -2419,6 +2422,35 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
             + (FIRST_PURCHASE_LINE if first else ""))
+
+MIX_MIN_REST = 10.0   # оплата «баланс + доплата»: доплата не меньше этого (минимальная сумма счета у платежек)
+
+def balance_split(balance: float, price: float):
+    """(списать с баланса, доплатить) — когда баланс есть, но на весь заказ не хватает; иначе None"""
+    balance = round(float(balance or 0), 2)
+    if balance <= 0 or balance >= price:
+        return None
+    part = round(min(balance, price - MIX_MIN_REST), 2)
+    if part <= 0:
+        return None
+    return part, round(price - part, 2)
+
+async def charge_balance_part(oid: int, user_id: int, paid_rub: float, bp: float, pay_type: str, qty, recipient, chat_id, msg_id) -> bool:
+    """счет «баланс + доплата» оплачен: списываем часть с баланса. если баланса уже не хватает (потратил, пока платил) —
+    оплаченную доплату зачисляем на баланс, заказ не выдаем и закрываем. True — можно выдавать"""
+    u = get_user(user_id)
+    if u and u[2] + 0.005 >= bp:
+        db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (bp, user_id), commit=True)
+        return True
+    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (paid_rub, user_id), commit=True)
+    db_query("UPDATE orders SET resolved = 1, resolution = 'доплата: на балансе не хватило части заказа — оплата зачислена на баланс', "
+             "delivery_status = 'failed', fail_reason = ? WHERE id = ?", (f"на балансе не хватило {bp:.2f} руб. — оплаченные {paid_rub:.2f} руб. зачислены на ваш баланс, оформите заказ заново", oid), commit=True)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    await edit_or_send_screen(chat_id or user_id, msg_id,
+        f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> заказ не выполнен: на балансе уже нет {bp:.2f} руб., которые должны были списаться.\n{order_what(pay_type, qty, recipient)}\n\n"
+        f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> оплаченные {paid_rub:.2f} руб. зачислены на ваш баланс — оформите заказ заново.", kb)
+    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> заказ #{oid} (баланс + доплата): на балансе пользователя {user_id} не хватило {bp:.2f} руб. — доплата {paid_rub:.2f} руб. зачислена на баланс, заказ не выдан.", TOPIC_MAIN)
+    return False
 
 async def process_successful_order(order_tuple, paid_ts: float | None = None):
     oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = order_tuple
@@ -2443,6 +2475,11 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             
         paid_ts = paid_ts or time.time()
         db_query("UPDATE orders SET status = 'paid', unpaid_logged = 1, paid_at = ? WHERE id = ?", (int(paid_ts), oid), commit=True)
+        bp = float((db_query("SELECT COALESCE(balance_part, 0) FROM orders WHERE id = ?", (oid,), fetchone=True) or [0])[0] or 0)
+        if bp > 0 and pay_type in ("stars", "premium"):
+            if not await charge_balance_part(oid, user_id, amount_rub, bp, pay_type, stars, recipient, chat_id, msg_id):
+                return
+            amount_rub = round(amount_rub + bp, 2)   # дальше — полная цена заказа (продажа, рефералка, статистика)
         if pay_type in ("stars", "premium"):
             remember_pay_method(user_id, (db_query("SELECT pay_method FROM orders WHERE id = ?", (oid,), fetchone=True) or [None])[0])
         if pay_type == "stars":
@@ -3555,8 +3592,9 @@ def remember_pay_method(user_id: int, method):
     if method:
         db_query("UPDATE users SET last_pay_method = ? WHERE user_id = ?", (method, user_id), commit=True)
 
-def payment_method_rows(user_id: int, balance: float, price: float, cb) -> list:
-    """кнопки способов оплаты; способ, которым человек платил в прошлый раз, — первым и зеленым (по умолчанию СБП)"""
+def payment_method_rows(user_id: int, balance: float, price: float, cb, mix_cb: str | None = None) -> list:
+    """кнопки способов оплаты; способ, которым человек платил в прошлый раз, — первым и зеленым (по умолчанию СБП).
+    баланса не хватает на весь заказ — первой кнопкой «баланс + доплатить» (mix_cb)"""
     money, card = "5323467815699655644", "5323799404354776679"
     items = []
     if balance >= price:
@@ -3573,12 +3611,16 @@ def payment_method_rows(user_id: int, balance: float, price: float, cb) -> list:
     fav = last if last in [m for m, _, _ in items] else "sbp"
     items.sort(key=lambda x: x[0] != fav)   # стабильная сортировка: любимый — наверх, остальные в прежнем порядке
     rows = []
+    split = balance_split(balance, price) if mix_cb else None
+    if split:
+        rows.append([InlineKeyboardButton(text=f"баланс {split[0]:.2f} + доплатить {split[1]:.2f} руб.", callback_data=mix_cb, icon_custom_emoji_id="5323785381286554819")])
     for m, text, icon in items:
         rows.append([InlineKeyboardButton(text=text, callback_data=cb(m), icon_custom_emoji_id=icon, **({"style": "success"} if m == fav else {}))])
     return rows
 
-async def choose_payment_method(event, state: FSMContext, user_id: int):
-    track(user_id, "recipient")
+async def choose_payment_method(event, state: FSMContext, user_id: int, track_step: bool = True):
+    if track_step:
+        track(user_id, "recipient")
     data = await state.get_data()
     amount = data.get('amount')
     user = get_user(user_id)
@@ -3594,9 +3636,9 @@ async def choose_payment_method(event, state: FSMContext, user_id: int):
         price_rub *= (1 - discount / 100.0)
         discount_txt = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: {discount:g}%{(' (' + str(discount_src_label) + ')') if discount_src_label else ''}\n"
 
-    await state.update_data(final_price=price_rub)
+    await state.update_data(final_price=price_rub, use_balance=False)
     
-    kb_buttons = payment_method_rows(user_id, balance, price_rub, lambda m: "pay_internal" if m == "internal" else f"pay_yoo_{m}")
+    kb_buttons = payment_method_rows(user_id, balance, price_rub, lambda m: "pay_internal" if m == "internal" else f"pay_yoo_{m}", mix_cb="pay_mix")
     kb_buttons.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
     
     text = (
@@ -3608,6 +3650,38 @@ async def choose_payment_method(event, state: FSMContext, user_id: int):
         "выберите способ оплаты:"
     )
     await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=kb_buttons))
+
+async def mix_methods_screen(callback: types.CallbackQuery, price: float, what: str, cb, back_cb: str):
+    """«баланс + доплата»: сколько спишется и чем доплатить остаток"""
+    user = get_user(callback.from_user.id)
+    split = balance_split(user[2] if user else 0, price)
+    if not split:
+        return await callback.answer("баланс изменился — выберите способ оплаты заново", show_alert=True)
+    rows = payment_method_rows(callback.from_user.id, 0, split[1], cb)
+    rows.append([InlineKeyboardButton(text="без баланса", callback_data=back_cb, icon_custom_emoji_id="5323458882167676451")])
+    text = (f"<b>оплата балансом + доплата</b>\n\n"
+            f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {what}\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> цена: {price:.2f} руб.\n"
+            f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> с баланса: {split[0]:.2f} руб. (спишется после оплаты)\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> доплатить: <b>{split[1]:.2f} руб.</b>\n\n"
+            "выберите способ доплаты:")
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data == "pay_mix")
+async def process_pay_mix(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if 'final_price' not in data or 'amount' not in data or 'recipient' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    track(callback.from_user.id, "pay_method", "mix")
+    await state.update_data(use_balance=True)
+    await mix_methods_screen(callback, data['final_price'], f"{data['amount']} ⭐ для {html.escape(data['recipient'])}", lambda m: f"pay_yoo_{m}", "pay_nomix")
+
+@dp.callback_query(F.data == "pay_nomix")
+async def process_pay_nomix(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if 'amount' not in data or 'recipient' not in data:
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    await choose_payment_method(callback, state, callback.from_user.id, track_step=False)
 
 @dp.callback_query(F.data == "pay_internal")
 async def process_pay_internal(callback: types.CallbackQuery, state: FSMContext):
@@ -3718,9 +3792,11 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
     if user_id is None:
         user_id = event.from_user.id
     price_rub = data['final_price']
+    split = balance_split((get_user(user_id) or [0, 0, 0])[2], price_rub) if data.get('use_balance') else None
+    bp, invoice_rub = split if split else (0.0, price_rub)
     
     try:
-        payment = await create_yookassa_payment(price_rub, "", pay_method, user_id=user_id)
+        payment = await create_yookassa_payment(invoice_rub, "", pay_method, user_id=user_id)
     except Exception as e:
         logging.error(f"не удалось создать счет ({pay_method}): {e}")
         kb_err = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
@@ -3737,7 +3813,8 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
         f"<b>счет сформирован</b>\n{progress_bar(1)} <b>ожидаем оплату</b>\n\n"
         f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['recipient'])}\n"
         f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> количество: {data['amount']} ⭐\n"
-        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price_rub:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
+        + (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> с баланса: {bp:.2f} руб. (спишется после оплаты)\n" if bp else "") +
+        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {invoice_rub:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
         f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <i>звезды отправятся автоматически сразу после оплаты!</i>"
     )
     sent_msg = await render_screen(event, text, kb)
@@ -3747,8 +3824,8 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
     
     track(user_id, "invoice", pay_method)
     d_pct, d_src = current_discount_info(user_id)
-    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?)",
-             (payment.id, user_id, price_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src, pay_method), commit=True)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?, ?)",
+             (payment.id, user_id, invoice_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src, pay_method, bp), commit=True)
     await state.clear()
 
 @dp.callback_query(F.data == "check_payment")
@@ -4134,10 +4211,10 @@ async def premium_choose_payment(event, state: FSMContext, user_id: int):
     price = await premium_price_rub(months)
     if not price:
         return await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> цена premium сейчас обновляется. попробуйте через минуту.", _back_kb("premium_menu"), anim=False)
-    await state.update_data(prem_price=price)
+    await state.update_data(prem_price=price, prem_use_balance=False)
     user = get_user(user_id)
     balance = user[2] if user else 0
-    rows = payment_method_rows(user_id, balance, price, lambda m: f"pprem_{m}")
+    rows = payment_method_rows(user_id, balance, price, lambda m: f"pprem_{m}", mix_cb="pmix_on")
     rows.append([InlineKeyboardButton(text="отмена", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
     text = (f"<b>подтверждение заказа</b>\n\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(data['prem_recipient'])}\n"
@@ -4148,6 +4225,22 @@ async def premium_choose_payment(event, state: FSMContext, user_id: int):
 
 def _prem_data_ok(data: dict) -> bool:
     return all(k in data for k in ("prem_months", "prem_recipient", "prem_price"))
+
+@dp.callback_query(F.data == "pmix_on")
+async def premium_pay_mix(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if not _prem_data_ok(data):
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    track(callback.from_user.id, "premium_pay", "mix")
+    await state.update_data(prem_use_balance=True)
+    await mix_methods_screen(callback, data["prem_price"], f"telegram premium {PREMIUM_NAMES[data['prem_months']]} для {html.escape(data['prem_recipient'])}", lambda m: f"pprem_{m}", "pmix_off")
+
+@dp.callback_query(F.data == "pmix_off")
+async def premium_pay_nomix(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if not _prem_data_ok(data):
+        return await callback.answer("время сессии истекло. пожалуйста, начните заново.", show_alert=True)
+    await premium_choose_payment(callback, state, callback.from_user.id)
 
 @dp.callback_query(F.data.startswith("pprem_"))
 async def premium_pay(callback: types.CallbackQuery, state: FSMContext):
@@ -4207,8 +4300,10 @@ async def premium_pay_balance(callback: types.CallbackQuery, state: FSMContext, 
 async def premium_create_invoice(event, state: FSMContext, data: dict, pay_method: str):
     user_id = event.from_user.id
     price, months, recipient = data["prem_price"], data["prem_months"], data["prem_recipient"]
+    split = balance_split((get_user(user_id) or [0, 0, 0])[2], price) if data.get("prem_use_balance") else None
+    bp, invoice_rub = split if split else (0.0, price)
     try:
-        payment = await create_yookassa_payment(price, "", pay_method, user_id=user_id)
+        payment = await create_yookassa_payment(invoice_rub, "", pay_method, user_id=user_id)
     except Exception as e:
         logging.error(f"не удалось создать счет premium ({pay_method}): {e}")
         return await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> не удалось создать счет. попробуйте другой способ оплаты или повторите позже.", _back_kb("start_menu", "в меню"), anim=False)
@@ -4221,14 +4316,15 @@ async def premium_create_invoice(event, state: FSMContext, data: dict, pay_metho
     text = (f"<b>счет сформирован</b>\n{progress_bar(1)} <b>ожидаем оплату</b>\n\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> получатель: {html.escape(recipient)}\n"
             f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> telegram premium: {PREMIUM_NAMES[months]}\n"
-            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {price:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
+            + (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> с баланса: {bp:.2f} руб. (спишется после оплаты)\n" if bp else "") +
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> к оплате: {invoice_rub:.2f} руб." + (f" (<b>{payment.crypto_label}</b>)" if getattr(payment, "crypto_label", None) else "") + "\n\n"
             "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <i>premium подключится автоматически сразу после оплаты!</i>")
     sent = await render_screen(event, text, kb)
     chat_id = sent.chat.id if sent else user_id
     msg_id = sent.message_id if sent else 0
     track(user_id, "premium_invoice", pay_method)
-    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?, ?)",
-             (payment.id, user_id, price, months, recipient, int(time.time()), chat_id, msg_id, pay_method), commit=True)
+    db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?, ?, ?)",
+             (payment.id, user_id, invoice_rub, months, recipient, int(time.time()), chat_id, msg_id, pay_method, bp), commit=True)
     await state.clear()
 
 # --- отзывы и рейтинг: после выдачи просим оценку 1–5, на главном экране «★ 4,9 · 312 отзывов» ---
@@ -5390,7 +5486,7 @@ PB_PER_PAGE = 5
 def find_problem_orders() -> list[dict]:
     """оплаченные заказы на звезды, которым не нашлось выдачи (transactions) и которые не закрыты вручную"""
     now = int(time.time())
-    paid = db_query("SELECT id, user_id, amount_rub, stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type "
+    paid = db_query("SELECT id, user_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type "
                     "FROM orders WHERE pay_type IN ('stars', 'premium') AND status = 'paid' ORDER BY COALESCE(paid_at, created_at)", fetchall=True)
     txs = db_query("SELECT id, user_id, stars, created_at, COALESCE(premium_months, 0) FROM transactions ORDER BY created_at", fetchall=True)
     used: set[int] = set()

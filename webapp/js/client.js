@@ -84,7 +84,7 @@ class CheckoutScreen extends Screen {
   constructor(p) {
     super(p);
     this.q = p.quote;
-    this.state = { method: this.q && this.q.methods[0] ? this.q.methods[0].id : 'sbp', phase: 'select', order: null, url: null, crypto: null };
+    this.state = { method: this.q && this.q.methods[0] ? this.q.methods[0].id : 'sbp', phase: 'select', order: null, url: null, crypto: null, useBal: !!(this.q && this.q.mix) };
   }
   async load() { if (!this.q) throw new Error('заказ не найден'); }
   async poll() {
@@ -106,7 +106,8 @@ class CheckoutScreen extends Screen {
   }
   renderVals() {
     const self = this, st = this.state, q = this.q;
-    const price = F.money(q.price);
+    const mixOn = !!(q.mix && st.useBal);   // баланс + доплата: счет — на остаток
+    const price = F.money(mixOn ? q.mix.rest : q.price);
     const PAY = { internal: 'Списать ' + price + ' ₽ с баланса', sbp: 'Оплатить через СБП · ' + price + ' ₽', bank_card: 'Оплатить картой · ' + price + ' ₽',
       platega_crypto: 'Оплатить криптой · ' + price + ' ₽', platega_card: 'Оплатить картой · ' + price + ' ₽', cryptobot: 'Оплатить в CryptoBot · ' + price + ' ₽' };
     const cur = q.methods.find(m => m.id === st.method) || q.methods[0];
@@ -123,11 +124,18 @@ class CheckoutScreen extends Screen {
         pick() { if (locked) return; UI.haptic('select'); self.setState({ method: m.id }); } };
     });
     const prem = q.kind === 'premium';
+    const mix = q.mix ? {
+      hasMix: true, mixUsed: mixOn, mixPart: F.money(q.mix.part), mixPressed: mixOn ? 'true' : 'false',
+      mixSub: mixOn ? 'доплата ' + F.money(q.mix.rest) + ' ₽ способом ниже' : 'на балансе ' + F.money(q.balance) + ' ₽',
+      mixBorder: mixOn ? '#4CE06A' : 'rgba(255,255,255,0.07)', mixBg: mixOn ? 'linear-gradient(165deg, rgba(50,215,75,0.16), rgba(50,215,75,0.03) 70%)' : '#141217',
+      mixIconBg: mixOn ? '#32D74B' : '#221F26', mixIconFg: mixOn ? '#06210C' : '#C9C3CC', mixTrack: mixOn ? '#32D74B' : '#3A3540', mixKnob: mixOn ? '21px' : '3px',
+      mixToggle() { if (locked) return; UI.haptic('select'); self.setState({ useBal: !st.useBal }); },
+    } : { hasMix: false, mixUsed: false };
     let payLabel = PAY[cur.id];
     if (st.phase === 'paying') payLabel = 'Создаём счёт…';
     if (st.phase === 'waiting') payLabel = 'Открыть оплату снова';
     if (st.phase === 'delivering') payLabel = prem ? 'Подключаем Premium…' : 'Отправляем звёзды…';
-    return {
+    return Object.assign(mix, {
       big: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount), bigSub: prem ? 'Telegram Premium для' : F.plural(q.amount, 'звезда', 'звезды', 'звёзд') + ' для', recipient: shortRcpt(q.recipient),
       r1l: prem ? 'Срок' : 'Количество', r1v: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount) + ' ★',
       r2l: prem ? 'Подписка' : 'Цена за звезду', r2v: prem ? 'Telegram Premium' : F.num(q.unit, 2) + ' ₽' + (q.discount ? ' · −' + F.num(q.discount) + '%' : ''),
@@ -143,7 +151,7 @@ class CheckoutScreen extends Screen {
         UI.haptic('medium');
         self.setState({ phase: 'paying' });
         try {
-          const r = await api('/pay', { body: { kind: q.kind, amount: q.amount, months: q.months, to: q.recipient, method: cur.id } });
+          const r = await api('/pay', { body: { kind: q.kind, amount: q.amount, months: q.months, to: q.recipient, method: cur.id, use_balance: mixOn && cur.id !== 'internal' } });
           if (r.need_sub) {
             self.setState({ phase: 'select' });
             const go = await UI.sheet({ title: 'Подпишитесь на канал', text: 'Для покупки нужна подписка на наш новостной канал. Подпишитесь и нажмите «оплатить» ещё раз.', action: 'Подписаться на канал' });
@@ -161,7 +169,7 @@ class CheckoutScreen extends Screen {
           UI.toast(r.paid ? 'оплата найдена — выдаём' : 'оплата ещё не поступила', r.paid ? '' : 'err');
         } catch (e) { UI.err(e); }
       },
-    };
+    });
   }
 }
 
