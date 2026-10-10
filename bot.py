@@ -5580,7 +5580,7 @@ async def pb_open(callback: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="выдать повторно", callback_data=f"pb_re_{oid}", style="success", icon_custom_emoji_id="5323425394307671313"),
          InlineKeyboardButton(text="вернуть на баланс", callback_data=f"pb_rf_{oid}", icon_custom_emoji_id="5323785381286554819")],
-        [InlineKeyboardButton(text="пометить решенным", callback_data=f"pb_ok_{oid}", icon_custom_emoji_id="5323615283401763691")],
+        [InlineKeyboardButton(text="пометить выполненным", callback_data=f"pb_ok_{oid}", icon_custom_emoji_id="5323615283401763691")],
         [InlineKeyboardButton(text="карточка покупателя", callback_data=f"ucard_{o['user_id']}", icon_custom_emoji_id="5323623654293023163")],
         [InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, _problem_card_text(o), kb)
@@ -5766,15 +5766,48 @@ async def pb_refund_do(callback: types.CallbackQuery):
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> заказ #{oid} закрыт: {o['amount']:.2f} руб. возвращены на баланс, пользователь уведомлен.", back)
 
+async def mark_problem_done(o: dict, admin_id: int, src: str = "") -> str:
+    """«пометить решенным»: админ подтверждает, что заказ дошел. засчитывается как выполненный — продажа, лог в топик покупок,
+    уведомление клиенту, себестоимость (по отправке из кошелька сразу после оплаты, если нашлась, иначе по текущей цене). возвращает текст для админа"""
+    oid, t0 = o["id"], float(o["paid_at"])
+    find = find_premium_payment if o.get("premium") else find_stars_payment
+    prior = await find(o["stars"], t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
+    await _problem_delivered(None, oid, o, {"tx_hash": prior[2] if prior else None}, f"помечен выполненным админом {admin_id}{src}")
+    res = SimpleNamespace(cost_ton=prior[1], commission_ton=0) if prior else None
+    await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
+    what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+    cost_note = (f"себестоимость по кошельку: {prior[1]:.4f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a>" if prior
+                 else "отправку в кошельке не нашел — себестоимость записана по текущей цене")
+    await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin_id} пометил заказ #{oid} выполненным{src}: {what} для {html.escape(str(o['recipient']))}, "
+                       f"{o['amount']:.2f} руб. продажа записана, покупатель уведомлен.\n{cost_note}", TOPIC_MAIN)
+    return f"заказ #{oid} засчитан выполненным: {what} для {html.escape(str(o['recipient']))}. продажа и прибыль записаны, покупатель уведомлен.\n{cost_note}"
+
 @dp.callback_query(F.data.regexp(r"^pb_ok_\d+$"))
+async def pb_mark_ok_ask(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    what = f"premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+    await render_screen(callback, f"<b>засчитать заказ #{oid} выполненным?</b>\n\n{what} для {html.escape(str(o['recipient']))} · {o['amount']:.2f} руб.\n\n"
+                        "fragment ничего не покупает. заказ закроется как выданный: продажа уйдет в лог покупок и в прибыль, покупателю придет «отправлено». "
+                        "нажимайте, только если получатель точно все получил.", _confirm_kb(f"pb_okyes_{oid}", oid, "да, выполнен"))
+
+@dp.callback_query(F.data.regexp(r"^pb_okyes_\d+$"))
 async def pb_mark_ok(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
-    oid = int(callback.data.split("_")[2])
-    db_query("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"закрыт вручную админом {callback.from_user.id}", oid), commit=True)
-    await callback.answer("заказ помечен решенным")
-    items = find_problem_orders()
+    oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
+    if not o: return await callback.answer("заказ уже обработан", show_alert=True)
+    lock = f"redeliver:{oid}"
+    if lock in payment_locks:
+        return await callback.answer("уже выполняется", show_alert=True)
+    payment_locks.add(lock)
+    try:
+        await callback.answer("засчитываю…")
+        text = await mark_problem_done(o, callback.from_user.id)
+    finally:
+        payment_locks.discard(lock)
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
-    await render_screen(callback, f"заказ #{oid} закрыт. проблемных заказов осталось: {len(items)}", back)
+    await render_screen(callback, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {text}\n\nпроблемных заказов осталось: {len(find_problem_orders())}", back)
 
 # --- скорость выдачи и доля неудач fragment ---
 

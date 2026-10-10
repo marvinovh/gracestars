@@ -176,7 +176,7 @@ class DeskOrders extends Screen {
       chips, rows, empty: !rows.length, hasSel: !!o, colDisp: o ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
       redeliver() { self.act(o, 'redeliver', 'Выдать заказ #' + o.id + ' повторно? Если звёзды уже дошли — получатель получит их дважды.'); },
       refund() { self.act(o, 'refund', 'Вернуть ' + F.money(o.sum) + ' ₽ на баланс и закрыть заказ #' + o.id + '?'); },
-      resolve() { self.act(o, 'resolve', 'Пометить заказ #' + o.id + ' решённым?'); },
+      resolve() { self.act(o, 'resolve', 'Засчитать заказ #' + o.id + ' выполненным? Fragment ничего не покупает: продажа уйдёт в лог и прибыль, клиенту придёт «отправлено». Только если получатель точно всё получил.'); },
     });
   }
 }

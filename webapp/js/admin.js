@@ -208,7 +208,7 @@ class AdminOrder extends Screen {
       problem: o.problem, busyOp: this.state.busy ? '0.6' : '1', redeliverText: this.state.busy ? 'Выполняем…' : 'Выдать повторно',
       redeliver() { self.act('redeliver', 'Выдать заказ повторно? Fragment спишет TON. Если звёзды уже дошли — получатель получит их дважды.'); },
       refund() { self.act('refund', 'Вернуть ' + F.money(o.sum) + ' ₽ на баланс пользователя и закрыть заказ?'); },
-      resolve() { self.act('resolve', 'Пометить заказ решённым?'); },
+      resolve() { self.act('resolve', 'Засчитать заказ выполненным? Fragment ничего не покупает: продажа уйдёт в лог и прибыль, клиенту придёт «отправлено». Только если получатель точно всё получил.'); },
     };
   }
 }

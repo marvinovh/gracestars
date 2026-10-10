@@ -1161,8 +1161,17 @@ async def admin_order_action(request):
     oid = int(request.match_info["oid"]); action = request.match_info["action"]
     admin = uid_of(request)
     o = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
-    if action == "resolve":
-        qc("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"закрыт вручную админом {admin} (мини-апп)", oid))
+    if action == "resolve":   # засчитать выполненным: продажа, лог покупки, прибыль, уведомление клиенту
+        if not o:
+            return err("заказ уже обработан")
+        lock = f"redeliver:{oid}"
+        if lock in B.payment_locks:
+            return err("уже выполняется")
+        B.payment_locks.add(lock)
+        try:
+            await B.mark_problem_done(o, admin, " (мини-апп)")
+        finally:
+            B.payment_locks.discard(lock)
         return ok(done=True)
     if not o:
         return err("заказ уже обработан")
