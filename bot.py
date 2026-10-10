@@ -2172,7 +2172,18 @@ def fragment_error_kind(e: Exception) -> str:
     if isinstance(e, ValidationError): return "неверные данные"
     return "прочее"
 
-async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None = None, free: bool = False):
+FRAG_RETRIES = 2   # сколько раз повторяем выдачу после временной ошибки fragment-api
+
+def fragment_transient(e) -> str | None:
+    """временная ошибка отправки заказа в fragment-api: 'busy' — занят другой покупкой (заказ точно не принят),
+    'conn' — оборвалось соединение при отправке (заказ мог дойти — перед повтором сверяемся с кошельком). таймаут ответа сюда не входит"""
+    if "API_BUSY" in str(e) or "already running" in str(e):
+        return "busy"
+    if isinstance(e, requests.exceptions.ConnectionError):
+        return "conn"
+    return None
+
+async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None = None, free: bool = False, _try: int = 0):
     global KYC_ACTIVE
     t_call = time.time()
     try:
@@ -2225,6 +2236,10 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             err_msg = getattr(result, 'error', 'неизвестная ошибка fragment')
             logging.error(f"Fragment вернул ошибку при покупке: {err_msg}")
             log_fragment_attempt(False, "заказ отклонен fragment", time.time() - t_start, str(err_msg))
+            if fragment_transient(err_msg) == "busy" and _try < FRAG_RETRIES:
+                logging.warning(f"fragment занят другой покупкой — повтор через 8 с ({_try + 1}/{FRAG_RETRIES})")
+                await asyncio.sleep(8)
+                return await issue_stars_via_fragment(username, amount, ctx, free, _try + 1)
             if ctx is not None:
                 ctx["err_text"] = str(err_msg)
         else:
@@ -2246,6 +2261,21 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
                 f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
             return await issue_stars_via_fragment(username, amount, ctx, free)
+        tk = fragment_transient(e)
+        if tk and _try < FRAG_RETRIES:
+            log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
+            if tk == "conn":   # заказ мог успеть уйти — повторная покупка без проверки выдала бы звезды дважды
+                paid = await find_stars_payment(int(amount), t_call - 5, wait=75, t_to=t_call + 150)
+                if paid:
+                    logging.warning(f"{amount} ⭐ для {username}: соединение оборвалось, но в кошельке есть отправка {paid[1]:.4f} TON — считаем выданным")
+                    if ctx is not None:
+                        ctx["tx_hash"], ctx["from_wallet"] = paid[2], True
+                    log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
+                    asyncio.create_task(record_star_cost(int(amount), SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
+                    return True
+            logging.warning(f"временная ошибка fragment ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
+            await asyncio.sleep(8 if tk == "busy" else 3)
+            return await issue_stars_via_fragment(username, amount, ctx, free, _try + 1)
         if ctx is not None:
             ctx["err"] = e
             ctx["err_text"] = str(e)
@@ -4002,7 +4032,7 @@ async def record_premium_cost(months: int, result=None):
     except Exception as e:
         logging.error(f"record_premium_cost error: {e}")
 
-async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None):
+async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None, _try: int = 0):
     global KYC_ACTIVE
     t_call = time.time()
     t_start = t_call
@@ -4023,6 +4053,9 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
             err_msg = getattr(result, "error", None) or "неизвестная ошибка fragment"
             logging.error(f"Fragment вернул ошибку при покупке premium: {err_msg}")
             log_fragment_attempt(False, "заказ отклонен fragment", time.time() - t_start, str(err_msg))
+            if fragment_transient(err_msg) == "busy" and _try < FRAG_RETRIES:
+                await asyncio.sleep(8)
+                return await issue_premium_via_fragment(username, months, ctx, _try + 1)
             if ctx is not None:
                 ctx["err_text"] = str(err_msg)
             return False
@@ -4041,6 +4074,20 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                 f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
                 f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
             return await issue_premium_via_fragment(username, months, ctx)
+        tk = fragment_transient(e)
+        if tk and _try < FRAG_RETRIES:
+            log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
+            if tk == "conn":
+                paid = await find_premium_payment(months, t_call - 5, wait=90, t_to=t_call + 300)
+                if paid:
+                    if ctx is not None:
+                        ctx["tx_hash"], ctx["from_wallet"] = paid[2], True
+                    log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
+                    asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0)))
+                    return True
+            logging.warning(f"временная ошибка fragment premium ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
+            await asyncio.sleep(8 if tk == "busy" else 3)
+            return await issue_premium_via_fragment(username, months, ctx, _try + 1)
         if isinstance(e, requests.exceptions.ReadTimeout):
             # запрос ушел, а ответа нет: покупка у fragment могла пройти. сверяемся с кошельком, а не считаем сбоем
             paid = await find_premium_payment(months, t_start, wait=90)

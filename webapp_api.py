@@ -1196,25 +1196,9 @@ async def admin_order_action(request):
             okk = await (B.issue_premium_via_fragment if prem else B.issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
             if not okk:
                 return err("fragment не выдал: " + str(fctx.get("err_text", "неизвестная ошибка"))[:150])
-            if prem:
-                B.update_user_stats_premium(o["user_id"], o["amount"])
-                qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
-                   (o["user_id"], o["amount"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None, o["stars"]))
-                B.tx_paid_from_balance(o["user_id"], B.order_balance_part(oid))
-                what = f"premium на {B.PREMIUM_NAMES.get(o['stars'], o['stars'])}"
-            else:
-                ref_id, bonus = B.update_user_stats(o["user_id"], o["amount"], o["stars"])
-                qc("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                   (o["user_id"], o["amount"], o["stars"], int(time.time()), o["recipient"], fctx.get("tx_hash"), int(o["paid_at"]), None))
-                B.tx_paid_from_balance(o["user_id"], B.order_balance_part(oid))
-                what = f"{o['stars']} ⭐"
-                if bonus > 0:
-                    try: await B.bot.send_message(ref_id, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал купил звезды! вам начислено <b>{bonus:.2f} руб.</b> на баланс.")
-                    except Exception: pass
-            qc("UPDATE orders SET delivery_status = 'ok', resolved = 1, resolution = ? WHERE id = ?", (f"выдано повторно админом {admin}", oid))
-            B.track(o["user_id"], "delivered", "повторно")
-            try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {what} для {html.escape(str(o['recipient']))} — заказ выдан! приносим извинения за задержку.")
-            except Exception: pass
+            # продажа, статистика, рефералка, лог в топик покупок, уведомление и оценка — как в боте
+            await B._problem_delivered(None, oid, o, fctx, f"выдано повторно админом {admin} (мини-апп)")
+            what = f"premium на {B.PREMIUM_NAMES.get(o['stars'], o['stars'])}" if prem else f"{o['stars']} ⭐"
             await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} повторно выдал заказ #{oid}: {what} для {html.escape(str(o['recipient']))} (мини-апп)", B.TOPIC_MAIN)
             return ok(done=True)
         finally:
