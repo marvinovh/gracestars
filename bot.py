@@ -31,7 +31,7 @@ from aiogram.exceptions import TelegramBadRequest
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
 import requests
-from fragment_api.exceptions import FragmentAPIError, FragmentServiceError, InvalidResponseError, QueueTimeoutError, AuthenticationError, InsufficientBalanceError, UserNotFoundError, ValidationError
+from fragment_api.exceptions import RateLimitError, FragmentAPIError, FragmentServiceError, InvalidResponseError, QueueTimeoutError, AuthenticationError, InsufficientBalanceError, UserNotFoundError, ValidationError
 from dotenv import load_dotenv
 
 # неофициальный клиент для fragment
@@ -215,6 +215,28 @@ fragment_client = FragmentAPIClient()
 # стандартные 30 с обрывали ожидание, а покупка у них продолжалась и списывала TON
 PREMIUM_HTTP_TIMEOUT = 240.0
 fragment_client_premium = FragmentAPIClient(timeout=PREMIUM_HTTP_TIMEOUT)
+
+# общий ограничитель частоты запросов к fragment-api (все клиенты и потоки): не чаще одного запроса в FRAG_MIN_GAP секунд.
+# несколько одновременных выдач опрашивают очередь параллельно — без ограничителя их запросы складываются и сервис отвечает RATE_LIMIT_EXCEEDED
+FRAG_MIN_GAP = 0.6
+_frag_gate = {"lock": __import__("threading").Lock(), "next": 0.0, "ok_ts": 0.0}
+
+def _throttle_fragment(client):
+    orig = client._request
+    def _request(*a, **k):
+        with _frag_gate["lock"]:
+            now = time.time()
+            at = max(now, _frag_gate["next"])
+            _frag_gate["next"] = at + FRAG_MIN_GAP
+        if at > now:
+            time.sleep(at - now)
+        res = orig(*a, **k)
+        _frag_gate["ok_ts"] = time.time()   # сервис ответил без ошибки — отдельная проверка здоровья пока не нужна
+        return res
+    client._request = _request
+
+_throttle_fragment(fragment_client)
+_throttle_fragment(fragment_client_premium)
 
 # Глобальная блокировка для защиты от двойного начисления при одновременной авто- и ручной проверке
 payment_locks = set()
@@ -1897,6 +1919,7 @@ def fragment_pause_kind() -> str:
 
 def fragment_outage_kind(e: Exception):
     """тип сбоя, при котором надо ставить продажи на паузу; None — обычная ошибка (например, юзер не найден)"""
+    if isinstance(e, RateLimitError): return None   # «слишком много запросов»/«занят» — сервис жив, продажи на паузу не ставим
     if isinstance(e, InsufficientBalanceError): return 'balance'
     if isinstance(e, AuthenticationError): return 'auth'
     if isinstance(e, (requests.exceptions.RequestException, FragmentServiceError, InvalidResponseError, QueueTimeoutError)): return 'net'
@@ -1936,21 +1959,27 @@ async def deny_if_paused(event) -> bool:
 
 async def fragment_health_scheduler():
     fails = 0
+    last_err = None
     while True:
         await asyncio.sleep(60)
         try:
             kind = None
-            try:
-                await asyncio.to_thread(fragment_client.get_queue_status)
-                note_api("fragment", True)
-            except Exception as e:
-                note_api("fragment", False, e)
-                kind = fragment_outage_kind(e)
-                if kind: logging.warning(f"fragment health: {e}")
+            if time.time() - _frag_gate["ok_ts"] < 150 and not fragment_paused():
+                note_api("fragment", True)   # fragment-api только что отвечал (цены, выдача) — лишний запрос не шлем
+            else:
+                try:
+                    await asyncio.to_thread(fragment_client.get_queue_status)
+                    note_api("fragment", True)
+                except Exception as e:
+                    note_api("fragment", False, e)
+                    kind = fragment_outage_kind(e)
+                    last_err = e
+                    if kind: logging.warning(f"fragment health: {e}")
             if kind:
                 fails += 1
                 if fails >= 3:
-                    await pause_fragment('net', "health-check не проходит 3 минуты подряд")
+                    no_net = isinstance(last_err, requests.exceptions.ConnectionError)
+                    await pause_fragment('net', ("нет связи с fragment-api с нашего сервера (сеть/dns) 3 минуты подряд: " if no_net else "fragment-api не отвечает 3 минуты подряд: ") + str(last_err)[:160])
                 continue
             fails = 0
             pk = fragment_pause_kind()
@@ -2177,7 +2206,7 @@ FRAG_RETRIES = 2   # сколько раз повторяем выдачу по�
 def fragment_transient(e) -> str | None:
     """временная ошибка отправки заказа в fragment-api: 'busy' — занят другой покупкой (заказ точно не принят),
     'conn' — оборвалось соединение при отправке (заказ мог дойти — перед повтором сверяемся с кошельком). таймаут ответа сюда не входит"""
-    if "API_BUSY" in str(e) or "already running" in str(e):
+    if isinstance(e, RateLimitError) or any(x in str(e) for x in ("API_BUSY", "already running", "RATE_LIMIT", "Too many requests")):
         return "busy"
     if isinstance(e, requests.exceptions.ConnectionError):
         return "conn"
@@ -2209,13 +2238,18 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 queued = fragment_client.buy_stars(wait=False, **buy_kwargs)
             except ImportError:
                 return fragment_client.buy_stars(**buy_kwargs)
-            delay, deadline = 0.3, time.time() + fragment_client.poll_timeout
+            # заказ уже в очереди fragment: что бы ни ответил опрос статуса (лимит запросов, сбой сети), покупку бросать нельзя —
+            # она выполнится и спишет TON. поэтому любая ошибка опроса = подождать и спросить снова, до общего таймаута
+            delay, deadline = 1.0, time.time() + fragment_client.poll_timeout
             while time.time() < deadline:
                 try:
                     st = fragment_client.get_status(queued.request_id)
-                except (requests.exceptions.RequestException, FragmentServiceError, InvalidResponseError) as pe:
+                except Exception as pe:
+                    limited = isinstance(pe, RateLimitError)
                     logging.warning(f"fragment get_status {queued.request_id}: {pe} — покупка в очереди, продолжаем опрос")
-                    time.sleep(2)
+                    time.sleep(6 if limited else 2.5)
+                    if limited:
+                        delay = 3.0
                     continue
                 if st.status == QueueStatus.COMPLETED:
                     return fragment_client._purchase_result_from_dict(st.result or {})
@@ -2224,7 +2258,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 if st.status == QueueStatus.TIMEOUT:
                     break
                 time.sleep(delay)
-                delay = min(delay * 1.25, 1.0)
+                delay = min(delay * 1.25, 3.0 if delay >= 3.0 else 2.0)
             raise QueueTimeoutError(f"Polling timed out: {queued.request_id}", 408, "TIMEOUT")
 
         result = await asyncio.to_thread(_buy)
