@@ -164,5 +164,39 @@ async def main():
     check("кэш настроек: запись через db_query видна сразу, а не через 2 с", a == "a" and B._setting("cache_probe") == "b")
     B._set_setting("cache_probe", "c"); check("_set_setting тоже сбрасывает кэш", B._setting("cache_probe") == "c")
     check("отсутствующий ключ → default", B._setting("нет_такого_ключа", "def") == "def")
+
+    print("\n=== 5. настройки профиля в мини-аппе (быстрая покупка, оповещение о цене, пополнение)")
+    class PReq(dict):
+        def __init__(self, uid, payload=None): super().__init__(user={"id": uid, "username": "tester", "first_name": "T"}); self._p = payload or {}; self.query = {}; self.match_info = {}
+        async def json(self): return self._p
+    async def call(fn, uid, payload=None): return json.loads((await fn(PReq(uid, payload))).text)
+    P = USER + 5000
+    B.db_query("INSERT OR IGNORE INTO users (user_id, username) VALUES (?, 'ptest')", (P,), commit=True)
+    B.db_query("UPDATE users SET fast_buy = 0 WHERE user_id = ?", (P,), commit=True)
+    r = await call(W.profile, P)
+    check("профиль отдает fast_buy, alert, price_now, лимиты пополнения", r.get("fast_buy") is False and r.get("alert") is None and r.get("price_now", 0) > 0 and r.get("min_topup") and r.get("max_topup"), str({k: r.get(k) for k in ("fast_buy", "alert", "price_now", "min_topup")}))
+    r = await call(W.profile_fast_buy, P); check("быстрая покупка включается", r.get("fast_buy") is True and B.get_user(P)[11] == 1)
+    r = await call(W.profile_fast_buy, P); check("и выключается", r.get("fast_buy") is False and not B.get_user(P)[11])
+    now = r0 = (await call(W.profile, P))["price_now"]
+    r = await call(W.profile_alert, P, {"price": str(round(now * 0.97, 2)).replace(".", ",")})
+    check("оповещение о цене сохраняется (ниже текущей, запятая принимается)", r.get("alert") and B.get_price_alert(P) and abs(B.get_price_alert(P)[0] - r["alert"]) < 1e-9, str(r))
+    r = await call(W.profile_alert, P, {"price": str(now + 1)}); check("порог выше текущей цены — отказ, прежний порог остается", "error" in r and B.get_price_alert(P) is not None, str(r))
+    r = await call(W.profile_alert, P, {"price": "0.3"}); check("слишком низкая цена — отказ", "error" in r)
+    r = await call(W.profile_alert, P, {"price": "abc"}); check("не число — отказ", "error" in r)
+    r = await call(W.profile_alert, P, {"price": ""}); check("пустое значение выключает оповещение", r.get("alert") is None and B.get_price_alert(P) is None)
+    class Pay: id = "test-pay-1"; confirmation = type("C", (), {"confirmation_url": "https://pay.example/1"})()
+    made = []
+    async def _yoo(amount, desc, method="sbp", user_id=None): made.append((amount, method, user_id)); return Pay()
+    async def _sub_ok(uid): return True
+    async def _sub_no(uid): return False
+    B.create_yookassa_payment, B.check_subscription = _yoo, _sub_ok
+    r = await call(W.topup, P, {"amount": "10"}); check("пополнение меньше минимума — отказ, счет не создается", "error" in r and not made)
+    r = await call(W.topup, P, {"amount": str(B.MAX_TOPUP + 1)}); check("пополнение больше максимума — отказ", "error" in r and not made)
+    B.check_subscription = _sub_no
+    r = await call(W.topup, P, {"amount": "200"}); check("без подписки на канал — просит подписаться, счет не создается", r.get("need_sub") and not made)
+    B.check_subscription = _sub_ok
+    r = await call(W.topup, P, {"amount": "200"})
+    o = B.db_query("SELECT pay_type, status, amount_rub, chat_id, msg_id, via FROM orders WHERE payment_id = 'test-pay-1'", fetchone=True)
+    check("счет на пополнение: карта РФ, 200 ₽, ссылка в ответе, заказ topup/pending записан", r.get("pay_url") == "https://pay.example/1" and made == [(200, "bank_card", P)] and o == ("topup", "pending", 200.0, P, 0, "miniapp"), f"{r} {o}")
     print(f"\n=== ИТОГО автоматизация: провалов {len(fails)}" + (": " + "; ".join(fails) if fails else ""))
 asyncio.run(main())

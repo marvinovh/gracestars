@@ -769,9 +769,62 @@ async def profile(request):
         items.append({"title": f"{what} → {to}", "id": f"#{it['id']}" if it.get("id") else f"#T{it.get('tid')}", "sum": it["amount"],
                       "when": _when(it["ts"]), "st": st, "kind": it["kind"], "tx": it.get("tx")})
     streak = B.current_streak(uid)
-    return ok(first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
+    ub = B.get_user(uid)
+    al = B.get_price_alert(uid)
+    return ok(fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
+              min_topup=B.MIN_TOPUP, max_topup=B.MAX_TOPUP, first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)
+
+async def profile_fast_buy(request):
+    """переключатель «быстрая покупка» (как кнопка в профиле бота): включено — бот принимает число звезд сообщением и сразу выставляет счет"""
+    uid = uid_of(request)
+    ub = B.get_user(uid)
+    if not ub:
+        return err("нажмите /start в боте")
+    new = 0 if (len(ub) > 11 and ub[11]) else 1
+    qc("UPDATE users SET fast_buy = ? WHERE user_id = ?", (new, uid))
+    return ok(fast_buy=bool(new))
+
+async def profile_alert(request):
+    """оповещение о цене: тот же порог и те же проверки, что в боте. price пустой/0 — выключить"""
+    uid = uid_of(request)
+    data = await body(request)
+    raw = data.get("price")
+    if raw in (None, "", 0, "0"):
+        qc("DELETE FROM price_alerts WHERE user_id = ?", (uid,))
+        return ok(alert=None)
+    try:
+        thr = round(float(str(raw).replace(",", ".")), 2)
+    except ValueError:
+        return err("введите число, например 1,35")
+    cur = await B.effective_user_price(uid)
+    if thr <= 0.5:
+        return err("слишком низкая цена — такой цены не будет")
+    if thr >= cur:
+        return err(f"сейчас цена уже {cur:.2f} ₽ — введите значение ниже текущей, например {cur * 0.97:.2f}")
+    qc("INSERT OR REPLACE INTO price_alerts (user_id, threshold, armed, last_sent) VALUES (?, ?, 1, 0)", (uid, thr))
+    return ok(alert=thr)
+
+async def topup(request):
+    """пополнение баланса картой РФ (ЮKassa) — как «пополнить баланс» в профиле бота; зачисление делает общий опрос оплат"""
+    uid = uid_of(request)
+    data = await body(request)
+    amount = B.parse_int(str(data.get("amount", "")), B.MIN_TOPUP, B.MAX_TOPUP)
+    if amount is None:
+        return err(f"сумма должна быть от {B.MIN_TOPUP} до {B.MAX_TOPUP} ₽")
+    if not await B.check_subscription(uid):
+        B.create_sub_check(uid, 0, amount, "", "topup")
+        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+    B.pass_sub_check(uid)
+    try:
+        payment = await B.create_yookassa_payment(amount, "", "bank_card", user_id=uid)
+    except Exception as ex:
+        logging.error(f"webapp: не удалось создать счет на пополнение: {ex}")
+        return err("не удалось создать счет — попробуйте позже")
+    qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, via) VALUES (?, ?, ?, 0, '', 'topup', 'pending', ?, 0, ?, 0, 'bank_card', 'miniapp')",
+       (payment.id, uid, amount, int(time.time()), uid))
+    return ok(pay_url=payment.confirmation.confirmation_url, amount=amount)
 
 async def support_get(request):
     uid = uid_of(request)
@@ -1818,6 +1871,9 @@ def make_app() -> web.Application:
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
     r.add_get("/api/profile", U(profile))
+    r.add_post("/api/profile/fast_buy", U(profile_fast_buy))
+    r.add_post("/api/profile/alert", U(profile_alert))
+    r.add_post("/api/topup", U(topup))
     r.add_get("/api/referrals", U(referrals))
     r.add_get("/api/support", U(support_get))
     r.add_post("/api/support/message", U(support_send))

@@ -226,7 +226,9 @@ class DoneScreen extends Screen {
 }
 
 const ACH_ICON = {"bag": "<path d=\"M6 8h12l1 12H5z\"/><path d=\"M9 8V6a3 3 0 0 1 6 0v2\"/>", "star": "<path d=\"M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z\"/>", "people": "<circle cx=\"9\" cy=\"8.5\" r=\"3.5\"/><path d=\"M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5\"/><circle cx=\"17\" cy=\"9\" r=\"2.6\"/><path d=\"M17 14.5c2.3 0 4 1.4 4.6 4\"/>", "dice": "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"4\"/><circle cx=\"9\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"12\" cy=\"12\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"15\" cy=\"9\" r=\"1.1\" fill=\"currentColor\"/><circle cx=\"9\" cy=\"15\" r=\"1.1\" fill=\"currentColor\"/>", "shield": "<path d=\"M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z\"/><path d=\"M9 12l2 2 4-4\"/>", "crown": "<path d=\"M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z\"/>", "gift": "<rect x=\"3\" y=\"8\" width=\"18\" height=\"5\" rx=\"1.5\"/><path d=\"M12 8v13M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6\"/><path d=\"M7.5 8a2.5 2.5 0 0 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 0 1 0 5\"/>", "chat": "<path d=\"M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z\"/><path d=\"M8.5 11.5h7M8.5 14.5h4\"/>", "moon": "<path d=\"M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z\"/>", "coin": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M14.5 8.5h-3.2a1.8 1.8 0 0 0 0 3.6h1.4a1.8 1.8 0 0 1 0 3.6H9.5M12 7v1.5M12 15.7V17\"/>"};
+const GRAD_BG = 'linear-gradient(135deg, #FF8C27, #FCB825)';
 class ProfileScreen extends Screen {
+  constructor(p) { super(p); this.state = { allOrders: false }; }
   async load() { this.d = await api('/profile'); }
   /* подробности достижения: прогресс, приз, кнопка «забрать» когда выполнено */
   async showAch(a) {
@@ -244,6 +246,45 @@ class ProfileScreen extends Screen {
       App.schedule();
     } catch (e) { UI.err(e); }
   }
+  async toggleFast() {
+    UI.haptic('select');
+    const was = this.d.fast_buy; this.d.fast_buy = !was; App.schedule();   // сразу показываем, откатываем при ошибке
+    try { const r = await api('/profile/fast_buy', { body: {} }); this.d.fast_buy = r.fast_buy; UI.toast(r.fast_buy ? 'быстрая покупка включена' : 'быстрая покупка выключена'); }
+    catch (e) { this.d.fast_buy = was; UI.err(e); }
+    App.schedule();
+  }
+  async openAlert() {
+    const d = this.d, cur = d.alert;
+    const v = await UI.sheet({ title: 'Оповещение о цене', text: 'Напишу в бот, когда цена за 1 ⭐ упадёт до этого значения. Сейчас ' + F.num(d.price_now, 2) + ' ₽.' + (cur ? ' Установлено: ' + F.num(cur, 2) + ' ₽. Очистите поле и нажмите «сохранить», чтобы выключить.' : ''),
+      fields: [{ label: 'Цена за 1 ⭐, ₽', numeric: true, value: cur ? String(cur).replace('.', ',') : F.num(d.price_now * 0.97, 2), ph: 'например ' + F.num(d.price_now * 0.97, 2) }], action: 'Сохранить' });
+    if (!v) return;
+    try {
+      const r = await api('/profile/alert', { body: { price: String(v[0] || '').trim() } });
+      d.alert = r.alert; UI.haptic('success'); UI.toast(r.alert ? 'оповещу при цене ≤ ' + F.num(r.alert, 2) + ' ₽' : 'оповещение выключено');
+    } catch (e) { UI.err(e); }
+    App.schedule();
+  }
+  async openTopup() {
+    const d = this.d;
+    const v = await UI.sheet({ title: 'Пополнить баланс', text: 'Оплата картой РФ. Баланс пополнится автоматически сразу после оплаты, им можно платить за звёзды и premium.',
+      fields: [{ label: 'Сумма, ₽', numeric: true, value: '200', ph: 'от ' + d.min_topup + ' до ' + F.int(d.max_topup) }], action: 'Перейти к оплате' });
+    if (!v) return;
+    try {
+      const r = await api('/topup', { body: { amount: v[0] } });
+      if (r.need_sub) {
+        const go = await UI.sheet({ title: 'Подпишитесь на канал', text: 'Для пополнения нужна подписка на наш новостной канал. Подпишитесь и нажмите «пополнить» ещё раз.', action: 'Подписаться на канал' });
+        if (go) UI.open(r.channel_url);
+        return;
+      }
+      UI.open(r.pay_url);
+      UI.toast('после оплаты баланс пополнится сам');
+      const before = d.balance;
+      for (let i = 0; i < 40 && this.alive; i++) {   // ждем зачисления: карточка на экране сама обновится
+        await new Promise(res => setTimeout(res, 3000));
+        try { const p = await api('/profile'); if (p.balance > before + 0.001) { Object.assign(d, p); UI.haptic('success'); UI.toast('баланс пополнен на ' + F.money(p.balance - before) + ' ₽'); App.schedule(); break; } } catch (e) { }
+      }
+    } catch (e) { UI.err(e); }
+  }
   renderVals() {
     const self = this, d = this.d;
     const name = d.first_name || (d.username ? '@' + d.username : 'вы');
@@ -258,13 +299,18 @@ class ProfileScreen extends Screen {
       done: ['Доставлен', 'rgba(50,215,75,0.14)', '#4CE06A'], going: ['В пути', 'rgba(255,159,10,0.16)', '#FFB340'], wait: ['Ждёт оплаты', 'rgba(255,159,10,0.16)', '#FFB340'],
       unpaid: ['Не оплачен', 'rgba(142,142,147,0.14)', '#9A949E'], delay: ['Задержка', 'rgba(255,105,97,0.16)', '#FF8A84'],
     };
-    const orders = d.orders.map(o => {
+    const ORD_SHORT = 5, allOrders = !!(this.state && this.state.allOrders);
+    const orders = (allOrders ? d.orders : d.orders.slice(0, ORD_SHORT)).map(o => {
       const s = ST[o.st] || ST.done, red = o.st === 'delay';
       return { title: o.title, sub: o.id + ' · ' + F.money(o.sum) + ' ₽ · ' + o.when, badge: o.kind === 'topup' ? 'Пополнение' : s[0], badgeBg: o.kind === 'topup' ? 'rgba(50,215,75,0.14)' : s[1], badgeFg: o.kind === 'topup' ? '#4CE06A' : s[2],
         border: red ? 'rgba(255,105,97,0.25)' : 'rgba(255,255,255,0.06)', iconBg: red ? 'rgba(255,105,97,0.14)' : 'linear-gradient(140deg, rgba(255,140,39,0.3), rgba(252,184,37,0.1))',
         iconFill: red ? '#FF6961' : 'url(#gsg)', delay: red };
     });
     return {
+      moreOrders: d.orders.length > ORD_SHORT, moreText: allOrders ? 'Свернуть' : 'Показать все (' + d.orders.length + ')', toggleOrders() { UI.haptic('select'); self.setState({ allOrders: !allOrders }); },
+      fastOn: d.fast_buy ? 'true' : 'false', fastBg: d.fast_buy ? GRAD_BG : '#3A3540', fastKnob: d.fast_buy ? '22px' : '2px', toggleFast() { self.toggleFast(); },
+      alertSub: d.alert ? 'Напишу, когда цена за 1 ⭐ станет ≤ ' + F.num(d.alert, 2) + ' ₽ (сейчас ' + F.num(d.price_now, 2) + ' ₽)' : 'Выключено — нажмите, чтобы указать цену', alertFg: d.alert ? '#4CE06A' : '#9A949E', openAlert() { self.openAlert(); },
+      topupSub: 'Картой РФ · от ' + d.min_topup + ' до ' + F.int(d.max_topup) + ' ₽', openTopup() { self.openTopup(); },
       isAdmin: G.me && G.me.is_admin, initial: F.initial(name), avBg: avatarBg(G.me && G.me.id), photo: (TG && TG.initDataUnsafe && TG.initDataUnsafe.user && TG.initDataUnsafe.user.photo_url) || '', name, handle: d.username ? F.uname(d.username) : 'без @username',
       achs: (d.achievements || []).map((a, ai, arr) => {
         const st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
@@ -284,7 +330,7 @@ class ProfileScreen extends Screen {
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
-      orders, noOrders: !orders.length, ordersCount: orders.length + ' ' + F.plural(orders.length, 'заказ', 'заказа', 'заказов'),
+      orders, noOrders: !orders.length, ordersCount: d.orders.length + ' ' + F.plural(d.orders.length, 'заказ', 'заказа', 'заказов'),
       offerUrl: d.offer_url || '#', policyUrl: d.policy_url || '#',
       openSupport() { UI.haptic('select'); App.go('Support', {}); },
     };
