@@ -134,6 +134,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; justify-content: space-between; gap: 10px; padding: 11px 16px"><span style="color: #9A949E">Заработал за 30 дней</span><span>{{s.earned30}}</span></div>
 </div>
 <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<button type="button" style="grid-column: 1 / -1; min-height: 44px; padding: 6px 12px; border-radius: 14px; border: 0; background: {{riskBg}}; color: {{riskFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showRisk}}">{{riskText}}</button>
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showOrders}}">Заказы</button>
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showRefs}}">Рефералы</button>
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: rgba(255,140,39,0.16); color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{giveBalance}}">Выдать баланс</button>

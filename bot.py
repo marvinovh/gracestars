@@ -22,7 +22,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import BaseStorage, StorageKey, StateType
 import json
 import contextvars
-from collections import deque
+from collections import deque, defaultdict
+import hashlib, hmac
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
@@ -161,7 +162,7 @@ def parse_int(text: str | None, lo: int, hi: int):
     return v if lo <= v <= hi else None
 
 from aiogram import BaseMiddleware
-ADMIN_CB_PREFIXES = ("admin_", "promo_", "comp_", "fund_target_", "ucard_", "pb_", "cfg_", "fl_", "bc_filter_", "bc_btn_", "bc_style_", "bc_confirm")
+ADMIN_CB_PREFIXES = ("admin_", "rk_", "rh_", "promo_", "comp_", "fund_target_", "ucard_", "pb_", "cfg_", "fl_", "bc_filter_", "bc_btn_", "bc_style_", "bc_confirm")
 
 _anim_ctx = contextvars.ContextVar("anim_ctx", default=True)  # False — экран админки: без анимации
 
@@ -438,6 +439,14 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS competitors (handle TEXT PRIMARY KEY, price REAL, updated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS reminders (user_id INTEGER PRIMARY KEY, for_purchase_ts INTEGER, sent_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS suspicious_seen (user_id INTEGER PRIMARY KEY, flagged_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS balance_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, delta REAL, balance_after REAL, reason TEXT, meta TEXT, actor INTEGER, ts INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS balance_log_user ON balance_log (user_id, id)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS user_ips (user_id INTEGER, iph TEXT, first_ts INTEGER, last_ts INTEGER, hits INTEGER DEFAULT 1, PRIMARY KEY (user_id, iph))")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ref_holds (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, reason TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', decided_by INTEGER, decided_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS risk_marks (user_id INTEGER PRIMARY KEY, keys TEXT, by INTEGER, ts INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS risk_seen (user_id INTEGER, key TEXT, ts INTEGER, PRIMARY KEY (user_id, key))")
+    try: cursor.execute("ALTER TABLE users ADD COLUMN ref_frozen INTEGER DEFAULT 0")  # реферальные бонусы этому рефоводу придерживаются до решения админа
+    except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS live_home (chat_id INTEGER PRIMARY KEY, msg_id INTEGER, user_id INTEGER, is_admin INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, thread_id INTEGER, status TEXT DEFAULT 'open', created_at INTEGER, last_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets (thread_id)")
@@ -632,7 +641,15 @@ def update_user_stats(user_id: int, amount_rub: float, stars: int):
     if user_before and user_before[5]:
         bonus_pct = (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
         bonus = amount_rub * bonus_pct
-        db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bonus, user_before[5]), commit=True)
+        why = ref_hold_reason(user_before[5], user_id)
+        if why:   # спорный бонус не начисляем: ждет решения админа в «подозрительных» (вызывающим возвращаем 0 — рефоводу ничего не пишем)
+            db_query("INSERT INTO ref_holds (referrer_id, referee_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)", (user_before[5], user_id, bonus, why, int(time.time())), commit=True)
+            hid = db_query("SELECT MAX(id) FROM ref_holds", fetchone=True)[0]
+            _risk_cache["ts"] = 0
+            try: asyncio.get_running_loop().create_task(alert_ref_hold(hid))
+            except RuntimeError: pass
+            return user_before[5], 0
+        balance_change(user_before[5], bonus, "ref", f"покупка реферала {user_id}")
         db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)",
                  (user_before[5], user_id, bonus, int(time.time())), commit=True)
         return user_before[5], bonus
@@ -2534,9 +2551,9 @@ async def charge_balance_part(oid: int, user_id: int, paid_rub: float, bp: float
     оплаченную доплату зачисляем на баланс, заказ не выдаем и закрываем. True — можно выдавать"""
     u = get_user(user_id)
     if u and u[2] + 0.005 >= bp:
-        db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (bp, user_id), commit=True)
+        balance_change(user_id, -bp, "mix", f"заказ #{oid}")
         return True
-    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (paid_rub, user_id), commit=True)
+    balance_change(user_id, paid_rub, "refund", f"заказ #{oid}: доплата, на балансе не хватило части заказа")
     db_query("UPDATE orders SET resolved = 1, resolution = 'доплата: на балансе не хватило части заказа — оплата зачислена на баланс', "
              "delivery_status = 'failed', fail_reason = ? WHERE id = ?", (f"на балансе не хватило {bp:.2f} руб. — оплаченные {paid_rub:.2f} руб. зачислены на ваш баланс, оформите заказ заново", oid), commit=True)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
@@ -2585,7 +2602,8 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
         
         if pay_type == "topup":
             # реферальный бонус начисляется только с покупки звезд, не с пополнения
-            db_query("UPDATE users SET balance = balance + ?, total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, amount_rub, user_id), commit=True)
+            balance_change(user_id, amount_rub, "topup", f"заказ #{oid}")
+            db_query("UPDATE users SET total_spent = total_spent + ? WHERE user_id = ?", (amount_rub, user_id), commit=True)
                 
             await edit_or_send_screen(chat_id or user_id, msg_id, f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс успешно пополнен на {amount_rub} руб.!", kb)
             await log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> пользователь {user_id} ({buyer_uname}) пополнил баланс на {amount_rub} руб.", TOPIC_MAIN)
@@ -3194,7 +3212,7 @@ async def cmd_start(message: types.Message, state: FSMContext):
             apply_promo = True
             
             if p_type == 'balance':
-                db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (p_val, message.from_user.id), commit=True)
+                balance_change(message.from_user.id, p_val, "promo", promo_code)
                 promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! на баланс зачислено {p_val} руб.\n\n"
             elif p_type == 'discount':
                 db_query("UPDATE users SET discount = ?, discount_expires = NULL, discount_src = ? WHERE user_id = ?", (p_val, f"промокод {promo_code}", message.from_user.id), commit=True)
@@ -3830,9 +3848,10 @@ async def execute_internal_payment(callback: types.CallbackQuery, state: FSMCont
     track(callback.from_user.id, "invoice", "balance"); track(callback.from_user.id, "paid", "balance")
     remember_pay_method(callback.from_user.id, "internal")
     if flash_wins:
-        db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (data['final_price'], callback.from_user.id), commit=True)
+        balance_change(callback.from_user.id, -data['final_price'], "purchase", f"{data['amount']} ⭐ для {data['recipient']}")
     else:
-        db_query("UPDATE users SET balance = balance - ?, discount = 0 WHERE user_id = ?", (data['final_price'], callback.from_user.id), commit=True)
+        balance_change(callback.from_user.id, -data['final_price'], "purchase", f"{data['amount']} ⭐ для {data['recipient']}")
+        db_query("UPDATE users SET discount = 0 WHERE user_id = ?", (callback.from_user.id,), commit=True)
     
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     notice = asyncio.create_task(render_screen(callback, progress_text(order_what("stars", data['amount'], data['recipient']), 3, "оплата с баланса получена — отправляем", sending_note("stars")), kb))
@@ -3988,7 +4007,8 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         await render_screen(event, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды, и вернем деньги, если нет. напишите в поддержку, если вопрос не решится.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при оплате с баланса: {fail_info}. деньги списаны и НЕ возвращены — проверьте, дошли ли звезды, и верните вручную.", TOPIC_MAIN)
     else:
-        db_query("UPDATE users SET balance = balance + ?, discount = ?, discount_expires = ? WHERE user_id = ?", (price_rub, refund_discount, refund_discount_exp, buyer_id), commit=True)
+        balance_change(buyer_id, price_rub, "refund", f"сбой выдачи: {data['amount']} ⭐ для {data['recipient']}")
+        db_query("UPDATE users SET discount = ?, discount_expires = ? WHERE user_id = ?", (refund_discount, refund_discount_exp, buyer_id), commit=True)
         await render_screen(event, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены, но деньги ({price_rub:.2f} руб.) уже вернулись на ваш баланс — попробуйте позже.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment при оплате с баланса: {fail_info}.\nпричина: <code>{err_txt}</code>\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {price_rub:.2f} руб. автоматически возвращены на баланс.", TOPIC_MAIN)
     return False
@@ -4208,7 +4228,7 @@ async def execute_premium_delivery(event, data: dict, buyer_id: int, price: floa
         await render_screen(event, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, активировался ли premium, и вернем деньги, если нет. напишите в поддержку, если вопрос не решится.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при оплате premium с баланса: {PREMIUM_NAMES[months]} для {html.escape(recipient)} ({who}). деньги {price:.2f} руб. списаны и НЕ возвращены — проверьте и верните вручную.", TOPIC_MAIN)
         return
-    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (price, buyer_id), commit=True)
+    balance_change(buyer_id, price, "refund", f"сбой выдачи: premium {months} мес.")
     await render_screen(event, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. premium не активирован, но деньги ({price:.2f} руб.) уже вернулись на ваш баланс — попробуйте позже.", kb)
     await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи premium при оплате с баланса: {PREMIUM_NAMES[months]} для {html.escape(recipient)} ({who}).\nпричина: <code>{err}</code>\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {price:.2f} руб. автоматически возвращены на баланс.", TOPIC_MAIN)
 
@@ -4405,7 +4425,7 @@ async def premium_pay_balance(callback: types.CallbackQuery, state: FSMContext, 
     paid_ts = time.time()
     track(uid, "premium_paid", "balance")
     remember_pay_method(uid, "internal")
-    db_query("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid), commit=True)
+    balance_change(uid, -price, "purchase", f"premium {data['prem_months']} мес. для {data['prem_recipient']}")
     kb = _back_kb("start_menu", "в меню")
     notice = asyncio.create_task(render_screen(callback, progress_text(order_what("premium", data['prem_months'], data['prem_recipient']), 3, "оплата с баланса получена — подключаем premium", sending_note("premium")), kb))
     await state.clear()
@@ -4755,12 +4775,252 @@ async def admin_promo_stats(callback: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, text, kb)
 
-# --- подозрительные аккаунты ---
+# --- журнал баланса: каждое изменение баланса идет через balance_change и остается в balance_log с причиной ---
 
-SUSP_SCORE = 4  # спин = 1 балл, промокод = 2, выигранные звезды = +3
+BAL_REASONS = {"ref": "реферальный бонус", "ref_release": "придержанный рефбонус начислен", "purchase": "покупка с баланса", "mix": "часть заказа с баланса",
+               "refund": "возврат", "topup": "пополнение", "promo": "промокод", "reward": "награда за достижение", "admin": "изменено админом",
+               "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)"}
+
+def balance_change(user_id: int, delta: float, reason: str, meta: str = "", actor: int | None = None) -> float:
+    """единственный способ менять баланс: обновляет users.balance и пишет строку в журнал. возвращает новый баланс"""
+    delta = float(delta)
+    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (delta, user_id), commit=True)
+    row = db_query("SELECT balance FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    after = float(row[0] or 0) if row else 0.0
+    db_query("INSERT INTO balance_log (user_id, delta, balance_after, reason, meta, actor, ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (user_id, round(delta, 2), round(after, 2), reason, str(meta or "")[:200], actor, int(time.time())), commit=True)
+    return after
+
+def balance_log_start():
+    """один раз: фиксируем текущие балансы как точку отсчета журнала"""
+    if _setting("balance_log_started"):
+        return
+    now = int(time.time())
+    for uid, bal in db_query("SELECT user_id, balance FROM users WHERE ABS(COALESCE(balance, 0)) > 0.004", fetchall=True):
+        db_query("INSERT INTO balance_log (user_id, delta, balance_after, reason, meta, actor, ts) VALUES (?, ?, ?, 'open', '', NULL, ?)", (uid, round(bal, 2), round(bal, 2), now), commit=True)
+    _set_setting("balance_log_started", "1")
+
+def balance_history(user_id: int, limit: int = 15) -> list[dict]:
+    rows = db_query("SELECT delta, balance_after, reason, meta, actor, ts FROM balance_log WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit), fetchall=True)
+    return [{"delta": r[0], "after": r[1], "reason": BAL_REASONS.get(r[2], r[2]), "meta": r[3] or "", "actor": r[4], "ts": r[5]} for r in rows]
+
+def balance_drift() -> dict:
+    """пользователи, у которых баланс не сходится с журналом (изменен мимо бота): {uid: (баланс, по журналу)}"""
+    last = dict(db_query("SELECT user_id, balance_after FROM balance_log WHERE id IN (SELECT MAX(id) FROM balance_log GROUP BY user_id)", fetchall=True))
+    out = {}
+    for uid, bal in db_query("SELECT user_id, COALESCE(balance, 0) FROM users", fetchall=True):
+        exp = last.get(uid, 0.0)
+        if abs(bal - exp) > 0.02:
+            out[uid] = (bal, exp)
+    return out
+
+# --- связь аккаунтов по ip мини-аппа (храним не сам ip, а его хэш) ---
+
+IP_GROUP_MAX = 5     # с одного ip больше стольких аккаунтов — это общая сеть (мобильный оператор, офис), связью не считаем
+_ip_seen: dict = {}
+
+def ip_hash(ip: str) -> str:
+    return hmac.new(BOT_TOKEN.encode(), str(ip).encode(), hashlib.sha256).hexdigest()[:16]
+
+def note_user_ip(user_id: int, ip: str):
+    if not ip or ip in ("?", "127.0.0.1", "::1") or user_id in ADMIN_IDS:
+        return
+    now = time.time()
+    if now - _ip_seen.get((user_id, ip), 0) < 600:
+        return
+    if len(_ip_seen) > 5000:
+        _ip_seen.clear()
+    _ip_seen[(user_id, ip)] = now
+    db_query("INSERT INTO user_ips (user_id, iph, first_ts, last_ts, hits) VALUES (?, ?, ?, ?, 1) "
+             "ON CONFLICT(user_id, iph) DO UPDATE SET last_ts = excluded.last_ts, hits = hits + 1", (user_id, ip_hash(ip), int(now), int(now)), commit=True)
+
+def ip_groups() -> list[set]:
+    g = defaultdict(set)
+    for iph, uid in db_query("SELECT iph, user_id FROM user_ips", fetchall=True):
+        g[iph].add(uid)
+    return [s for s in g.values() if 2 <= len(s) <= IP_GROUP_MAX]
+
+# --- придержанные реферальные бонусы ---
+
+def _norm_un(u) -> str:
+    return str(u or "").strip().lstrip("@").lower()
+
+def ref_hold_reason(referrer_id: int, referee_id: int) -> str | None:
+    """почему бонус рефоводу за эту покупку не начисляем сразу, а оставляем на решение админа"""
+    r = db_query("SELECT username, COALESCE(ref_frozen, 0) FROM users WHERE user_id = ?", (referrer_id,), fetchone=True)
+    if not r:
+        return None
+    if r[1]:
+        return "бонусы рефовода заморожены"
+    last = db_query("SELECT recipient FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (referee_id,), fetchone=True)
+    if last and _norm_un(r[0]) and _norm_un(last[0]) == _norm_un(r[0]):
+        return "реферал купил звезды на аккаунт самого рефовода"
+    if any(referrer_id in g and referee_id in g for g in ip_groups()):
+        return "реферал и рефовод заходили в мини-апп с одного ip"
+    return None
+
+def ref_holds_of(user_id: int) -> list[dict]:
+    rows = db_query("SELECT id, referee_id, amount, reason, created_at FROM ref_holds WHERE referrer_id = ? AND status = 'pending' ORDER BY id", (user_id,), fetchall=True)
+    return [{"id": r[0], "referee": r[1], "referee_name": _uname((get_user(r[1]) or [0, None])[1]), "amount": r[2], "reason": r[3], "ts": r[4]} for r in rows]
+
+async def alert_ref_hold(hid: int):
+    h = db_query("SELECT referrer_id, referee_id, amount, reason FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
+    if not h:
+        return
+    rn, en = html.escape(_uname((get_user(h[0]) or [0, None])[1])), html.escape(_uname((get_user(h[1]) or [0, None])[1]))
+    await log_to_group(f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> @cakewatch <b>реферальный бонус придержан: {h[2]:.2f} руб.</b>\n\n"
+                       f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> рефовод: {rn} (<code>{h[0]}</code>)\n"
+                       f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {en} (<code>{h[1]}</code>)\n"
+                       f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> причина: {html.escape(h[3])}\n\n"
+                       "начислить или отклонить: админка → подозрительные → карточка рефовода.", TOPIC_MAIN)
+
+async def ref_hold_decide(hid: int, approve: bool, admin_id: int) -> str:
+    h = db_query("SELECT referrer_id, referee_id, amount, status FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
+    if not h or h[3] != "pending":
+        return "этот бонус уже обработан"
+    rid, eid, amount = h[0], h[1], h[2]
+    db_query("UPDATE ref_holds SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?", ("released" if approve else "rejected", admin_id, int(time.time()), hid), commit=True)
+    _risk_cache["ts"] = 0
+    if not approve:
+        await log_to_group(f"<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> админ {admin_id} отклонил придержанный рефбонус {amount:.2f} руб. рефоводу {rid} (покупка {eid}).", TOPIC_REF)
+        return f"бонус {amount:.2f} руб. отклонен"
+    after = balance_change(rid, amount, "ref_release", f"покупка реферала {eid}", admin_id)
+    db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)", (rid, eid, amount, int(time.time())), commit=True)
+    try: await bot.send_message(rid, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(eid, (get_user(eid) or [None, None])[1])} купил звезды! вам начислено <b>{amount:.2f} руб.</b> на баланс.")
+    except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> админ {admin_id} начислил придержанный рефбонус {amount:.2f} руб. юзеру id: {rid}. баланс: {after:.2f} руб.", TOPIC_REF)
+    return f"бонус {amount:.2f} руб. начислен"
+
+# --- подозрительные аккаунты: оценка риска по нескольким признакам, у каждого признака — причина словами ---
+
+RISK_LIST = 3     # от стольких баллов аккаунт попадает в список «подозрительные»
+RISK_ALERT = 5    # от стольких — алерт в инфо (один раз на каждую новую причину)
+_risk_cache = {"ts": 0.0, "data": {}}
+
+def risk_cleared_keys(user_id: int) -> set:
+    r = db_query("SELECT keys FROM risk_marks WHERE user_id = ?", (user_id,), fetchone=True)
+    try:
+        return set(json.loads(r[0])) if r and r[0] else set()
+    except Exception:
+        return set()
+
+def risk_scan(force: bool = False) -> dict:
+    """{uid: {id, name, score, level, reasons: [(ключ, баллы, текст)], linked: [uid], frozen, holds}} — только аккаунты с непогашенными причинами"""
+    if not force and time.time() - _risk_cache["ts"] < 60:
+        return _risk_cache["data"]
+    users = {r[0]: r for r in db_query("SELECT user_id, username, referrer_id, COALESCE(orders_count, 0), COALESCE(created_at, 0), COALESCE(blocked, 0), COALESCE(ref_frozen, 0) FROM users", fetchall=True)}
+    cleared = {r[0]: set(json.loads(r[1] or "[]")) for r in db_query("SELECT user_id, keys FROM risk_marks", fetchall=True)}
+    name = lambda uid: _uname(users[uid][1]) if uid in users else str(uid)
+    raw: dict = {}
+
+    def add(uid, key, pts, text, linked=()):
+        if uid in ADMIN_IDS or uid not in users or key in cleared.get(uid, ()):
+            return
+        r = raw.setdefault(uid, {"reasons": [], "linked": set()})
+        if all(k != key for k, _, _ in r["reasons"]):
+            r["reasons"].append((key, pts, text))
+        r["linked"].update(x for x in linked if x != uid)
+
+    by_user = defaultdict(list)
+    for uid, rc, ts in db_query("SELECT user_id, recipient, created_at FROM transactions ORDER BY id", fetchall=True):
+        by_user[uid].append((rc, ts))
+    groups = ip_groups()
+    linked_ip = defaultdict(set)
+    for g in groups:
+        for a in g:
+            linked_ip[a] |= g - {a}
+
+    kids = defaultdict(list)
+    for uid, u in users.items():
+        if u[2]:
+            kids[u[2]].append(uid)
+    for rid, ks in kids.items():
+        if rid not in users:
+            continue
+        rname = _norm_un(users[rid][1])
+        rcpt, buyers, fast = defaultdict(set), 0, 0
+        for k in ks:
+            if k in linked_ip.get(rid, ()):
+                add(rid, f"ip_ref:{k}", 4, f"реферал {name(k)} заходил в мини-апп с того же ip, что и рефовод", (k,))
+                add(k, f"ip_ref_to:{rid}", 4, f"заходил в мини-апп с того же ip, что и его рефовод {name(rid)}", (rid,))
+            t = by_user.get(k)
+            if not t:
+                continue
+            buyers += 1
+            if users[k][4] and t[0][1] - users[k][4] < 600:
+                fast += 1
+            for rc, _ in t:
+                n = _norm_un(rc)
+                if not n:
+                    continue
+                if rname and n == rname:
+                    add(rid, f"self_ref:{k}", 5, f"реферал {name(k)} купил звезды на аккаунт самого рефовода", (k,))
+                    add(k, f"self_ref_to:{rid}", 5, f"купил звезды на аккаунт своего рефовода {name(rid)}", (rid,))
+                elif n != _norm_un(users[k][1]):
+                    rcpt[n].add(k)
+        for n, who in rcpt.items():
+            if len(who) >= 2:
+                add(rid, f"shared_rcpt:{n}", 3 if len(who) == 2 else 4, f"рефералов, купивших на один и тот же чужой аккаунт @{n}: {len(who)} ({', '.join(name(x) for x in sorted(who)[:4])})", who)
+        if buyers >= 3 and fast / buyers >= 0.6:
+            add(rid, "fast_ref", 2, f"{fast} из {buyers} купивших рефералов купили в первые 10 минут после регистрации")
+
+    promo_users = defaultdict(set)
+    for code, uid in db_query("SELECT code, user_id FROM promo_uses", fetchall=True):
+        promo_users[code].add(uid)
+    for g in groups:
+        for code, who in promo_users.items():
+            both = g & who
+            if len(both) >= 2:
+                for uid in both:
+                    add(uid, f"promo_ring:{code}", 2 if len(both) == 2 else 3, f"промокод {code} активировали {len(both)} аккаунта с одного ip", both)
+        once = {u for u in g if u in users and users[u][3] == 1}
+        if len(once) >= 3:
+            for uid in once:
+                add(uid, "gift_farm", 3, f"{len(once)} аккаунта с одного ip, у каждого ровно одна покупка (подарок за первую покупку)", once)
+
+    for uid, (bal, exp) in balance_drift().items():
+        add(uid, f"bal_drift:{bal:.0f}", 5, f"баланс {bal:.2f} руб. не сходится с журналом ({exp:.2f} руб.) — изменен мимо бота")
+
+    holds = dict(db_query("SELECT referrer_id, COUNT(*) FROM ref_holds WHERE status = 'pending' GROUP BY referrer_id", fetchall=True))
+    out = {}
+    for uid, r in raw.items():
+        score = sum(p for _, p, _ in r["reasons"])
+        out[uid] = {"id": uid, "name": users[uid][1], "score": score, "level": "high" if score >= RISK_ALERT else "mid" if score >= RISK_LIST else "low",
+                    "reasons": sorted(r["reasons"], key=lambda x: -x[1]), "linked": sorted(r["linked"]), "frozen": bool(users[uid][6]), "blocked": bool(users[uid][5]), "holds": holds.get(uid, 0)}
+    for uid, n in holds.items():   # придержанный бонус — повод показать рефовода, даже если причин больше нет
+        if uid in users and uid not in out:
+            out[uid] = {"id": uid, "name": users[uid][1], "score": RISK_LIST, "level": "mid", "reasons": [], "linked": [], "frozen": bool(users[uid][6]), "blocked": bool(users[uid][5]), "holds": n}
+    _risk_cache["ts"], _risk_cache["data"] = time.time(), out
+    return out
+
+def risk_of(user_id: int) -> dict:
+    u = db_query("SELECT username, COALESCE(ref_frozen, 0), COALESCE(blocked, 0) FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    r = risk_scan().get(user_id)
+    base = {"id": user_id, "name": u[0] if u else None, "score": 0, "level": "none", "reasons": [], "linked": [], "frozen": bool(u[1]) if u else False, "blocked": bool(u[2]) if u else False, "holds": 0}
+    return dict(base, **r) if r else base
 
 def find_suspicious() -> list[dict]:
-    """аккаунты, которые только забирают рулетку/промокоды и ничего не покупают"""
+    """аккаунты для списка «подозрительные»: набрали RISK_LIST баллов (или ждут решения по придержанному бонусу) и не заблокированы"""
+    return sorted((r for r in risk_scan().values() if (r["score"] >= RISK_LIST or r["holds"]) and not r["blocked"]), key=lambda x: (-x["score"], x["id"]))
+
+def risk_clear(user_id: int, admin_id: int):
+    """«всё чисто»: текущие причины гасятся (новые причины снова поднимут аккаунт); расхождение баланса принимается в журнал"""
+    r = risk_scan(True).get(user_id)
+    keys = risk_cleared_keys(user_id) | ({k for k, _, _ in r["reasons"]} if r else set())
+    db_query("INSERT OR REPLACE INTO risk_marks (user_id, keys, by, ts) VALUES (?, ?, ?, ?)", (user_id, json.dumps(sorted(keys)), admin_id, int(time.time())), commit=True)
+    d = balance_drift().get(user_id)
+    if d:
+        db_query("INSERT INTO balance_log (user_id, delta, balance_after, reason, meta, actor, ts) VALUES (?, ?, ?, 'fix', '', ?, ?)", (user_id, round(d[0] - d[1], 2), round(d[0], 2), admin_id, int(time.time())), commit=True)
+    _risk_cache["ts"] = 0
+
+def risk_freeze(user_id: int, on: bool):
+    db_query("UPDATE users SET ref_frozen = ? WHERE user_id = ?", (1 if on else 0, user_id), commit=True)
+    _risk_cache["ts"] = 0
+
+FREEBIE_SCORE = 4  # спин = 1 балл, промокод = 2, выигранные звезды = +3
+
+def find_freebie_hunters() -> list[dict]:
+    """тихий список: только забирают рулетку/промокоды и ничего не покупают. денег на них не теряем — в алерты не идут"""
     out = []
     now = int(time.time())
     for uid, uname, created in db_query("SELECT user_id, username, created_at FROM users WHERE orders_count = 0 AND total_spent = 0 AND balance <= 0", fetchall=True):
@@ -4770,36 +5030,138 @@ def find_suspicious() -> list[dict]:
         promos = db_query("SELECT COUNT(*) FROM promo_uses WHERE user_id = ?", (uid,), fetchone=True)[0]
         won = db_query("SELECT COALESCE(SUM(prize_val), 0) FROM roulette_history WHERE user_id = ? AND prize_type = 'stars'", (uid,), fetchone=True)[0]
         score = spins + 2 * promos + (3 if won > 0 else 0)
-        if score >= SUSP_SCORE:
+        if score >= FREEBIE_SCORE:
             out.append({"id": uid, "name": uname, "spins": spins, "promos": promos, "won": won, "score": score, "age": (now - (created or now)) // 86400})
     out.sort(key=lambda x: -x["score"])
     return out
 
-async def suspicious_scheduler():
+async def risk_scheduler():
+    """раз в 10 минут пересчитывает риск; по аккаунтам с RISK_ALERT баллов шлет в инфо алерт — один раз на каждую новую причину"""
+    await asyncio.sleep(90)
     while True:
-        await asyncio.sleep(3600)
         try:
-            for u in find_suspicious():
-                if db_query("SELECT 1 FROM suspicious_seen WHERE user_id = ?", (u["id"],), fetchone=True):
+            for r in risk_scan(True).values():
+                if r["score"] < RISK_ALERT or r["blocked"]:
                     continue
-                db_query("INSERT INTO suspicious_seen (user_id, flagged_at) VALUES (?, ?)", (u["id"], int(time.time())), commit=True)
+                seen = {x[0] for x in db_query("SELECT key FROM risk_seen WHERE user_id = ?", (r["id"],), fetchall=True)}
+                fresh = [(k, p, t) for k, p, t in r["reasons"] if k not in seen]
+                if not fresh:
+                    continue
+                for k, _, _ in r["reasons"]:
+                    db_query("INSERT OR IGNORE INTO risk_seen (user_id, key, ts) VALUES (?, ?, ?)", (r["id"], k, int(time.time())), commit=True)
                 await log_to_group(
-                    f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> <b>подозрительный аккаунт</b>\n\n"
-                    f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> id: <code>{u['id']}</code> ({html.escape(str(u['name'] or 'без юзернейма'))})\n"
-                    f"только забирает бонусы: спинов {u['spins']}, промокодов {u['promos']}, выиграно {u['won']} ⭐, покупок 0, возраст {u['age']} дн.", TOPIC_MAIN)
+                    f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> @cakewatch <b>подозрительный аккаунт</b> · риск {r['score']}\n\n"
+                    f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> {html.escape(_uname(r['name']))} (<code>{r['id']}</code>)\n"
+                    + "\n".join(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> {html.escape(t)}" for _, _, t in fresh)
+                    + "\n\nразобрать: админка → подозрительные.", TOPIC_MAIN)
         except Exception as e:
-            logging.error(f"suspicious_scheduler error: {e}")
+            logging.error(f"risk_scheduler error: {e}")
+        await asyncio.sleep(600)
+
+def _risk_card(user_id: int) -> tuple[str, "InlineKeyboardMarkup"]:
+    r = risk_of(user_id)
+    u = get_user(user_id)
+    holds = ref_holds_of(user_id)
+    lvl = {"high": "высокий", "mid": "средний", "low": "низкий", "none": "причин нет"}[r["level"]]
+    L = [f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> <b>{html.escape(_uname(r['name']))}</b> (<code>{user_id}</code>)",
+         f"риск: <b>{lvl}</b>" + (f" · {r['score']} б." if r["score"] else "") + (" · бонусы заморожены" if r["frozen"] else "") + (" · заблокирован" if r["blocked"] else ""),
+         f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс: {(u[2] if u else 0):.2f} руб. · заказов: {(u[3] if u else 0)}"]
+    if r["reasons"]:
+        L.append("\n<b>за что помечен:</b>")
+        L += [f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> {html.escape(t)} (+{p})" for _, p, t in r["reasons"]]
+    if r["linked"]:
+        L.append("\n<b>связанные аккаунты:</b> " + ", ".join(f"{html.escape(_uname((get_user(x) or [0, None])[1]))} (<code>{x}</code>)" for x in r["linked"][:8]))
+    if holds:
+        L.append("\n<b>придержанные бонусы:</b>")
+        L += [f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> {h['amount']:.2f} руб. за покупку {html.escape(h['referee_name'])} — {html.escape(h['reason'])}" for h in holds]
+    rows = [[InlineKeyboardButton(text=f"начислить {h['amount']:.2f}", callback_data=f"rh_ok_{h['id']}", style="success", icon_custom_emoji_id="5323615283401763691"),
+             InlineKeyboardButton(text="отклонить", callback_data=f"rh_no_{h['id']}", icon_custom_emoji_id="5323469821449382474")] for h in holds[:4]]
+    rows.append([InlineKeyboardButton(text="всё чисто", callback_data=f"rk_ok_{user_id}", icon_custom_emoji_id="5323615283401763691"),
+                 InlineKeyboardButton(text="разморозить бонусы" if r["frozen"] else "заморозить бонусы", callback_data=f"rk_fz_{user_id}", icon_custom_emoji_id="5323524165670578490")])
+    if not r["blocked"]:
+        rows.append([InlineKeyboardButton(text="заблокировать", callback_data=f"rk_bl_{user_id}", style="danger", icon_custom_emoji_id="5323510593573923702")])
+    rows.append([InlineKeyboardButton(text="журнал баланса", callback_data=f"rk_bal_{user_id}", icon_custom_emoji_id="5323785381286554819"),
+                 InlineKeyboardButton(text="карточка", callback_data=f"ucard_{user_id}", icon_custom_emoji_id="5323623654293023163")])
+    rows.append([InlineKeyboardButton(text="к списку", callback_data="admin_suspicious", icon_custom_emoji_id="5323458882167676451")])
+    return "\n".join(L), InlineKeyboardMarkup(inline_keyboard=rows)
 
 @dp.callback_query(F.data == "admin_suspicious")
 async def admin_suspicious(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS:
         return await callback.answer("нет доступа", show_alert=True)
-    items = find_suspicious()[:25]
-    lines = [f"<code>{u['id']}</code> {html.escape(str(u['name'] or '—'))}: спинов {u['spins']}, промо {u['promos']}, выиграно {u['won']} ⭐, {u['age']} дн." for u in items]
+    items = find_suspicious()[:12]
+    rows = [[InlineKeyboardButton(text=f"{_uname(u['name'])[:18]} · риск {u['score']}" + (f" · бонусов ждет {u['holds']}" if u["holds"] else ""), callback_data=f"rk_{u['id']}",
+                                  **({"style": "danger"} if u["level"] == "high" else {}))] for u in items]
+    free = len(find_freebie_hunters())
+    rows.append([InlineKeyboardButton(text=f"халявщики рулетки ({free})", callback_data="admin_freebies", icon_custom_emoji_id="5323561935612980423")])
+    rows.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
     text = ("<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> <b>подозрительные аккаунты</b>\n"
-            "<i>берут рулетку и промокоды, но ничего не покупают</i>\n\n"
+            "<i>рефералка «сам себе», связанные аккаунты, баланс мимо журнала</i>\n\n"
+            + (f"требуют внимания: <b>{len(items)}</b>. нажмите на аккаунт — причины и действия." if items else "сейчас никого: признаков накрутки нет."))
+    await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data == "admin_freebies")
+async def admin_freebies(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    items = find_freebie_hunters()[:25]
+    lines = [f"<code>{u['id']}</code> {html.escape(str(u['name'] or '—'))}: спинов {u['spins']}, промо {u['promos']}, выиграно {u['won']} ⭐, {u['age']} дн." for u in items]
+    text = ("<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>халявщики рулетки</b>\n"
+            "<i>крутят рулетку и вводят промокоды, но ничего не покупают. без покупок рулетка дает только скидки — денег на них не теряем</i>\n\n"
             + ("\n".join(lines) if lines else "таких аккаунтов нет."))
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data="admin_suspicious", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.regexp(r"^rk_\d+$"))
+async def risk_card_open(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    text, kb = _risk_card(int(callback.data.split("_")[1]))
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.regexp(r"^rk_(ok|fz|bl)_\d+$"))
+async def risk_card_action(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    _, act, uid = callback.data.split("_"); uid = int(uid)
+    admin = callback.from_user.id
+    name = html.escape(_uname((get_user(uid) or [0, None])[1]))
+    if act == "ok":
+        risk_clear(uid, admin)
+        await callback.answer("отмечено: всё чисто. новые причины снова поднимут аккаунт в список", show_alert=True)
+        await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} снял подозрения с {name} (<code>{uid}</code>).", TOPIC_MAIN)
+    elif act == "fz":
+        on = not risk_of(uid)["frozen"]
+        risk_freeze(uid, on)
+        await callback.answer("бонусы заморожены: новые реферальные начисления будут ждать вашего решения" if on else "бонусы разморожены", show_alert=True)
+        await log_to_group(f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> админ {admin} {'заморозил' if on else 'разморозил'} реферальные бонусы {name} (<code>{uid}</code>).", TOPIC_MAIN)
+    else:
+        why = "; ".join(t for _, _, t in risk_of(uid)["reasons"])[:200] or "подозрительная активность"
+        db_query("UPDATE users SET blocked = 1, block_reason = ?, blocked_at = ? WHERE user_id = ?", (why, int(time.time()), uid), commit=True)
+        _risk_cache["ts"] = 0
+        live_home.pop(uid, None)
+        await callback.answer("пользователь заблокирован", show_alert=True)
+        await log_to_group(f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> админ {admin} заблокировал {name} (<code>{uid}</code>): {html.escape(why)}", TOPIC_MAIN)
+    text, kb = _risk_card(uid)
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.regexp(r"^rk_bal_\d+$"))
+async def risk_card_balance(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    rows = balance_history(uid, 20)
+    lines = [f"{_fmt_dt(r['ts'])[:16]} · <b>{r['delta']:+.2f}</b> → {r['after']:.2f} · {html.escape(r['reason'])}" + (f" ({html.escape(r['meta'])})" if r["meta"] else "") for r in rows]
+    text = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>журнал баланса</b> <code>{uid}</code>\n<i>последние операции, новые сверху</i>\n\n"
+            + ("\n".join(lines) if lines else "операций нет: журнал ведется с 12.10.2026, баланс с тех пор не менялся."))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data=f"rk_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    await render_screen(callback, text, kb)
+
+@dp.callback_query(F.data.regexp(r"^rh_(ok|no)_\d+$"))
+async def ref_hold_action(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    _, act, hid = callback.data.split("_"); hid = int(hid)
+    h = db_query("SELECT referrer_id FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
+    if not h: return await callback.answer("не найдено", show_alert=True)
+    await callback.answer(await ref_hold_decide(hid, act == "ok", callback.from_user.id), show_alert=True)
+    text, kb = _risk_card(h[0])
     await render_screen(callback, text, kb)
 
 # --- конкуренты (цены: автоматически из scraper-контейнера, запасной вариант — вручную) ---
@@ -5844,7 +6206,7 @@ async def pb_refund_do(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
-    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (o["amount"], o["user_id"]), commit=True)
+    balance_change(o["user_id"], o["amount"], "refund", f"заказ #{oid}", callback.from_user.id)
     db_query("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"возврат на баланс админом {callback.from_user.id}", oid), commit=True)
     try: await bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} звезды выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
     except Exception: pass
@@ -6660,7 +7022,7 @@ async def admin_add_balance_amount_step(message: types.Message, state: FSMContex
     data = await state.get_data()
     target_id = data['add_balance_target']
     
-    db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, target_id), commit=True)
+    balance_change(target_id, amount, "admin", "", message.from_user.id)
     
     user = get_user(target_id)
     new_balance = user[2]
@@ -8038,7 +8400,8 @@ async def main():
         logging.error(f"мини-апп api не запустился: {e}")
     asyncio.create_task(funnel_nudge_scheduler())
     asyncio.create_task(price_alert_scheduler())
-    asyncio.create_task(suspicious_scheduler())
+    balance_log_start()
+    asyncio.create_task(risk_scheduler())
     asyncio.create_task(abandoned_invoice_reminder_scheduler())
     asyncio.create_task(daily_stats_scheduler())
     asyncio.create_task(price_update_scheduler())

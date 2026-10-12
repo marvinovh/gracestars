@@ -251,8 +251,40 @@ async function showUserRefs(uid) {
   const rows = r.rows.map(x => `<a href="User.dc.html?id=${x.id}" style="min-height:52px;display:flex;align-items:center;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;color:#fff;text-decoration:none"><span style="position:relative;overflow:hidden;width:36px;height:36px;border-radius:18px;background:${avatarBg(x.id)};color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">${F.esc(F.initial(x.name))}<img src="${F.esc(x.av)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-weight:700">${F.esc(x.name)}</span><span style="font-size:12px;color:#9A949E">${x.orders} зак. · ${F.int(x.stars)} ★</span></span><span style="font-size:13px;color:#FFC46B;font-weight:700">≈ ${F.money(x.income)} ₽</span></a>`).join('');
   UI.sheet({ title: 'Рефералы', html: `<div>${rows || '<div style="color:#9A949E;font-size:14px;text-align:center;padding:20px">рефералов нет</div>'}</div>`, onMount(bg, close) { bg.addEventListener('click', e => { if (e.target.closest('a[href]')) close(null); }); } });
 }
+// шторка «риск»: за что помечен, связанные аккаунты, придержанные бонусы, журнал баланса и действия (общая для мини-аппа и десктопа)
+function showUserRisk(u, reload) {
+  const r = u.risk || { reasons: [], linked: [], holds: [], ledger: [] };
+  const sec = t => `<div style="font-size:12px;font-weight:700;color:#9A949E;text-transform:none;margin:14px 0 6px">${F.esc(t)}</div>`;
+  const row = (a, b, c) => `<div style="display:flex;align-items:baseline;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0">${a}</span><span style="flex:none;font-weight:700;color:${c || '#FFFFFF'};white-space:nowrap">${b}</span></div>`;
+  const btn = (act, text, bg, fg, extra) => `<button type="button" data-act="${act}" ${extra || ''} style="flex:1;min-width:0;height:44px;border-radius:14px;border:0;background:${bg};color:${fg};font-family:inherit;font-size:14px;font-weight:700;cursor:pointer">${F.esc(text)}</button>`;
+  const lvl = { high: 'высокий', mid: 'средний', low: 'низкий', none: 'причин нет' }[r.level] || 'причин нет';
+  let h = `<div><div style="font-size:15px;line-height:1.45">Риск: <b style="color:${r.level === 'high' ? '#FF8A84' : r.level === 'mid' ? '#FFC46B' : '#4CE06A'}">${lvl}</b>${r.score ? ' · ' + r.score + ' б.' : ''}${r.frozen ? ' · бонусы заморожены' : ''}</div>`;
+  if (r.reasons.length) h += sec('За что помечен') + r.reasons.map(x => row(F.esc(x.text), '+' + x.pts, '#FFC46B')).join('');
+  if (r.linked.length) h += sec('Связанные аккаунты') + r.linked.map(x => `<a href="User.dc.html?id=${x.id}" data-uid="${x.id}" style="display:flex;justify-content:space-between;gap:10px;padding:9px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;color:#fff;text-decoration:none"><span>${F.esc(x.name)}</span><span style="color:#9A949E">${x.id}</span></a>`).join('');
+  if (r.holds.length) h += sec('Придержанные бонусы') + r.holds.map(x => `<div style="padding:10px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);display:flex;flex-direction:column;gap:8px"><div style="font-size:14px;line-height:1.4"><b>${F.money(x.amount)} ₽</b> за покупку ${F.esc(x.referee)}<br><span style="color:#9A949E">${F.esc(x.reason)}</span></div><div style="display:flex;gap:8px">${btn('hold_ok', 'Начислить', 'rgba(50,215,75,0.16)', '#4CE06A', 'data-id="' + x.id + '"')}${btn('hold_no', 'Отклонить', '#221F26', '#C9C3CC', 'data-id="' + x.id + '"')}</div></div>`).join('');
+  h += sec('Журнал баланса') + (r.ledger.length ? r.ledger.map(x => row(`${F.esc(x.reason)}${x.meta ? ' <span style="color:#9A949E">· ' + F.esc(x.meta) + '</span>' : ''}<br><span style="color:#9A949E;font-size:12px">${F.time(x.ts)} · стало ${F.money(x.after)} ₽</span>`, (x.delta > 0 ? '+' : '') + F.money(x.delta) + ' ₽', x.delta > 0 ? '#4CE06A' : '#FF8A84')).join('') : '<div style="color:#9A949E;font-size:14px;padding:6px 2px">операций нет — журнал ведётся с 12.10.2026</div>');
+  h += `<div style="display:flex;gap:8px;margin-top:16px">${btn('risk_clear', 'Всё чисто', 'rgba(50,215,75,0.16)', '#4CE06A')}${btn('ref_freeze', r.frozen ? 'Разморозить бонусы' : 'Заморозить бонусы', 'rgba(255,140,39,0.16)', '#FFC46B')}</div></div>`;
+  UI.sheet({ title: 'Риск · ' + u.name, html: h, onMount(bg, close) {
+    bg.addEventListener('click', async e => {
+      if (e.target.closest('a[href]')) { close(null); return; }   // переход на карточку связанного аккаунта делает роутер, как в «рефералах»
+      const b = e.target.closest('button[data-act]'); if (!b || b.disabled) return;
+      b.disabled = true; b.style.opacity = '0.6';
+      const act = b.dataset.act;
+      let res;
+      if (act === 'hold_ok' || act === 'hold_no') res = await userAction(u.id, 'hold', { id: Number(b.dataset.id), ok: act === 'hold_ok' }, act === 'hold_ok' ? 'бонус начислен' : 'бонус отклонён');
+      else if (act === 'risk_clear') res = await userAction(u.id, 'risk_clear', {}, 'отмечено: всё чисто');
+      else res = await userAction(u.id, 'ref_freeze', {}, r.frozen ? 'бонусы разморожены' : 'бонусы заморожены');
+      close(); if (res) reload();
+    });
+  } });
+}
 function userCardActions(self, u, reload) {
+  const rk = u.risk || { level: 'none', score: 0, holds: [], reasons: [] };
   return {
+    riskText: (rk.level === 'high' ? 'Риск высокий' : rk.level === 'mid' ? 'Риск средний' : 'Риск и журнал баланса') + (rk.score ? ' · ' + rk.score + ' б.' : '') + (rk.holds.length ? ' · бонусов ждёт ' + rk.holds.length : '') + (rk.frozen ? ' · заморожен' : ''),
+    riskBg: rk.level === 'high' ? 'rgba(255,105,97,0.14)' : rk.level === 'mid' || rk.holds.length ? 'rgba(255,140,39,0.16)' : '#141217',
+    riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
+    showRisk() { showUserRisk(u, reload); },
     showOrders() { showUserOrders(u.id).catch(UI.err); },
     showRefs() { showUserRefs(u.id).catch(UI.err); },
     async giveBalance() {

@@ -114,6 +114,7 @@ def need_user(handler):
         if not u:
             return err("unauthorized", 401)
         request["user"], request["admin"] = u, adm
+        B.note_user_ip(int(u["id"]), client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
         if B.block_reason(int(u["id"])) is not None:
             return err("blocked", 403)
         # первый заход в мини-апп без /start — заводим пользователя так же, как бот
@@ -485,7 +486,7 @@ async def pay(request):
         if kind == "premium":
             B.track(uid, "premium_paid", "balance", via="miniapp")
             B.remember_pay_method(uid, "internal")
-            qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
+            B.balance_change(uid, -price, "purchase", f"premium {amount} мес. для {recipient} (мини-апп)")
             asyncio.create_task(_job_premium(jid, uid, {"prem_months": amount, "prem_recipient": recipient}, price))
         else:
             prev_discount = user[8] if len(user) > 8 and user[8] else 0
@@ -495,9 +496,10 @@ async def pay(request):
             B.track(uid, "invoice", "balance", via="miniapp"); B.track(uid, "paid", "balance", via="miniapp")
             B.remember_pay_method(uid, "internal")
             if flash_wins:
-                qc("UPDATE users SET balance = balance - ? WHERE user_id = ?", (price, uid))
+                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
             else:
-                qc("UPDATE users SET balance = balance - ?, discount = 0 WHERE user_id = ?", (price, uid))
+                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
+                qc("UPDATE users SET discount = 0 WHERE user_id = ?", (uid,))
             asyncio.create_task(_job_stars(jid, uid, {"amount": amount, "recipient": recipient}, price, prev_discount, prev_exp, eff_pct, eff_src))
         return ok(order=f"j{jid}", method=method)
 
@@ -705,7 +707,7 @@ async def achievement_claim(request):
     if kind == "spin":
         qc("UPDATE users SET bonus_spins = bonus_spins + ? WHERE user_id = ?", (val, uid))
     elif kind == "balance":
-        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (val, uid))
+        B.balance_change(uid, val, "reward", a["title"].lower())
     else:
         total, new = B.grant_discount(uid, val, f"достижение «{a['title'].lower()}»")
         if not new:   # награда не потрачена — оставляем ее на потом
@@ -1197,7 +1199,7 @@ async def admin_order_action(request):
     if not o:
         return err("заказ уже обработан")
     if action == "refund":
-        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (o["amount"], o["user_id"]))
+        B.balance_change(o["user_id"], o["amount"], "refund", f"заказ #{oid}", admin)
         qc("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"возврат на баланс админом {admin}", oid))
         try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
         except Exception: pass
@@ -1270,6 +1272,15 @@ async def admin_clients(request):
     total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
     return ok(rows=out[:200], total=total[0], balances=total[1], susp=len(susp_ids))
 
+def risk_payload(uid: int) -> dict:
+    """риск, причины, связанные аккаунты, придержанные бонусы и журнал баланса — для карточки клиента"""
+    r = B.risk_of(uid)
+    return {"score": r["score"], "level": r["level"], "frozen": r["frozen"],
+            "reasons": [{"text": t, "pts": p} for _, p, t in r["reasons"]],
+            "linked": [{"id": x, "name": uname_of((B.get_user(x) or [0, None])[1], x)} for x in r["linked"][:8]],
+            "holds": [{"id": h["id"], "amount": h["amount"], "reason": h["reason"], "referee": uname_of((B.get_user(h["referee"]) or [0, None])[1], h["referee"])} for h in B.ref_holds_of(uid)],
+            "ledger": [{"delta": x["delta"], "after": x["after"], "reason": x["reason"], "meta": x["meta"], "ts": x["ts"]} for x in B.balance_history(uid, 12)]}
+
 async def admin_user(request):
     uid = int(request.match_info["uid"])
     u = q1("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, COALESCE(source, '') FROM users WHERE user_id = ?", (uid,))
@@ -1293,7 +1304,7 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, src=src or "не определен")
+              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, src=src or "не определен", risk=risk_payload(uid))
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
@@ -1314,7 +1325,7 @@ async def admin_user_action(request):
         except ValueError: return err("введите число")
         if not amount:
             return err("введите число")
-        qc("UPDATE users SET balance = balance + ? WHERE user_id = ?", (amount, uid))
+        B.balance_change(uid, amount, "admin", "мини-апп", admin)
         nb = (B.get_user(uid) or [0, 0, 0])[2]
         await B.log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> админ {admin} начислил {amount:g} руб. пользователю {uid} (мини-апп). новый баланс: {nb:.2f} руб.", B.TOPIC_MAIN)
         if amount > 0:
@@ -1341,6 +1352,20 @@ async def admin_user_action(request):
         return ok(done=True)
     if uid in B.ADMIN_IDS:
         return err("с админом так нельзя")
+    if action == "risk_clear":
+        B.risk_clear(uid, admin)
+        await B.log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin} снял подозрения с пользователя {uid} (мини-апп).", B.TOPIC_MAIN)
+        return ok(done=True)
+    if action == "ref_freeze":
+        on = not B.risk_of(uid)["frozen"]
+        B.risk_freeze(uid, on)
+        await B.log_to_group(f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> админ {admin} {'заморозил' if on else 'разморозил'} реферальные бонусы пользователя {uid} (мини-апп).", B.TOPIC_MAIN)
+        return ok(done=True, frozen=on)
+    if action == "hold":
+        h = q1("SELECT referrer_id FROM ref_holds WHERE id = ?", (int(d.get("id") or 0),))
+        if not h or h[0] != uid:
+            return err("бонус не найден")
+        return ok(done=True, text=await B.ref_hold_decide(int(d["id"]), bool(d.get("ok")), admin))
     if action == "block":
         reason = (d.get("reason") or "").strip()[:200]
         if not reason:
