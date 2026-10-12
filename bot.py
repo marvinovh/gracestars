@@ -4540,11 +4540,28 @@ def reviews_summary() -> tuple[float, int]:
     _rev_cache.update(ts=time.time(), val=(float(avg), int(n)))
     return _rev_cache["val"]
 
+DELIVERY_AVG_N = 10   # по скольким последним выдачам считаем среднее время для главного экрана
+_dlv_cache = {"ts": 0.0, "val": None}
+
+def delivery_avg_sec() -> float | None:
+    """среднее время от оплаты до выдачи звезд по последним выдачам; None — данных мало. кэш 60 с"""
+    if time.time() - _dlv_cache["ts"] < 60:
+        return _dlv_cache["val"]
+    rows = db_query("SELECT deliver_sec FROM transactions WHERE stars > 0 AND deliver_sec IS NOT NULL AND deliver_sec > 0 ORDER BY id DESC LIMIT ?", (DELIVERY_AVG_N,), fetchall=True)
+    val = sum(r[0] for r in rows) / len(rows) if len(rows) >= 5 else None
+    _dlv_cache.update(ts=time.time(), val=val)
+    return val
+
 def reviews_badge() -> str:
+    """строка под главным экраном: рейтинг (когда оценок достаточно) и среднее время выдачи"""
     avg, n = reviews_summary()
-    if n < REVIEWS_MIN_SHOW:
-        return ""
-    return f"★ {avg:.1f}".replace(".", ",") + f" · {n} {ru_plural(n, 'отзыв', 'отзыва', 'отзывов')}"
+    parts = []
+    if n >= REVIEWS_MIN_SHOW:
+        parts.append(f"★ {avg:.1f}".replace(".", ",") + f" · {n} {ru_plural(n, 'отзыв', 'отзыва', 'отзывов')}")
+    dlv = delivery_avg_sec()
+    if dlv:
+        parts.append(f"выдача за {humanize_sec(dlv)}")
+    return " · ".join(parts)
 
 def _review_item(tx_id: int) -> str:
     r = db_query("SELECT stars, COALESCE(premium_months, 0), amount_rub, recipient FROM transactions WHERE id = ?", (tx_id,), fetchone=True)
