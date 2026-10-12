@@ -716,7 +716,7 @@ def competitor_min_price():
     return _comp_cache["min"]
 
 def comp_adjust_now(normal_markup: float) -> float:
-    """поправка к наценке (п.п., только вниз): если конкурент дешевле нас — снижаем цену до COMP_UNDERCUT ниже него, но не больше чем на COMP_MAX_DOWN и не ниже COMP_MIN_MARKUP; если мы уже дешевле — 0"""
+    """поправка к наценке (п.п., только вниз, шагом 0.1): если конкурент дешевле нас — снижаем цену до COMP_UNDERCUT ниже него, но не больше чем на COMP_MAX_DOWN и не ниже COMP_MIN_MARKUP; если мы уже дешевле — 0"""
     try:
         if not COMP_ADJ_ON or get_low_balance_mode():
             return 0.0
@@ -726,11 +726,14 @@ def comp_adjust_now(normal_markup: float) -> float:
             return 0.0
         v500 = VOL_BIG_ADJ if 500 >= VOL_BIG_MIN else (VOL_SMALL_ADJ if 500 <= VOL_SMALL_MAX else 0.0)   # конкурент — цена за 500 ⭐
         adj = ((cm - COMP_UNDERCUT) / cost - 1) * 100 - (normal_markup + v500)
-        adj = max(-COMP_MAX_DOWN, min(0.0, adj))   # только вниз: если мы и так дешевле конкурента — наценку не трогаем
+        adj = min(0.0, adj)   # только вниз: если мы и так дешевле конкурента — наценку не трогаем
+        # наценка меняется шагом 0.1 п.п.: округляем в сторону «дешевле» (иначе цель по конкуренту не выполнится), пределы — тоже по десятым
+        adj = math.floor(round(adj * 10, 6)) / 10
+        adj = max(-math.floor(round(COMP_MAX_DOWN * 10, 6)) / 10, adj)
         floor = min(normal_markup, COMP_MIN_MARKUP)
         if normal_markup + adj < floor:
-            adj = floor - normal_markup
-        return round(adj, 2)
+            adj = min(0.0, math.ceil(round((floor - normal_markup) * 10, 6)) / 10)
+        return round(adj, 1) + 0.0   # + 0.0 убирает «-0.0»
     except Exception as e:
         logging.warning(f"comp_adjust_now: {e}")
         return 0.0
