@@ -137,6 +137,8 @@ def live_cache(ttl: float = 3.0):
                 return web.Response(text=c[1], content_type="application/json")
             r = await fn(request)
             if getattr(r, "status", 200) == 200:
+                if len(_live_cache) > 300:   # поиск по разным строкам плодит ключи — не даем кэшу расти бесконечно
+                    _live_cache.clear()
                 _live_cache[key] = (time.time(), r.text)
             return r
         wrap.__name__ = fn.__name__
@@ -1206,12 +1208,37 @@ def _tx_for(row):
     r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
     return (r[0], r[1]) if r else (None, None)
 
+PER_PAGE = 15
+ORDER_GROUP_ST = {"all": None, "failed": ("failed",), "work": ("paid", "fulfilling", "pending"), "completed": ("completed",), "canceled": ("canceled",)}
+
+def _page_args(request):
+    """страница и размер из запроса: page с 1, размер 15 (до 50)"""
+    try: page = max(1, int(request.query.get("page", 1)))
+    except ValueError: page = 1
+    try: per = min(50, max(1, int(request.query.get("per", PER_PAGE))))
+    except ValueError: per = PER_PAGE
+    return page, per
+
 @live_cache(3.0)
 async def admin_orders(request):
-    rows = _orders_rows()
-    for r in rows[:120]:
+    """заказы постранично (по 15). поиск и фильтр — по всей базе, счетчики групп — с учетом поиска"""
+    f = request.query.get("f", "all")
+    qtext = (request.query.get("q") or "").strip().lower().lstrip("#")
+    page, per = _page_args(request)
+    rows = _orders_rows(limit=1000000)
+    if qtext:
+        rows = [r for r in rows if qtext in (str(r["id"]) + " " + r["user"] + " " + str(r["to"]) + " " + str(r["pid"]) + " " + str(r["uid"])).lower()]
+    counts = {k: sum(1 for r in rows if not v or r["st"] in v) for k, v in ORDER_GROUP_ST.items()}
+    want = ORDER_GROUP_ST.get(f)
+    if want:
+        rows = [r for r in rows if r["st"] in want]
+    found = len(rows)
+    pages = max(1, -(-found // per))
+    page = min(page, pages)
+    rows = rows[(page - 1) * per: page * per]
+    for r in rows:
         r["tx"], r["sec"] = _tx_for(r)
-    return ok(rows=rows)
+    return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)
 
 async def admin_order(request):
     oid = int(request.match_info["oid"])
@@ -1287,33 +1314,39 @@ def referrer_rows() -> list[dict]:
     return out
 
 async def admin_clients(request):
+    """клиенты постранично (по 15); поиск (@username, имя, id) — по всей базе"""
     f = request.query.get("f", "all")
-    qtext = (request.query.get("q") or "").strip().lower()
+    qtext = (request.query.get("q") or "").strip().lower().lstrip("@")
+    sort = request.query.get("sort") or ("new" if f == "all" else "spent")
+    page, per = _page_args(request)
     susp_ids = {s["id"] for s in B.find_suspicious()}
+    total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
+    extra = {}
     if f == "refs":
         full = referrer_rows()
-        rows = [r for r in full if not qtext or qtext.lstrip("@") in (r["name"] + str(r["id"])).lower()]
-        total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
-        return ok(rows=rows[:200], total=total[0], balances=total[1], susp=len(susp_ids),
-                  refs_n=len(full), refs_referred=sum(r["refs"] for r in full), refs_earned=sum(r["earned"] for r in full))
-    rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
-    out = []
-    for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
-        name = uname_of(un, uid)
-        if f == "susp" and uid not in susp_ids:
-            continue
-        if f == "top" and (oc or 0) < 1:
-            continue
-        if qtext and qtext.lstrip("@") not in (name + str(uid)).lower():
-            continue
-        out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
-                    "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid)})
-    if f == "all":   # «все» — сначала новые
-        out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
-    else:            # топ и подозрительные — по тратам
-        out.sort(key=lambda r: -r["spent"])
-    total = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
-    return ok(rows=out[:200], total=total[0], balances=total[1], susp=len(susp_ids))
+        out = [r for r in full if not qtext or qtext in (r["name"] + str(r["id"])).lower()]
+        extra = dict(refs_n=len(full), refs_referred=sum(r["refs"] for r in full), refs_earned=sum(r["earned"] for r in full))
+    else:
+        rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
+        out = []
+        for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
+            name = uname_of(un, uid)
+            if f == "susp" and uid not in susp_ids:
+                continue
+            if f == "top" and (oc or 0) < 1:
+                continue
+            if qtext and qtext not in (name + str(uid)).lower():
+                continue
+            out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
+                        "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid)})
+        if sort == "new":
+            out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
+        else:
+            out.sort(key=lambda r: (-r["spent"], -r["orders"]))
+    found = len(out)
+    pages = max(1, -(-found // per))
+    page = min(page, pages)
+    return ok(rows=out[(page - 1) * per: page * per], found=found, page=page, pages=pages, per=per, total=total[0], balances=total[1], susp=len(susp_ids), **extra)
 
 def risk_payload(uid: int) -> dict:
     """риск, причины, связанные аккаунты, придержанные бонусы и журнал баланса — для карточки клиента"""

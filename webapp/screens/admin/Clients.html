@@ -24,17 +24,18 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 
 <label style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 10px; background: #141217">
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-<input type="search" value="{{q}}" onChange="{{onQ}}" placeholder="@username или user_id" aria-label="Поиск клиентов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
+<input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="@username или user_id" aria-label="Поиск клиентов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
 </label>
 
 <div style="display: flex; gap: 8px; flex-wrap: nowrap">
 <template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="flex: none; white-space: nowrap; height: 36px; padding: {{c.pad}}; border-radius: 18px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: background .2s">{{c.label}}<template data-if="c.count"><span style="min-width: 24px; height: 24px; padding: 0 6px; box-sizing: border-box; border-radius: 12px; background: {{c.cbg}}; font-size: 12px; display: flex; align-items: center; justify-content: center">{{c.count}}</span></template></button></template>
 </div>
 
-<div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0">
+<template data-if="showSort"><div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0">
 <span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.02em">{{sortLabel}}</span>
 <button type="button" onClick="{{toggleSort}}" style="height: 32px; border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 14px; cursor: pointer; padding: 0; display: flex; align-items: center; gap: 6px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg>{{sortLabel}}</button>
 </div>
+</template>
 
 <div style="background: #141217; border-radius: 14px; overflow: hidden">
 <template data-for="users" data-as="u">
@@ -42,7 +43,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 <span style="position: relative; overflow: hidden; width: 40px; height: 40px; border-radius: 20px; background: {{u.bg}}; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700; color: #FFFFFF; flex: none">{{u.initial}}<img src="{{u.photo}}" alt="" referrerpolicy="no-referrer" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover"></span>
 <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
 <span style="font-size: 16px">{{u.name}}</span>
-<span style="font-size: 13px; color: #9A949E">{{u.orders}} · с {{u.since}}</span>
+<span style="font-size: 13px; color: #9A949E">{{u.orders}}{{u.sinceText}}</span>
 </span>
 <span style="display: flex; flex-direction: column; align-items: flex-end; gap: 2px">
 <span style="font-size: 15px; font-weight: 600">{{u.spent}} ₽</span>
@@ -52,6 +53,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 </template>
 <template data-if="empty"><div style="height: 80px; display: flex; align-items: center; justify-content: center; color: #9A949E; font-size: 15px">Никого не нашли</div></template>
 </div>
+<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>
 
 </div>
 

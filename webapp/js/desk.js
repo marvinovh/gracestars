@@ -164,35 +164,49 @@ class DeskDashboard extends Screen {
 }
 
 class DeskOrders extends Screen {
-  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', busy: false }; }
+  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', busy: false, page: 1 }; this.d = { rows: [], counts: {}, found: 0, page: 1, pages: 1, per: 15 }; }
+  url(st) { st = st || this.state; return '/admin/orders?f=' + st.f + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  // выбранный заказ может быть на другой странице — карточку держим отдельно и обновляем, когда он попадает в список
+  keepSel(rows) { const o = rows.find(x => x.id === this.state.sel); if (o) this.selRow = o; }
   async load() {
-    const [r] = await Promise.all([api('/admin/orders'), loadSidebar()]); this.rows = r.rows; if (this.state.sel == null && this.rows[0]) this.state.sel = this.rows[0].id;
-    deskLive(this, async () => { if (this.state.busy) return; const [r] = await Promise.all([api('/admin/orders'), loadSidebar(true)]); if (!this.state.busy) this.rows = r.rows; });
+    const [r] = await Promise.all([api(this.url()), loadSidebar()]); this.d = r; this.state.page = r.page;
+    if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id;
+    this.keepSel(r.rows);
+    if (this.state.sel != null && !this.selRow) { try { this.selRow = await api('/admin/order/' + this.state.sel); } catch (e) { } }
+    deskLive(this, async () => {
+      if (this.state.busy) return;
+      const [r] = await Promise.all([api(this.url()), loadSidebar(true)]);
+      if (this.state.busy) return;
+      this.d = r; this.keepSel(r.rows);
+    });
   }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const r = await api(this.url(next)); if (!this.alive) return; this.d = r; this.setState(Object.assign(patch, { page: r.page })); this.keepSel(r.rows); } catch (e) { UI.err(e); }
+  }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
   async act(o, action, question) {
     if (this.state.busy || !(await UI.confirm(question))) return;
     this.setState({ busy: true });
-    try { await api('/admin/order/' + o.id + '/' + action, { method: 'POST' }); UI.toast('готово'); this.rows = (await api('/admin/orders')).rows; await loadSidebar(true); } catch (e) { UI.err(e); }
+    try { await api('/admin/order/' + o.id + '/' + action, { method: 'POST' }); UI.toast('готово'); this.d = await api(this.url()); this.selRow = await api('/admin/order/' + o.id); await loadSidebar(true); } catch (e) { UI.err(e); }
     if (this.alive) this.setState({ busy: false });
   }
   renderVals() {
     const self = this, st = this.state;
-    const groups = [['all', 'Все', null], ['fail', 'Проблемные', ['failed']], ['work', 'В работе', ['fulfilling', 'pending', 'paid']], ['done', 'Выданы', ['completed']], ['cancel', 'Отменены', ['canceled']]];
-    const q = String(st.q).toLowerCase().replace('#', '').trim();
-    const qd = this.rows.filter(o => !q || (String(o.id) + ' ' + o.user + ' ' + o.to + ' ' + o.pid + ' ' + o.uid).toLowerCase().indexOf(q) >= 0);
-    const nFail = qd.filter(o => o.st === 'failed').length;
+    const d = this.d, cnt = d.counts || {};
+    const groups = [['all', 'Все'], ['failed', 'Проблемные'], ['work', 'В работе'], ['completed', 'Выданы'], ['canceled', 'Отменены']];
+    const nFail = cnt.failed || 0;
     const chips = groups.map(g => {
-      const on = g[0] === st.f;
-      return { label: g[1], count: qd.filter(o => !g[2] || g[2].indexOf(o.st) >= 0).length, bg: on ? GRAD : (g[0] === 'fail' ? (nFail ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217'), fg: on ? '#1A0E00' : (g[0] === 'fail' ? (nFail ? '#FF8A84' : '#4CE06A') : '#FFFFFF'), cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,255,255,0.08)', pick() { self.setState({ f: g[0] }); } };
+      const on = g[0] === st.f, fail = g[0] === 'failed';
+      return { label: g[1], count: cnt[g[0]] || 0, bg: on ? GRAD : (fail ? (nFail ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217'), fg: on ? '#1A0E00' : (fail ? (nFail ? '#FF8A84' : '#4CE06A') : '#FFFFFF'),
+        pick() { self.go({ f: g[0], page: 1 }); } };
     });
-    const cur = groups.find(g => g[0] === st.f);
-    const list = qd.filter(o => !cur[2] || cur[2].indexOf(o.st) >= 0).slice(0, 200);
-    const rows = list.map(o => {
+    const rows = d.rows.map(o => {
       const s = DESK_ST[o.st], on = o.id === st.sel;
-      return { colDisp: this.rows.some(x => x.id === st.sel) ? 'none' : '', id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2], time: F.time(o.created),
-        selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none', pick() { self.setState({ sel: o.id }); } };
+      return { colDisp: this.selRow ? 'none' : '', id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2], time: F.time(o.created),
+        selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none', pick() { self.selRow = o; self.setState({ sel: o.id }); } };
     });
-    const o = this.rows.find(x => x.id === st.sel);
+    const o = st.sel != null ? this.selRow : null;
     let s = {};
     if (o) {
       const ss = DESK_ST[o.st], prob = o.st === 'failed';
@@ -201,7 +215,8 @@ class DeskOrders extends Screen {
         border: prob ? 'rgba(255,105,97,0.35)' : 'rgba(255,255,255,0.06)' };
     }
     return Object.assign(sidebarVals(), {
-      chips, rows, empty: !rows.length, hasSel: !!o, colDisp: o ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
+      chips, rows, empty: !rows.length, hasSel: !!o, colDisp: o ? 'none' : '', s, q: st.q, closeCard() { self.selRow = null; self.setState({ sel: null }); }, onQ(e) { self.search(e.target); },
+      ...pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })),
       redeliver() { self.act(o, 'redeliver', 'Выдать заказ #' + o.id + ' повторно? Если звёзды уже дошли — получатель получит их дважды.'); },
       refund() { self.act(o, 'refund', 'Вернуть ' + F.money(o.sum) + ' ₽ на баланс и закрыть заказ #' + o.id + '?'); },
       resolve() { self.act(o, 'resolve', 'Засчитать заказ #' + o.id + ' выполненным? Fragment ничего не покупает: продажа уйдёт в лог и прибыль, клиенту придёт «отправлено». Только если получатель точно всё получил.'); },
@@ -210,22 +225,27 @@ class DeskOrders extends Screen {
 }
 
 class DeskClients extends Screen {
-  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '' }; this.cards = {}; }
+  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', page: 1 }; this.cards = {}; }
+  url(st) { st = st || this.state; return '/admin/clients?f=' + st.f + '&sort=' + (st.f === 'all' ? 'new' : 'spent') + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
   async load() {
-    const [r] = await Promise.all([api('/admin/clients?f=all'), loadSidebar()]); this.d = r; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel);
+    const [r] = await Promise.all([api(this.url()), loadSidebar()]); this.d = r; this.state.page = r.page; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel);
     deskLive(this, async () => {
-      const f = this.state.f, sel = this.state.sel;
-      const [r, card] = await Promise.all([api('/admin/clients?f=' + f), sel ? api('/admin/user/' + sel) : null, loadSidebar(true)]);
-      if (f === this.state.f) this.d = r;
+      const st0 = Object.assign({}, this.state), sel = st0.sel;
+      const [r, card] = await Promise.all([api(this.url(st0)), sel ? api('/admin/user/' + sel) : null, loadSidebar(true)]);
+      if (st0.f === this.state.f && st0.page === this.state.page && st0.q === this.state.q) this.d = r;
       if (card && !document.querySelector('.g-sheet')) this.cards[sel] = card;   // открыта шторка по клиенту — карточку под ней не трогаем
     });
   }
-  async pickF(f) { this.setState({ f }); try { this.d = await api('/admin/clients?f=' + f); App.schedule(); } catch (e) { UI.err(e); } }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const r = await api(this.url(next)); if (!this.alive) return; this.d = r; this.setState(Object.assign(patch, { page: r.page })); } catch (e) { UI.err(e); }
+  }
+  pickF(f) { return this.go({ f, page: 1 }); }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
   async fetchCard(id, force) { if (!id || (this.cards[id] && !force)) return; try { this.cards[id] = await api('/admin/user/' + id); App.schedule(); } catch (e) { } }
   renderVals() {
     const self = this, st = this.state, d = this.d;
-    const q = st.q.toLowerCase().replace('@', '').trim();
-    const list = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0).slice(0, 200);
+    const list = d.rows;
     const isRefs = st.f === 'refs';
     const rows = list.map((u, i) => {
       const on = u.id === st.sel;
@@ -246,7 +266,8 @@ class DeskClients extends Screen {
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
       rows: isRefs ? [] : rows, rrows: isRefs ? rows : [], isRefs, tblDisp: isRefs ? 'none' : '', refsDisp: isRefs ? '' : 'none',
       refsLine: isRefs ? F.int(d.refs_n) + ' ' + F.plural(d.refs_n, 'рефовод', 'рефовода', 'рефоводов') + ' · привели ' + F.int(d.refs_referred) + ' · заработали ' + F.money0(d.refs_earned) + ' ₽' : '',
-      isSusp: st.f === 'susp', hasSel: !!u, colDisp: u ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.setState({ q: e.target.value }); },
+      isSusp: st.f === 'susp', hasSel: !!u, colDisp: u ? 'none' : '', s, q: st.q, closeCard() { self.setState({ sel: null }); }, onQ(e) { self.search(e.target); },
+      ...pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })),
     });
   }
 }

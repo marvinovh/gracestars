@@ -24,7 +24,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 
 <label style="height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 10px; background: #141217">
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-<input type="search" value="{{q}}" onChange="{{onQ}}" placeholder="Номер, @username, payment_id" aria-label="Поиск заказов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
+<input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="Номер, @username, payment_id" aria-label="Поиск заказов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
 </label>
 
 <div class="chips" onMouseDown="{{dragStart}}" onMouseMove="{{dragMove}}" onMouseUp="{{dragEnd}}" onMouseLeave="{{dragEnd}}" style="display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; margin: 0 -16px; padding: 2px 16px; scroll-padding: 0 16px; scroll-snap-type: x proximity; touch-action: pan-x; user-select: none; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 28px), transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 28px), transparent 100%)">
@@ -47,6 +47,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 <div style="height: 80px; display: flex; align-items: center; justify-content: center; color: #9A949E; font-size: 15px">{{emptyText}}</div>
 </template>
 </div>
+<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>
 
 </div>
 

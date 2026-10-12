@@ -1,0 +1,36 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder,textarea::placeholder{color:#6F6A73}input:focus,textarea:focus{outline:none;border-color:rgba(255,165,58,0.6)}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes pl{0%,100%{opacity:.5}50%{opacity:1}}
+.pl{animation:pl 2s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.pl{animation:none}}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: -120px; top: -120px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 68%)"></div>
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+
+<div style="display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 4px 0">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700">Поддержка</h1>
+<span style="font-size: 15px; color: #9A949E; padding-bottom: 4px">{{headLine}}</span>
+</div>
+<div style="display: flex; gap: 8px">
+<template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="height: 38px; padding: 0 16px; border-radius: 19px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap">{{c.label}}</button></template>
+</div>
+
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<template data-for="rows" data-as="t">
+<a href="{{t.href}}" style="display: flex; flex-direction: column; gap: 4px; padding: 13px 16px; color: #FFFFFF; text-decoration: none; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 16px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{t.label}}</span><span style="font-size: 12px; color: #9A949E; flex: none">{{t.when}}</span></span>
+<span style="font-size: 14px; color: #C9C3CC; line-height: 1.35; overflow-wrap: anywhere">{{t.preview}}</span>
+<span style="font-size: 12px; font-weight: 700; color: {{t.tagFg}}">{{t.tag}}</span>
+</a>
+</template>
+<template data-if="empty"><div style="padding: 28px 16px; text-align: center; font-size: 14px; color: #9A949E">Обращений нет</div></template>
+</div>
+
+</div>
+</div>

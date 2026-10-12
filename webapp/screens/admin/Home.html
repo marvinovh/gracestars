@@ -25,13 +25,20 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <div style="position: relative; overflow: hidden; border-radius: 26px; padding: 18px 20px 0; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; box-shadow: 0 24px 60px rgba(255,140,39,0.32); display: flex; flex-direction: column; gap: 2px; flex: none">
 <span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.4), rgba(255,255,255,0))"></span>
-<span style="position: relative; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7">Чистая прибыль сегодня</span>
+<span style="position: relative; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.7">{{profitLabel}}</span>
 <span style="position: relative; font-size: 42px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1">{{profitToday}} ₽</span>
-<span style="position: relative; font-size: 14px; font-weight: 600; opacity: 0.75">за всё время {{profitAll}} ₽</span>
+<span style="position: relative; font-size: 14px; font-weight: 600; opacity: 0.75">{{profitSub}}</span>
 <svg viewBox="0 0 350 80" height="80" preserveAspectRatio="none" style="position: relative; display: block; margin: 6px -20px 0; width: calc(100% + 40px)">
 <path d="{{areaD}}" fill="rgba(26,14,0,0.14)"/>
 <path class="draw" d="{{lineD}}" fill="none" stroke="#1A0E00" stroke-width="2.5" stroke-linecap="round"/>
 </svg>
+</div>
+
+<div class="chips" style="display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; flex: none">
+<template data-for="periods" data-as="p"><button type="button" onClick="{{p.pick}}" style="flex: none; height: 36px; padding: 0 14px; border-radius: 18px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">{{p.label}}</button></template>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: none">
+<template data-for="kpis" data-as="k"><div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0"><span style="font-size: 12px; color: #9A949E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{k.label}}</span><span style="font-size: 20px; font-weight: 800; white-space: nowrap">{{k.value}}</span><span style="font-size: 11px; color: #9A949E; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{k.sub}}</span></div></template>
 </div>
 
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
@@ -49,6 +56,16 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <template data-if="probOk"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></svg></template><template data-if="probBad"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FF6961" stroke-width="2.2" stroke-linecap="round"><path d="M12 3l10 18H2z" stroke-linejoin="round"/><path d="M12 10v5"/><circle cx="12" cy="18" r="0.6" fill="#FF6961"/></svg></template>
 <span style="font-size: 13px; font-weight: 700; line-height: 1.2">Проблемные заказы</span>
 <span style="font-size: 12px; color: {{probFg}}">{{probSub}}</span>
+</a>
+<a href="Support.dc.html" style="border-radius: 18px; background: {{supBg}}; border: 0.5px solid {{supBorder}}; padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-decoration: none">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="{{supIcon}}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/></svg>
+<span style="font-size: 13px; font-weight: 700; line-height: 1.2">Поддержка</span>
+<span style="font-size: 12px; color: {{supFg}}">{{supSub}}</span>
+</a>
+<a href="Competitors.dc.html" style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-decoration: none">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 3 8-9"/><path d="M15 5h5v5"/></svg>
+<span style="font-size: 13px; font-weight: 700; line-height: 1.2">Конкуренты</span>
+<span style="font-size: 12px; color: #9A949E">цены и реакции</span>
 </a>
 </div>
 
@@ -92,6 +109,19 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 <div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="width: {{walletPct}}; transition: width .6s; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div>
 <button type="button" onClick="{{fund}}" style="height: 44px; border-radius: 22px; border: 0; background: rgba(255,140,39,0.14); color: #FFC46B; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">Пополнить баланс бота ★</button>
+</div>
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; flex: none">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">оборот за 7 дней</span><span style="font-size: 14px; font-weight: 800; color: #FFC46B">{{days7Sum}}</span></div>
+<template data-for="days7" data-as="x"><div style="display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-weight: {{x.fw}}; color: {{x.fg}}">{{x.label}}</span><span style="font-weight: 700; color: {{x.lfg}}">{{x.sum}}</span></div>
+<div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{x.w}}%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div>
+</div></template>
+</div>
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: none">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">звёзды для подарков</span><span style="font-size: 12px; font-weight: 700; color: {{giftFg}}; display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{giftDot}}"></span>{{giftStatus}}</span></div>
+<span style="font-size: 24px; font-weight: 800">{{giftStars}} ★</span>
+<div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{giftPct}}; border-radius: 3px; background: {{giftFg}}"></div></div>
+<span style="font-size: 12px; color: #9A949E">{{giftSub}}</span>
 </div>
 <div style="background: #141217; border-radius: 20px; border: 0.5px solid rgba(255,255,255,0.06); padding: 16px; display: flex; flex-direction: column; gap: 12px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px"><span style="font-size: 17px; font-weight: 700">здоровье интеграций</span><span style="font-size: 13px; font-weight: 700; color: {{healthFg}}">{{healthSum}}</span></div>

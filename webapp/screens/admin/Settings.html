@@ -67,6 +67,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </template>
 
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; font-weight: 700; color: #9A949E; padding: 0 4px">когда покупают · {{heatTotal}}</div>
+<div style="display: grid; grid-template-columns: 20px repeat(24, minmax(0, 1fr)); gap: 2px; align-items: center">
+<template data-for="heat" data-as="c"><span style="height: 12px; border-radius: 3px; background: {{c.bg}}; font-size: 8px; line-height: 12px; color: #9A949E; text-align: center; overflow: visible; white-space: nowrap">{{c.lbl}}</span></template>
+</div>
+<div style="font-size: 11px; color: #6F6A73; padding: 0 4px; line-height: 1.4">покупки за 30 дней по мск, ярче — больше. Сверяйте с поправками по часам выше.</div>
+</div>
+
 <div style="display: flex; flex-direction: column; gap: 8px">
 <div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Способы оплаты</div>
 <div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">

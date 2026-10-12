@@ -19,6 +19,24 @@ const ORDER_GROUPS = [
 const FUNNEL_NAMES = ['Запустили бота', 'Открыли «купить звёзды»', 'Выбрали количество', 'Выбрали получателя', 'Выбрали способ оплаты', 'Создали счёт', 'Оплатили', 'Получили звёзды'];
 const GRAD = 'linear-gradient(135deg, #FF8C27, #FCB825)';
 
+/* переключатель страниц внизу списка (клиенты, заказы; мини-апп и десктоп). go(n) — перейти на страницу n.
+   показываем первую, последнюю, текущую и по одной соседней, между ними «…» */
+function pagerVals(page, pages, found, per, go) {
+  const nums = [];
+  for (let i = 1; i <= pages; i++) if (i === 1 || i === pages || Math.abs(i - page) <= 1) nums.push(i);
+  const items = [];
+  nums.forEach((n, i) => {
+    if (i && n - nums[i - 1] > 1) items.push({ label: '…', bg: 'transparent', fg: '#6F6A73', go() { } });
+    const on = n === page;
+    items.push({ label: String(n), bg: on ? GRAD : '#141217', fg: on ? '#1A0E00' : '#FFFFFF', go() { if (!on) { UI.haptic('select'); go(n); } } });
+  });
+  const from = (page - 1) * per + 1, to = Math.min(found, page * per);
+  return { pgShow: pages > 1, pgItems: items, pgInfo: found ? from + '–' + to + ' из ' + F.int(found) : '',
+    pgPrevOp: page > 1 ? '1' : '0.35', pgNextOp: page < pages ? '1' : '0.35',
+    pgPrev() { if (page > 1) { UI.haptic('select'); go(page - 1); } }, pgNext() { if (page < pages) { UI.haptic('select'); go(page + 1); } } };
+}
+const PAGER_HTML = '<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>';
+
 function orderTitle(o) {
   if (o.kind === 'topup') return 'Пополнение баланса';
   const to = !o.to || o.to === '—' ? '' : (String(o.to).toLowerCase() === String(o.user).toLowerCase() ? 'себе' : o.to);
@@ -59,9 +77,24 @@ function healthSummary(items) {
 }
 
 class AdminHome extends Screen {
-  async load() { this.d = await api('/admin/summary?p=7'); this.every(60000, async () => { try { this.d = await api('/admin/summary?p=7'); App.schedule(); } catch (e) { } }); }
+  constructor(p) { super(p); this.state = { p: 't' }; }
+  async fetch() {
+    const p = this.state.p;
+    const [d, tk] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/tickets/state').catch(() => null)]);
+    if (p !== this.state.p) return;   // пока грузили, выбрали другой период
+    this.d = d; this.tk = tk;
+  }
+  async load() { await this.fetch(); this.every(30000, async () => { try { await this.fetch(); App.schedule(); } catch (e) { } }); }
+  async pick(p) { if (p === this.state.p) return; UI.haptic('select'); this.setState({ p }); try { await this.fetch(); App.schedule(); } catch (e) { UI.err(e); } }
   renderVals() {
-    const d = this.d, per = d.period;
+    const self = this, st = this.state, d = this.d, per = d.period;
+    const labels = { t: 'Сегодня', y: 'Вчера', '7': '7 дней', m: 'Месяц', a: 'Всё время' };
+    const lcase = { t: 'сегодня', y: 'вчера', '7': 'за 7 дней', m: 'за месяц', a: 'за всё время' }[st.p];
+    const delta = per.prev_profit ? Math.round((per.profit - per.prev_profit) / Math.abs(per.prev_profit) * 100) : null;
+    const prevName = { t: 'к вчера', y: 'к позавчера', '7': 'к прошлой неделе', m: 'к прошлому месяцу', a: '' }[st.p];
+    const openTk = this.tk ? this.tk.open : 0;
+    const stars = d.bot_stars, low = d.stars_low || 50, giftOk = stars != null && stars >= low;
+    const days7 = d.days7 || [], mx7 = Math.max(1, ...days7.map(x => x.rev));
     const vals = per.prof.length ? per.prof : [0];
     const max = Math.max(1, ...vals), n = vals.length;
     const pts = vals.map((v, i) => [n > 1 ? i / (n - 1) * 350 : 0, 70 - Math.max(0, v) / max * 58]);
@@ -72,7 +105,23 @@ class AdminHome extends Screen {
     const runColor = d.runway == null ? '#9A949E' : d.runway < 3 ? '#FF8A84' : d.runway < 10 ? '#FFB340' : '#4CE06A';
     return {
       salesBg: d.paused ? 'rgba(255,105,97,0.14)' : 'rgba(50,215,75,0.14)', salesFg: d.paused ? '#FF8A84' : '#4CE06A', salesDot: d.paused ? '#FF453A' : '#32D74B', salesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
-      profitToday: F.money0(d.profit_today), profitAll: F.money0(d.profit_all), lineD: line, areaD: line + ' L350 80 L0 80 Z',
+      profitLabel: 'Чистая прибыль · ' + lcase, profitToday: F.money0(per.profit),
+      profitSub: st.p === 'a' ? 'за всё время' : (delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName) + (st.p !== 'a' ? ' · всего ' + F.money0(d.profit_all) + ' ₽' : ''),
+      lineD: line, areaD: line + ' L350 80 L0 80 Z',
+      periods: ['t', 'y', '7', 'm', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : '#141217', fg: k === st.p ? '#1A0E00' : '#FFFFFF', pick() { self.pick(k); } })),
+      kpis: [
+        { label: 'Оборот', value: bigRub(per.turnover), sub: 'с учётом пополнений' },
+        { label: 'Продано звёзд', value: F.int(per.stars) + ' ★', sub: 'по ' + F.num(d.price, 3) + ' ₽' },
+        { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет' },
+        { label: 'Новые клиенты', value: F.int(per.new_users), sub: 'подписка ' + (per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—') },
+      ],
+      supBg: openTk ? 'rgba(255,179,64,0.08)' : '#141217', supBorder: openTk ? 'rgba(255,179,64,0.35)' : 'rgba(255,255,255,0.06)', supIcon: openTk ? '#FFB340' : '#4CE06A', supFg: openTk ? '#FFB340' : '#9A949E',
+      supSub: openTk ? openTk + ' ' + F.plural(openTk, 'открытое', 'открытых', 'открытых') : 'открытых нет',
+      days7: days7.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽', w: (x.rev / mx7 * 100).toFixed(1), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })),
+      days7Sum: F.money0(days7.reduce((a, x) => a + x.rev, 0)) + ' ₽',
+      giftStars: stars == null ? '—' : F.int(stars), giftPct: stars == null ? '0%' : Math.min(100, stars / (low * 4) * 100).toFixed(0) + '%', giftFg: stars == null ? '#9A949E' : giftOk ? '#4CE06A' : '#FF8A84',
+      giftDot: stars == null ? '#6F6A73' : giftOk ? '#32D74B' : '#FF453A', giftStatus: stars == null ? 'баланс неизвестен' : giftOk ? 'подарки выдаются' : 'мало звёзд',
+      giftSub: stars == null ? 'не удалось получить баланс' : giftOk ? 'порог оповещения ' + F.int(low) + ' ★' : 'пополните — мишки не выдадутся',
       funnelSub: 'старт → оплата ' + F.num(d.funnel7, 1).replace(/,0$/, '') + '%', delSub: d.median24 != null ? 'медиана ' + F.sec(d.median24) : 'выдач за сутки нет',
       probOk: !prob, probBad: !!prob, probBg: prob ? 'rgba(255,105,97,0.08)' : 'rgba(50,215,75,0.08)', probBorder: prob ? 'rgba(255,105,97,0.35)' : 'rgba(50,215,75,0.35)', probFg: prob ? '#FF8A84' : '#4CE06A', probHref: prob ? 'Order.dc.html?id=' + d.problems[0].id : 'Orders.dc.html?f=failed', probSub: prob ? prob + ' ' + F.plural(prob, 'не выдан', 'не выданы', 'не выданы') : 'всё выдано',
       users: F.int(d.users), turnover: bigRub(d.turnover), stars: F.int(d.stars_total), orders: F.int(d.orders_total), balances: F.money0(d.balances),
@@ -152,29 +201,42 @@ class AdminDelivery extends Screen {
 }
 
 class AdminOrders extends Screen {
-  constructor(p) { super(p); this.state = { filter: p.f || 'all', q: p.uid ? String(p.uid) : '' }; }
-  async load() { this.rows = (await api('/admin/orders')).rows; }
+  constructor(p) { super(p); this.state = { filter: p.f || 'all', q: p.uid ? String(p.uid) : '', page: 1 }; }
+  url(st) { st = st || this.state; return '/admin/orders?f=' + st.filter + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  async load() { this.d = await api(this.url()); }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try {
+      const d = await api(this.url(next));
+      if (!this.alive) return;
+      this.d = d; this.setState(Object.assign(patch, { page: d.page }));
+      const sc = document.querySelector('#app .scr [style*="overflow-y"]'); if (sc) sc.scrollTop = 0;
+    } catch (e) { UI.err(e); }
+  }
+  search(el) {   // поиск по всей базе заказов, с задержкой, чтобы не слать запрос на каждую букву
+    clearTimeout(this.qt);
+    this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350);
+  }
   renderVals() {
-    const self = this, f = this.state.filter, q = String(this.state.q).toLowerCase().replace('#', '').trim();
-    const data = this.rows.filter(o => !q || (String(o.id) + ' ' + o.user + ' ' + o.to + ' ' + o.pid + ' ' + o.uid).toLowerCase().indexOf(q) >= 0);
-    const fcount = data.filter(dd => dd.st === 'failed').length;
+    const self = this, st = this.state, d = this.d, f = st.filter;
+    const cnt = d.counts || {};
     const chips = ORDER_GROUPS.map(g => {
-      const on = g.key === f;
-      return { label: g.label, count: String(data.filter(dd => !g.match || g.match.indexOf(dd.st) >= 0).length), bg: on ? GRAD : g.key === 'failed' ? (fcount ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217', fg: on ? '#1A0E00' : g.key === 'failed' ? (fcount ? '#FF8A84' : '#4CE06A') : '#FFFFFF',
-        pick() { if (self.moved) { self.moved = false; return; } UI.haptic('select'); self.setState({ filter: g.key }); } };
+      const on = g.key === f, fcount = cnt.failed || 0;
+      return { label: g.label, count: String(cnt[g.key] || 0), bg: on ? GRAD : g.key === 'failed' ? (fcount ? 'rgba(255,105,97,0.12)' : 'rgba(50,215,75,0.10)') : '#141217', fg: on ? '#1A0E00' : g.key === 'failed' ? (fcount ? '#FF8A84' : '#4CE06A') : '#FFFFFF',
+        cbg: on ? 'rgba(26,14,0,0.18)' : g.key === 'failed' ? (fcount ? 'rgba(255,105,97,0.25)' : 'rgba(50,215,75,0.2)') : 'rgba(255,255,255,0.08)',
+        pick() { if (self.moved) { self.moved = false; return; } UI.haptic('select'); self.go({ filter: g.key, page: 1 }); } };
     });
-    const cur = ORDER_GROUPS.find(g => g.key === f);
-    const rows = data.filter(dd => !cur.match || cur.match.indexOf(dd.st) >= 0).slice(0, 150).map(o => {
+    const rows = d.rows.map(o => {
       const s = ORDER_ST[o.st];
       return { title: orderTitle(o), id: o.id, sum: F.money(o.sum), time: F.time(o.created), status: s.label, color: s.color, tint: s.tint, href: typeof o.id === 'number' ? 'Order.dc.html?id=' + o.id : '#' };
     });
-    return {
-      chips, rows, empty: rows.length === 0, emptyText: q ? 'Ничего не найдено' : 'Нет заказов с этим статусом',
-      q: this.state.q, onQ(e) { self.setState({ q: e.target.value }); },
+    return Object.assign({
+      chips, rows, empty: rows.length === 0, emptyText: String(st.q).trim() ? 'Ничего не найдено' : 'Нет заказов с этим статусом',
+      q: st.q, onQ(e) { self.search(e.target); },
       dragStart(e) { self.drag = { x: e.clientX, left: e.currentTarget.scrollLeft }; self.moved = false; },
       dragMove(e) { if (!self.drag) return; const dx = e.clientX - self.drag.x; if (Math.abs(dx) > 4) self.moved = true; e.currentTarget.scrollLeft = self.drag.left - dx; },
       dragEnd() { self.drag = null; },
-    };
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
 }
 
@@ -214,27 +276,41 @@ class AdminOrder extends Screen {
 }
 
 class AdminClients extends Screen {
-  constructor(p) { super(p); this.state = { f: 'all', q: '', sort: 'spent' }; }
-  async load() { this.d = await api('/admin/clients?f=' + this.state.f); }
-  async pick(f) { this.setState({ f }); try { this.d = await api('/admin/clients?f=' + f); App.schedule(); } catch (e) { UI.err(e); } }
+  constructor(p) { super(p); this.state = { f: 'all', q: '', sort: 'new', page: 1 }; }
+  url(st) { st = st || this.state; return '/admin/clients?f=' + st.f + '&sort=' + st.sort + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  async load() { this.d = await api(this.url()); }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try {
+      const d = await api(this.url(next));
+      if (!this.alive) return;
+      this.d = d; this.setState(Object.assign(patch, { page: d.page }));
+      const sc = document.querySelector('#app .scr [style*="overflow-y"]'); if (sc) sc.scrollTop = 0;
+    } catch (e) { UI.err(e); }
+  }
+  search(el) {   // поиск по всей базе клиентов (@username, имя, id), с задержкой
+    clearTimeout(this.qt);
+    this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350);
+  }
   renderVals() {
-    const self = this, st = this.state, d = this.d, q = st.q.toLowerCase().replace('@', '').trim();
-    let rows = d.rows.filter(u => !q || (u.name + ' ' + u.id).toLowerCase().indexOf(q) >= 0);
-    rows = rows.slice().sort(st.sort === 'new' ? (a, b) => (b.since - a.since) || (b.id - a.id) : (a, b) => (b.spent - a.spent) || (b.orders - a.orders));
-    const F_ = [['all', 'Все'], ['top', 'Топ'], ['susp', 'Подозрительные']];
-    return {
-      totalText: F.int(d.total) + ' всего',
+    const self = this, st = this.state, d = this.d, isRefs = st.f === 'refs';
+    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные']];
+    return Object.assign({
+      totalText: F.int(d.total) + ' всего' + (String(st.q).trim() || st.f !== 'all' ? ' · найдено ' + F.int(d.found) : ''),
       chips: F_.map(([k, l]) => {
         const on = k === st.f, red = k === 'susp';
         return { label: l, bg: on ? GRAD : red ? 'rgba(255,105,97,0.12)' : '#141217', fg: on ? '#1A0E00' : red ? '#FF8A84' : '#FFFFFF', pad: red ? '0 6px 0 14px' : '0 16px',
-          count: red && d.susp ? String(d.susp) : '', cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,105,97,0.25)', pick() { UI.haptic('select'); self.pick(k); } };
+          count: red && d.susp ? String(d.susp) : '', cbg: on ? 'rgba(26,14,0,0.18)' : 'rgba(255,105,97,0.25)', pick() { UI.haptic('select'); self.go({ f: k, sort: k === 'all' ? 'new' : 'spent', page: 1 }); } };
       }),
-      q: st.q, onQ(e) { self.setState({ q: e.target.value }); },
-      sortLabel: st.sort === 'new' ? 'Сначала новые' : 'По сумме покупок', toggleSort() { UI.haptic('select'); self.setState({ sort: st.sort === 'new' ? 'spent' : 'new' }); },
-      users: rows.slice(0, 120).map((u, i) => ({ name: u.name, initial: F.initial(u.name), orders: u.orders + ' ' + F.plural(u.orders, 'заказ', 'заказа', 'заказов'),
-        since: u.since ? MONTHS[F.msk(u.since).getUTCMonth()] : '—', spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id })),
-      empty: !rows.length,
-    };
+      q: st.q, onQ(e) { self.search(e.target); },
+      showSort: !isRefs, sortLabel: st.sort === 'new' ? 'Сначала новые' : 'По сумме покупок', toggleSort() { UI.haptic('select'); self.go({ sort: st.sort === 'new' ? 'spent' : 'new', page: 1 }); },
+      users: d.rows.map(u => isRefs
+        ? { name: u.name, initial: F.initial(u.name), orders: u.refs + ' ' + F.plural(u.refs, 'приглашённый', 'приглашённых', 'приглашённых') + ' · купили ' + u.buyers, sinceText: '', spent: '+' + F.money0(u.earned),
+            stars: 'оборот ' + F.money0(u.rev) + ' ₽', photo: u.av, bg: avatarBg(u.id), href: 'User.dc.html?id=' + u.id }
+        : { name: u.name, initial: F.initial(u.name), orders: u.orders + ' ' + F.plural(u.orders, 'заказ', 'заказа', 'заказов'),
+            sinceText: ' · с ' + (u.since ? MONTHS[F.msk(u.since).getUTCMonth()] : '—'), spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id }),
+      empty: !d.rows.length,
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
 }
 
@@ -486,7 +562,7 @@ async function saveSettings(payload) { const r = await api('/admin/settings', { 
 
 class AdminSettings extends Screen {
   constructor(p) { super(p); this.state = { edit: null, draft: '', toast: 0, toastText: '' }; }
-  async load() { this.d = await api('/admin/settings'); this.orig = JSON.parse(JSON.stringify(this.d.fields)); }
+  async load() { const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30').catch(() => null)]); this.d = d; this.hm = hm; this.orig = JSON.parse(JSON.stringify(d.fields)); }
   showToast(text) { const id = Date.now(); this.setState({ toast: id, toastText: text }); this.later(2200, () => { if (this.state.toast === id) this.setState({ toast: 0 }); }); }
   async refresh() { try { const d = await api('/admin/settings'); this.d = d; App.schedule(); } catch (e) { } }
   renderVals() {
@@ -526,6 +602,13 @@ class AdminSettings extends Screen {
         try { await saveSettings({ hours: d.hours_default }); d.hours = d.hours_default.slice(); self.showToast('Расписание сброшено'); self.refresh(); } catch (er) { UI.err(er); }
       },
       hours, comps, groups,
+      heat: (() => {
+        const hm = self.hm; if (!hm) return [];
+        const DS = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'], mx = Math.max(1, ...hm.grid.flat());
+        const out = [{ lbl: '', bg: 'transparent' }].concat(Array.from({ length: 24 }, (_, h) => ({ lbl: h % 6 ? '' : String(h).padStart(2, '0'), bg: 'transparent' })));
+        hm.grid.forEach((row, di) => { out.push({ lbl: DS[di], bg: 'transparent' }); row.forEach(n => out.push({ lbl: '', bg: n ? 'rgba(255,140,39,' + (0.15 + 0.85 * n / mx).toFixed(2) + ')' : 'rgba(255,255,255,0.04)' })); });
+        return out;
+      })(), heatTotal: self.hm ? self.hm.total : 0,
       methods: d.methods.map(m => ({ name: m[0], via: m[1], state: m[2] ? 'подключено' : 'не подключено', bg: m[2] ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.14)', fg: m[2] ? '#4CE06A' : '#9A949E' })),
       sheetOpen: !!e, eTitle: e ? e.title : '', eUnit: e ? e.unit : '', eMin: e ? e.min : 0, eMax: e ? e.max : 0, eStep: e ? e.step : 1,
       eMinL: e ? cfgFmt(e.min) + ' ' + e.unit : '', eMaxL: e ? cfgFmt(e.max) + ' ' + e.unit : '', eOrigL: e ? cfgFmt(e.cur) + ' ' + e.unit : '',
@@ -549,6 +632,93 @@ class AdminSettings extends Screen {
         } catch (er) { UI.err(er); }
       },
       toastOn: !!st.toast, toastText: st.toastText,
+    };
+  }
+}
+
+/* ---------- поддержка: список обращений и диалог (то же, что в десктопе, но под телефон) ---------- */
+class AdminSupport extends Screen {
+  constructor(p) { super(p); this.state = { f: 'open' }; }
+  async load() { this.d = await api('/admin/tickets'); this.every(5000, async () => { try { this.d = await api('/admin/tickets'); App.schedule(); } catch (e) { } }); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, openN = d.rows.filter(t => t.status === 'open').length;
+    const list = d.rows.filter(t => st.f === 'all' || t.status === 'open');
+    return {
+      headLine: openN ? openN + ' ' + F.plural(openN, 'открытое', 'открытых', 'открытых') : 'всё закрыто',
+      chips: [['open', 'Открытые · ' + openN], ['all', 'Все · ' + d.rows.length]].map(([k, l]) => ({ label: l, bg: k === st.f ? GRAD : '#141217', fg: k === st.f ? '#1A0E00' : '#FFFFFF', pick() { UI.haptic('select'); self.setState({ f: k }); } })),
+      rows: list.map(t => {
+        const open = t.status === 'open';
+        const tag = !open ? ['закрыто', '#6F6A73'] : t.last_side === 'user' ? ['ждёт ответа', '#FFB340'] : ['ждём клиента', '#9A949E'];
+        const txt = (t.last_text || 'нет сообщений').replace(/\s+/g, ' ');
+        return { href: 'Ticket.dc.html?id=' + t.id, label: t.label, when: F.ago(t.last), preview: txt.length > 90 ? txt.slice(0, 90) + '…' : txt, tag: tag[0], tagFg: tag[1] };
+      }),
+      empty: !list.length,
+    };
+  }
+}
+
+class AdminTicket extends Screen {
+  constructor(p) { super(p); this.state = { busy: false }; this.draft = ''; }
+  async load() { this.c = await api('/admin/tickets/' + this.params.id); this.every(4000, () => this.refresh()); }
+  async refresh() { try { this.c = await api('/admin/tickets/' + this.params.id); App.schedule(); } catch (e) { } }
+  afterRender() {
+    const box = document.querySelector('[data-chat]');
+    if (!box || !this.c) return;
+    const key = this.c.messages.length;
+    if (key === this._n) return;
+    this._n = key; box.scrollTop = box.scrollHeight;
+  }
+  async send() {
+    const text = (this.draft || '').trim();
+    if (!text) return UI.toast('напишите ответ', 'err');
+    if (this.state.busy) return;
+    this.setState({ busy: true });
+    const clear = () => { this.draft = ''; const ta = document.querySelector('[data-reply]'); if (ta) ta.value = ''; };
+    try { await api('/admin/tickets/' + this.c.id + '/reply', { body: { text } }); clear(); UI.haptic('success'); }
+    catch (e) { UI.err(e); if (/сохранено/.test(e.message)) clear(); }
+    await this.refresh();
+    if (this.alive) this.setState({ busy: false });
+  }
+  async closeIt() {
+    if (!(await UI.confirm('Закрыть обращение? Топик в группе удалится, клиент получит уведомление.'))) return;
+    try { await api('/admin/tickets/' + this.c.id + '/close', { method: 'POST' }); UI.toast('обращение закрыто'); await this.refresh(); } catch (e) { UI.err(e); }
+  }
+  renderVals() {
+    const self = this, c = this.c, open = c.status === 'open';
+    return {
+      label: c.label, status: open ? 'открыто' : 'закрыто', stFg: open ? '#4CE06A' : '#9A949E', stBg: open ? 'rgba(50,215,75,0.14)' : 'rgba(142,142,147,0.12)',
+      sub: 'id ' + c.id + ' · создано ' + F.date(c.created), canClose: open, canReply: open, close() { self.closeIt(); },
+      msgs: c.messages.map(m => { const user = m.side === 'user'; return { justify: user ? 'flex-start' : 'flex-end', bg: user ? '#1D1A21' : GRAD, fg: user ? '#E6E1EA' : '#1A0E00', who: user ? 'клиент' : 'поддержка', time: F.time(m.ts), text: m.text }; }),
+      noMsgs: !c.messages.length,
+      onDraft(e) { self.draft = e.target.value; }, send() { self.send(); }, sendOp: this.state.busy ? '0.5' : '1',
+    };
+  }
+}
+
+/* ---------- конкуренты: цены по ботам, сравнение с нашей, ступенчатый график ---------- */
+class AdminCompetitors extends Screen {
+  constructor(p) { super(p); this.state = { days: 7 }; }
+  async load() { this.d = await api('/admin/competitors?days=' + this.state.days); this.every(60000, async () => { try { const days = this.state.days; const d = await api('/admin/competitors?days=' + days); if (days === this.state.days) { this.d = d; App.schedule(); } } catch (e) { } }); }
+  async pick(days) { if (days === this.state.days) return; UI.haptic('select'); this.setState({ days }); try { this.d = await api('/admin/competitors?days=' + days); App.schedule(); } catch (e) { UI.err(e); } }
+  renderVals() {
+    const self = this, st = this.state, d = this.d;
+    const span = Math.max(1, d.now - d.since), X = ts => Math.max(0, Math.min(100, (ts - d.since) / span * 100));
+    const ourNowP = d.ours.length ? d.ours[d.ours.length - 1].price : null;
+    const bots = d.bots.map(b => {
+      const all = b.points.concat(d.ours).map(p => p.price);
+      const lo = all.length ? Math.min(...all) : 0, hi = all.length ? Math.max(...all) : 0;
+      const Y = p => hi > lo ? 92 - (p - lo) / (hi - lo) * 84 : 50;
+      const last = b.last;
+      const cmp = last != null && ourNowP != null ? (last < ourNowP ? 'дешевле нас на ' + F.num(ourNowP - last, 2) + ' ₽' : last > ourNowP ? 'дороже нас на ' + F.num(last - ourNowP, 2) + ' ₽' : 'цена как у нас') : 'нет свежей цены';
+      let note = d.our_changes ? 'реакций на наши изменения: ' + b.reacted + ' из ' + d.our_changes : 'наших изменений цены за период не было';
+      if (d.our_changes && b.avg_lag != null) note += ', обычно через ' + cmpLag(b.avg_lag);
+      return { handle: b.handle, last: last != null ? F.num(last, 2) + ' ₽' : '—', cmp, cmpFg: last != null && ourNowP != null && last < ourNowP ? '#FF8A84' : '#4CE06A',
+        dBot: cmpStepPath(b.points, X, Y), dOurs: cmpStepPath(d.ours, X, Y), note, changesTxt: 'сам сменил цену ' + b.changes + ' ' + F.plural(b.changes, 'раз', 'раза', 'раз') + ' за период' };
+    });
+    return {
+      rangeTxt: d.since ? 'с ' + F.dm(d.since) + ' по ' + F.dm(d.now) : '',
+      periods: CMP_PERIODS.map(v => ({ label: cmpPeriodLabel(v), bg: v === st.days ? GRAD : '#141217', fg: v === st.days ? '#1A0E00' : '#FFFFFF', pick() { self.pick(v); } })),
+      ourNow: ourNowP != null ? F.num(ourNowP, 2) + ' ₽' : '—', ourChanges: F.int(d.our_changes), bots, noData: d.bots.every(b => !b.points.length),
     };
   }
 }
