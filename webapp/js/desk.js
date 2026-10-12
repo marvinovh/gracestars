@@ -7,6 +7,7 @@ const DESK_ST = {
 };
 const SB = { d: null, ts: 0 };
 async function loadSidebar(force) {
+  if (!can('stats')) { SB.d = SB.d || { problems: [] }; return SB.d; }   // у роли нет права на сводку: цифры кошелька и прибыли ей не показываем
   if (!force && SB.d && Date.now() - SB.ts < 60000) return SB.d;
   SB.d = await api('/admin/summary?p=t'); SB.ts = Date.now();
   return SB.d;
@@ -260,7 +261,7 @@ class DeskClients extends Screen {
       roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
       ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · заработал ' + F.money0(u.refs_income) + ' ₽' : '0',
       refsBuy: (u.refs_buyers || 0) + ' · оборот ' + F.money0(u.refs_rev) + ' ₽', earned30: F.money0(u.refs_earned30) + ' ₽' } : {};
-    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные']];
+    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда']];
     return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
       headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
@@ -694,5 +695,34 @@ class DeskSupport extends Screen {
       askNotify: perm === 'default', notifyOn: perm === 'granted', notifyBlocked: perm === 'denied', notifyNA: perm === 'unsupported',
       notifyAsk() { ticketNotifyAsk(); }, closeSel() { self.closeSel(); },
     });
+  }
+}
+
+class DeskAudit extends Screen {
+  constructor(p) { super(p); this.state = { q: '', actor: 0, page: 1 }; this.t = { team: [], roles: [] }; }
+  url(st) { st = st || this.state; return '/admin/audit?q=' + encodeURIComponent(String(st.q).trim()) + '&actor=' + st.actor + '&page=' + st.page; }
+  async load() {
+    const [d, t] = await Promise.all([api(this.url()), can('roles') ? api('/admin/team') : null, loadSidebar()]);
+    this.d = d; if (t) this.t = t; this.state.page = d.page;
+    deskLive(this, async () => { const st0 = Object.assign({}, this.state); const d = await api(this.url(st0)); if (st0.page === this.state.page && st0.q === this.state.q && st0.actor === this.state.actor) this.d = d; });
+  }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const d = await api(this.url(next)); if (!this.alive) return; this.d = d; this.setState(Object.assign(patch, { page: d.page })); } catch (e) { UI.err(e); }
+  }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, t = this.t;
+    const who = [{ id: 0, label: 'Все' }].concat(t.team.slice(0, 8).map(m => ({ id: m.id, label: m.name })));
+    return Object.assign(sidebarVals(), {
+      headLine: F.int(d.found) + ' ' + F.plural(d.found, 'запись', 'записи', 'записей') + ' · обновляется само',
+      q: st.q, onQ(e) { self.search(e.target); },
+      who: who.map(w => ({ label: w.label, bg: w.id === st.actor ? GRAD : '#141217', fg: w.id === st.actor ? '#1A0E00' : '#FFFFFF', pick() { self.go({ actor: w.id, page: 1 }); } })),
+      rows: d.rows.map(e => ({ when: F.dm(e.ts) + ' ' + F.time(e.ts), who: e.name, role: e.role_name || 'клиент', src: e.src, action: e.action, hasTarget: !!e.target, target: e.target,
+        hasDetails: !!e.details, details: e.details, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result })),
+      empty: !d.rows.length,
+      team: t.team.map(m => ({ name: m.name, initial: F.initial(m.name), role: m.role_name, bg: m.role === 'owner' ? GRAD : avatarBg(m.id), open() { if (!m.locked) App.go('desk/Clients', { sel: m.id }); } })),
+      roles: t.roles.map(r => ({ name: r.name, desc: r.desc })),
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
 }

@@ -97,12 +97,12 @@ def auth(request):
     if init:
         u = check_init_data(init)
         if u and u.get("id"):
-            return u, int(u["id"]) in B.ADMIN_IDS
+            return u, B.is_staff(int(u["id"]))
         return None, False
     tok = request.headers.get("X-Session", "")
     if tok:
         row = q1("SELECT user_id, expires_at FROM web_sessions WHERE token = ?", (tok,))
-        if row and row[1] > time.time() and row[0] in B.ADMIN_IDS:
+        if row and row[1] > time.time() and B.is_staff(row[0]):
             u = B.get_user(row[0])
             name = u[1] if u else None
             return {"id": row[0], "username": (name or "").lstrip("@") or None, "first_name": name or "админ"}, True
@@ -145,14 +145,40 @@ def live_cache(ttl: float = 3.0):
         return wrap
     return deco
 
-def need_admin(handler):
+def _audit_details(request, d: dict) -> str:
+    """что передали в запросе — коротко и без длинных текстов (рассылки, ответы клиентам режем)"""
+    parts = []
+    for k, v in (d or {}).items():
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            parts.append(f"{k}={str(v)[:60]}")
+    return ", ".join(parts)[:300]
+
+def need_admin(handler, perm: str | None = None, label=None):
+    """доступ к админскому маршруту: нужен сотрудник с правом perm (владелец может все). изменения (не GET) пишутся в журнал действий:
+    label — текст или функция (request, тело) → текст"""
     async def wrap(request):
         u, adm = auth(request)
         if not u or not adm:
             return err("forbidden", 403)
-        request["user"], request["admin"] = u, adm
+        uid = int(u["id"])
+        request["user"], request["admin"], request["role"] = u, adm, B.role_of(uid)
+        src = "браузер" if request.headers.get("X-Session") else "мини-апп"
+        if perm and not B.can(uid, perm):
+            if request.method != "GET":
+                B.audit(uid, "отказано: нет права «" + perm + "»", request.path, "", src, "отказ")
+            return err("у вашей роли нет доступа: " + B.PERMS.get(perm, perm), 403)
         if request.method != "GET":
             _live_cache.clear()   # админ что-то изменил — следующий запрос должен увидеть свежие данные
+            try: d = await request.json()
+            except Exception: d = {}
+            resp = await handler(request)
+            status = getattr(resp, "status", 200)
+            try:
+                text = label(request, d) if callable(label) else (label or f"{request.method} {request.path}")
+                B.audit(uid, text, "", _audit_details(request, d if isinstance(d, dict) else {}), src, "ok" if status < 400 else f"ошибка {status}")
+            except Exception as e:
+                logging.error(f"audit: {e}")
+            return resp
         return await handler(request)
     return wrap
 
@@ -179,7 +205,7 @@ async def weblogin_poll(request):
         return err("expired", 410)
     if not row[0]:
         return ok(status="wait")
-    if row[0] not in B.ADMIN_IDS:
+    if not B.is_staff(row[0]):
         return ok(status="denied")
     qc("DELETE FROM web_logins WHERE nonce = ?", (nonce,))
     return ok(status="ok", token=row[1])
@@ -197,7 +223,7 @@ async def approve_web_login(message, nonce: str):
     row = q1("SELECT created_at, ip, ua FROM web_logins WHERE nonce = ?", (nonce,))
     if not row or time.time() - row[0] > 900:
         return await B.bot.send_message(uid, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ссылка для входа устарела. обновите страницу и попробуйте еще раз.")
-    if uid not in B.ADMIN_IDS:
+    if not B.is_staff(uid):
         qc("UPDATE web_logins SET user_id = ? WHERE nonce = ?", (uid, nonce))
         return await B.bot.send_message(uid, "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вход в админку доступен только администраторам.")
     kb = B.InlineKeyboardMarkup(inline_keyboard=[[
@@ -214,7 +240,7 @@ async def approve_web_login(message, nonce: str):
 async def confirm_web_login(callback, nonce: str, yes: bool):
     uid = callback.from_user.id
     row = q1("SELECT created_at, token FROM web_logins WHERE nonce = ?", (nonce,))
-    if uid not in B.ADMIN_IDS:
+    if not B.is_staff(uid):
         return await callback.answer("нет доступа", show_alert=True)
     if not row or time.time() - row[0] > 900 or row[1]:
         await callback.answer("запрос устарел", show_alert=True)
@@ -332,8 +358,9 @@ async def stars_price(uid: int, amount: int):
 async def me(request):
     u, adm = request["user"], request["admin"]
     row = B.get_user(uid_of(request))
-    return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm,
-              balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME)
+    role = B.role_of(uid_of(request)) if adm else None
+    return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
+              perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME)
 
 _hit_cache = {"ts": 0.0, "n": 500}
 
@@ -1404,10 +1431,12 @@ async def admin_clients(request):
                 continue
             if f == "top" and (oc or 0) < 1:
                 continue
+            if f == "staff" and B.role_of(uid) is None:
+                continue
             if qtext and qtext not in (name + str(uid)).lower():
                 continue
             out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
-                        "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid)})
+                        "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid), "role": B.role_of(uid)})
         if sort == "new":
             out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
         else:
@@ -1425,6 +1454,30 @@ def risk_payload(uid: int) -> dict:
             "linked": [{"id": x, "name": uname_of((B.get_user(x) or [0, None])[1], x)} for x in r["linked"][:8]],
             "holds": [{"id": h["id"], "amount": h["amount"], "reason": h["reason"], "referee": uname_of((B.get_user(h["referee"]) or [0, None])[1], h["referee"])} for h in B.ref_holds_of(uid)],
             "ledger": [{"delta": x["delta"], "after": x["after"], "reason": x["reason"], "meta": x["meta"], "ts": x["ts"]} for x in B.balance_history(uid, 12)]}
+
+async def admin_audit(request):
+    """журнал действий сотрудников: постранично (по 15), фильтр по сотруднику и поиск по тексту"""
+    page, per = _page_args(request)
+    try: actor = int(request.query.get("actor") or 0) or None
+    except ValueError: actor = None
+    q = (request.query.get("q") or "").strip()
+    total, rows = B.audit_rows(per, (page - 1) * per, actor, q)
+    pages = max(1, -(-total // per))
+    if page > pages:
+        page = pages
+        total, rows = B.audit_rows(per, (page - 1) * per, actor, q)
+    return ok(rows=[{"id": i, "ts": ts, "actor": a, "name": uname_of(n, a) if (n or a) else "—", "role": r, "role_name": B.ROLES[r][0] if r in B.ROLES else None,
+                     "action": act, "target": tg or "", "details": dt or "", "src": src or "", "result": res or "ok"}
+                    for i, ts, a, n, r, act, tg, dt, src, res in rows], found=total, page=page, pages=pages, per=per)
+
+async def admin_team(request):
+    """команда: владельцы и сотрудники с ролями + справочник ролей (кому что можно)"""
+    team = [{"id": u, "name": uname_of((B.get_user(u) or [0, None])[1], u), "role": "owner", "role_name": B.ROLES["owner"][0], "since": None, "av": avatar_url(u), "locked": True} for u in B.ADMIN_IDS]
+    for u, r, by, at in qa("SELECT user_id, role, granted_by, granted_at FROM staff ORDER BY granted_at"):
+        team.append({"id": u, "name": uname_of((B.get_user(u) or [0, None])[1], u), "role": r, "role_name": B.ROLES.get(r, (r,))[0], "since": at, "av": avatar_url(u), "locked": False,
+                     "by": uname_of((B.get_user(by) or [0, None])[1], by) if by else None})
+    roles = [{"key": k, "name": B.ROLES[k][0], "desc": B.ROLES[k][1], "perms": [B.PERMS[p] for p in B.ROLES[k][2]]} for k in ("owner",) + B.ASSIGNABLE_ROLES]
+    return ok(team=team, roles=roles)
 
 async def admin_user(request):
     uid = int(request.match_info["uid"])
@@ -1449,7 +1502,7 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, src=src or "не определен", risk=risk_payload(uid))
+              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
@@ -1461,10 +1514,32 @@ async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
     return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
 
+USER_ACTION_PERMS = {"balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage",
+                     "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles"}
+USER_ACTION_LABELS = {"balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка",
+                      "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
+                      "delete": "удаление аккаунта", "role": "роль в сервисе"}
+
 async def admin_user_action(request):
     uid = int(request.match_info["uid"]); action = request.match_info["action"]
     admin = uid_of(request)
     d = await body(request)
+    need = USER_ACTION_PERMS.get(action)
+    if need is None or not B.can(admin, need):
+        return err("у вашей роли нет доступа: " + B.PERMS.get(need, "действие недоступно"), 403)
+    # сотрудников и владельцев защищаем: блокировать и удалять их может только тот, кто выдает роли; владельцев — никто
+    if action in ("block", "delete") and B.role_of(uid) is not None and (uid in B.ADMIN_IDS or not B.can(admin, "roles")):
+        return err("аккаунт сотрудника или владельца блокировать и удалять нельзя", 403)
+    if action == "role":
+        role = d.get("role") or None
+        if uid in B.ADMIN_IDS or uid == admin:
+            return err("роль владельца и свою менять нельзя")
+        if not B.get_user(uid):
+            return err("пользователь не запускал бота")
+        if role is not None and role not in B.ASSIGNABLE_ROLES:
+            return err("такую роль выдать нельзя")
+        B.apply_role(uid, role, admin)
+        return ok(done=True, role=role, role_name=B.ROLES[role][0] if role else None)
     if action == "balance":
         try: amount = float(str(d.get("amount", "")).replace(",", "."))
         except ValueError: return err("введите число")
@@ -1530,7 +1605,7 @@ async def admin_user_action(request):
     if action == "delete":
         u = B.get_user(uid)
         qc("UPDATE users SET referrer_id = NULL WHERE referrer_id = ?", (uid,))
-        for tbl in ("users", "price_alerts", "reminders", "suspicious_seen", "live_home"):
+        for tbl in ("users", "price_alerts", "reminders", "suspicious_seen", "live_home", "staff"):
             col = "chat_id" if tbl == "live_home" else "user_id"
             qc(f"DELETE FROM {tbl} WHERE {col} = ?", (uid,))
         B.live_home.pop(uid, None)
@@ -1879,40 +1954,42 @@ def make_app() -> web.Application:
     r.add_post("/api/support/message", U(support_send))
     r.add_get("/api/roulette", U(roulette))
     r.add_post("/api/roulette/spin", U(roulette_spin))
-    r.add_get("/api/admin/summary", A(admin_summary))
-    r.add_get("/api/admin/funnel", A(admin_funnel))
-    r.add_get("/api/admin/heatmap", A(admin_heatmap))
-    r.add_get("/api/admin/hours_suggest", A(admin_hours_suggest))
-    r.add_get("/api/admin/health", A(admin_health))
-    r.add_get("/api/admin/competitors", A(admin_competitors))
-    r.add_get("/api/admin/tickets", A(admin_tickets))
-    r.add_get("/api/admin/tickets/state", A(admin_tickets_state))
-    r.add_get("/api/admin/tickets/{tid:\\d+}", A(admin_ticket))
-    r.add_post("/api/admin/tickets/{tid:\\d+}/close", A(admin_ticket_close))
-    r.add_post("/api/admin/tickets/{tid:\\d+}/reply", A(admin_ticket_reply))
-    r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle))
-    r.add_get("/api/admin/delivery", A(admin_delivery))
-    r.add_get("/api/admin/orders", A(admin_orders))
-    r.add_get("/api/admin/order/{oid:\\d+}", A(admin_order))
-    r.add_post("/api/admin/order/{oid:\\d+}/{action}", A(admin_order_action))
-    r.add_get("/api/admin/clients", A(admin_clients))
-    r.add_get("/api/admin/user/{uid:\\d+}", A(admin_user))
-    r.add_get("/api/admin/user/{uid:\\d+}/refs", A(admin_user_refs))
-    r.add_get("/api/admin/user/{uid:\\d+}/orders", A(admin_user_orders))
-    r.add_post("/api/admin/user/{uid:\\d+}/{action}", A(admin_user_action))
-    r.add_get("/api/admin/marketing", A(admin_marketing))
-    r.add_post("/api/admin/promo", A(admin_promo_create))
-    r.add_get("/api/admin/promo/{code}", A(admin_promo_info))
-    r.add_post("/api/admin/promo/{code}/delete", A(admin_promo_delete))
-    r.add_post("/api/admin/flash", A(admin_flash_create))
-    r.add_post("/api/admin/flash/{sid:\\d+}/stop", A(admin_flash_stop))
-    r.add_post("/api/admin/broadcast", A(admin_broadcast))
-    r.add_post("/api/admin/odds", A(admin_odds))
-    r.add_get("/api/admin/roulette/history", A(admin_roulette_history))
-    r.add_post("/api/admin/roulette/reset", A(admin_roulette_reset))
-    r.add_post("/api/admin/fund", A(admin_fund))
-    r.add_get("/api/admin/settings", A(admin_settings))
-    r.add_post("/api/admin/settings", A(admin_settings_save))
+    r.add_get("/api/admin/summary", A(admin_summary, "stats"))
+    r.add_get("/api/admin/funnel", A(admin_funnel, "stats"))
+    r.add_get("/api/admin/heatmap", A(admin_heatmap, "stats"))
+    r.add_get("/api/admin/hours_suggest", A(admin_hours_suggest, "settings"))
+    r.add_get("/api/admin/health", A(admin_health, "stats"))
+    r.add_get("/api/admin/competitors", A(admin_competitors, "stats"))
+    r.add_get("/api/admin/tickets", A(admin_tickets, "support"))
+    r.add_get("/api/admin/tickets/state", A(admin_tickets_state, "support"))
+    r.add_get("/api/admin/tickets/{tid:\\d+}", A(admin_ticket, "support"))
+    r.add_post("/api/admin/tickets/{tid:\\d+}/close", A(admin_ticket_close, "support", lambda r, d: f"закрыто обращение #{r.match_info['tid']}"))
+    r.add_post("/api/admin/tickets/{tid:\\d+}/reply", A(admin_ticket_reply, "support", lambda r, d: f"ответ клиенту в обращении #{r.match_info['tid']}"))
+    r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle, "marketing", "переключение авто-напоминаний"))
+    r.add_get("/api/admin/delivery", A(admin_delivery, "stats"))
+    r.add_get("/api/admin/orders", A(admin_orders, "orders_view"))
+    r.add_get("/api/admin/order/{oid:\\d+}", A(admin_order, "orders_view"))
+    r.add_post("/api/admin/order/{oid:\\d+}/{action}", A(admin_order_action, "orders_manage", lambda r, d: f"заказ #{r.match_info['oid']}: " + {'redeliver': 'повторная выдача', 'refund': 'возврат на баланс', 'resolve': 'засчитан выполненным'}.get(r.match_info['action'], r.match_info['action'])))
+    r.add_get("/api/admin/clients", A(admin_clients, "clients_view"))
+    r.add_get("/api/admin/user/{uid:\\d+}", A(admin_user, "clients_view"))
+    r.add_get("/api/admin/user/{uid:\\d+}/refs", A(admin_user_refs, "clients_view"))
+    r.add_get("/api/admin/user/{uid:\\d+}/orders", A(admin_user_orders, "clients_view"))
+    r.add_post("/api/admin/user/{uid:\\d+}/{action}", A(admin_user_action, None, lambda r, d: f"клиент {r.match_info['uid']}: " + USER_ACTION_LABELS.get(r.match_info['action'], r.match_info['action'])))
+    r.add_get("/api/admin/marketing", A(admin_marketing, "marketing"))
+    r.add_post("/api/admin/promo", A(admin_promo_create, "marketing", "создан промокод"))
+    r.add_get("/api/admin/promo/{code}", A(admin_promo_info, "marketing"))
+    r.add_post("/api/admin/promo/{code}/delete", A(admin_promo_delete, "marketing", lambda r, d: f"удалён промокод {r.match_info['code']}"))
+    r.add_post("/api/admin/flash", A(admin_flash_create, "marketing", "создана акция"))
+    r.add_post("/api/admin/flash/{sid:\\d+}/stop", A(admin_flash_stop, "marketing", lambda r, d: f"завершена акция #{r.match_info['sid']}"))
+    r.add_post("/api/admin/broadcast", A(admin_broadcast, "marketing", "запущена рассылка"))
+    r.add_post("/api/admin/odds", A(admin_odds, "settings", "изменены шансы рулетки"))
+    r.add_get("/api/admin/roulette/history", A(admin_roulette_history, "marketing"))
+    r.add_post("/api/admin/roulette/reset", A(admin_roulette_reset, "danger", "сброс рулетки"))
+    r.add_post("/api/admin/fund", A(admin_fund, "danger", "счёт на пополнение звёзд бота"))
+    r.add_get("/api/admin/audit", A(admin_audit, "audit"))
+    r.add_get("/api/admin/team", A(admin_team, "roles"))
+    r.add_get("/api/admin/settings", A(admin_settings, "settings"))
+    r.add_post("/api/admin/settings", A(admin_settings_save, "settings", "изменены настройки"))
     for d in ("screens", "assets", "vendor", "js"):
         r.add_static(f"/{d}/", os.path.join(WEB_DIR, d))
     r.add_get("/style.css", lambda req: web.FileResponse(os.path.join(WEB_DIR, "style.css")))

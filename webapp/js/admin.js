@@ -115,6 +115,7 @@ class AdminHome extends Screen {
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет' },
         { label: 'Новые клиенты', value: F.int(per.new_users), sub: 'подписка ' + (per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—') },
       ],
+      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'),
       supBg: openTk ? 'rgba(255,179,64,0.08)' : '#141217', supBorder: openTk ? 'rgba(255,179,64,0.35)' : 'rgba(255,255,255,0.06)', supIcon: openTk ? '#FFB340' : '#4CE06A', supFg: openTk ? '#FFB340' : '#9A949E',
       supSub: openTk ? openTk + ' ' + F.plural(openTk, 'открытое', 'открытых', 'открытых') : 'открытых нет',
       days7: days7.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽', w: (x.rev / mx7 * 100).toFixed(1), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })),
@@ -294,7 +295,7 @@ class AdminClients extends Screen {
   }
   renderVals() {
     const self = this, st = this.state, d = this.d, isRefs = st.f === 'refs';
-    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные']];
+    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда']];
     return Object.assign({
       totalText: F.int(d.total) + ' всего' + (String(st.q).trim() || st.f !== 'all' ? ' · найдено ' + F.int(d.found) : ''),
       chips: F_.map(([k, l]) => {
@@ -361,6 +362,20 @@ function userCardActions(self, u, reload) {
     riskBg: rk.level === 'high' ? 'rgba(255,105,97,0.14)' : rk.level === 'mid' || rk.holds.length ? 'rgba(255,140,39,0.16)' : '#141217',
     riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
     showRisk() { showUserRisk(u, reload); },
+    canManage: can('clients_manage'), canDanger: can('danger'), canRole: can('roles') && !u.is_admin && G.me && Number(G.me.id) !== Number(u.id),
+    roleBtn: 'Роль в сервисе: ' + (u.role_name || 'нет'),
+    async openRole() {
+      const roles = await api('/admin/team').then(r => r.roles).catch(e => { UI.err(e); return null; });
+      if (!roles) return;
+      const rows = roles.filter(r => r.key !== 'owner').map(r => `<button type="button" data-role="${r.key}" style="text-align:left;border:0;border-radius:16px;padding:12px 14px;background:${u.role === r.key ? 'rgba(255,140,39,0.18)' : '#1D1A21'};color:#fff;font-family:inherit;cursor:pointer;display:flex;flex-direction:column;gap:3px"><span style="font-size:16px;font-weight:700">${F.esc(r.name)}${u.role === r.key ? ' · сейчас' : ''}</span><span style="font-size:12px;color:#9A949E;line-height:1.35">${F.esc(r.desc)}</span></button>`).join('')
+        + (u.role ? '<button type="button" data-role="" style="border:0;border-radius:16px;height:46px;background:rgba(255,105,97,0.14);color:#FF8A84;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer">Снять роль</button>' : '');
+      const chosen = await new Promise(resolve => {
+        UI.sheet({ title: 'Роль для ' + u.name, text: 'Сотрудник получит сообщение от бота и увидит админку по правам роли.', html: '<div style="display:flex;flex-direction:column;gap:8px">' + rows + '</div>',
+          onMount(bg, close) { bg.addEventListener('click', e => { const b = e.target.closest('button[data-role]'); if (b) { resolve(b.dataset.role); close(null); } }); } }).then(() => resolve(undefined));
+      });
+      if (chosen === undefined) return;
+      if (await userAction(u.id, 'role', { role: chosen || null }, chosen ? 'роль выдана' : 'роль снята')) reload();
+    },
     showOrders() { showUserOrders(u.id).catch(UI.err); },
     showRefs() { showUserRefs(u.id).catch(UI.err); },
     async giveBalance() {
@@ -730,5 +745,39 @@ class AdminCompetitors extends Screen {
       periods: CMP_PERIODS.map(v => ({ label: cmpPeriodLabel(v), bg: v === st.days ? GRAD : '#141217', fg: v === st.days ? '#1A0E00' : '#FFFFFF', pick() { self.pick(v); } })),
       ourNow: ourNowP != null ? F.num(ourNowP, 2) + ' ₽' : '—', ourChanges: F.int(d.our_changes), bots, noData: d.bots.every(b => !b.points.length),
     };
+  }
+}
+
+/* ---------- журнал действий и команда ---------- */
+const AUDIT_FG = ok => ok === 'ok' ? '#FFFFFF' : '#FF8A84';
+function auditRow(e) {
+  const bad = e.result !== 'ok';
+  return { who: e.name + (e.role_name ? ' · ' + e.role_name : ''), when: F.dm(e.ts) + ' ' + F.time(e.ts), action: (bad ? '[' + e.result + '] ' : '') + e.action + (e.target ? ' · ' + e.target : ''),
+    hasDetails: !!e.details, details: e.details, meta: e.src, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result,
+    target: e.target, hasTarget: !!e.target, e_action: e.action };
+}
+class AdminAudit extends Screen {
+  constructor(p) { super(p); this.state = { tab: can('audit') ? 'log' : 'team', q: '', page: 1 }; }
+  url(st) { st = st || this.state; return '/admin/audit?q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  async load() {
+    const [d, t] = await Promise.all([can('audit') ? api(this.url()) : null, can('roles') ? api('/admin/team') : null]);
+    this.d = d || { rows: [], found: 0, page: 1, pages: 1, per: 15 }; this.t = t || { team: [], roles: [] };
+  }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const d = await api(this.url(next)); if (!this.alive) return; this.d = d; this.setState(Object.assign(patch, { page: d.page })); const sc = document.querySelector('#app .scr [style*="overflow-y"]'); if (sc) sc.scrollTop = 0; } catch (e) { UI.err(e); }
+  }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, t = this.t;
+    const tabs = [['log', 'Журнал', can('audit')], ['team', 'Команда', can('roles')]].filter(x => x[2]);
+    return Object.assign({
+      headLine: st.tab === 'log' ? F.int(d.found) + ' ' + F.plural(d.found, 'запись', 'записи', 'записей') : t.team.length + ' ' + F.plural(t.team.length, 'человек', 'человека', 'человек'),
+      tabs: tabs.map(([k, l]) => ({ label: l, bg: k === st.tab ? GRAD : '#141217', fg: k === st.tab ? '#1A0E00' : '#FFFFFF', pick() { UI.haptic('select'); self.setState({ tab: k }); } })),
+      isLog: st.tab === 'log', isTeam: st.tab === 'team', q: st.q, onQ(e) { self.search(e.target); },
+      rows: d.rows.map(auditRow), empty: !d.rows.length,
+      team: t.team.map(m => ({ name: m.name, initial: F.initial(m.name), role: m.role_name, bg: m.role === 'owner' ? GRAD : avatarBg(m.id), note: m.locked ? 'из .env' : (m.since ? 'с ' + F.dm(m.since) : ''), href: m.locked ? '#' : 'User.dc.html?id=' + m.id })),
+      roles: t.roles.map(r => ({ name: r.name, desc: r.desc })),
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
 }

@@ -181,27 +181,31 @@ ADMIN_CB_PREFIXES = ("admin_", "rk_", "rh_", "promo_", "comp_", "fund_target_", 
 _anim_ctx = contextvars.ContextVar("anim_ctx", default=True)  # False — экран админки: без анимации
 
 class SecurityMiddleware(BaseMiddleware):
-    """1) админские колбэки/состояния доступны только ADMIN_IDS; 2) простой антифлуд на пользователя"""
+    """1) админские колбэки/состояния: владельцам (ADMIN_IDS) всё, сотрудникам — по праву их роли (CB_PERMS/STATE_PERMS), остальным нет;
+    2) действия сотрудников, меняющие данные, пишутся в журнал; 3) простой антифлуд на пользователя"""
     def __init__(self):
         self.hits: dict[int, list[float]] = {}
 
     async def __call__(self, handler, event, data):
         user = getattr(event, "from_user", None)
         raw_state_ctx = data.get("raw_state") or ""
-        is_admin_ctx = (isinstance(event, types.CallbackQuery) and (event.data or "").startswith(ADMIN_CB_PREFIXES)) \
-            or raw_state_ctx.startswith(("AdminStates:", "PromoCreate:"))
+        cb_data = (event.data or "") if isinstance(event, types.CallbackQuery) else ""
+        state_name = raw_state_ctx.split(":", 1)[1] if raw_state_ctx.startswith(("AdminStates:", "PromoCreate:")) else ""
+        is_admin_ctx = cb_data.startswith(ADMIN_CB_PREFIXES) or bool(state_name)
         _anim_ctx.set(not is_admin_ctx)
         if user and user.id not in ADMIN_IDS:
-            reason = block_reason(user.id)
-            if reason is not None:
-                msg = f"ваш аккаунт заблокирован. причина: {reason}"
-                if isinstance(event, types.CallbackQuery):
-                    await event.answer(msg[:190], show_alert=True)
-                elif isinstance(event, types.Message) and time.time() - _block_notice.get(user.id, 0) > 60:
-                    _block_notice[user.id] = time.time()
-                    try: await event.answer(msg)
-                    except Exception: pass
-                return
+            role = role_of(user.id)
+            if role is None:
+                reason = block_reason(user.id)
+                if reason is not None:
+                    msg = f"ваш аккаунт заблокирован. причина: {reason}"
+                    if isinstance(event, types.CallbackQuery):
+                        await event.answer(msg[:190], show_alert=True)
+                    elif isinstance(event, types.Message) and time.time() - _block_notice.get(user.id, 0) > 60:
+                        _block_notice[user.id] = time.time()
+                        try: await event.answer(msg)
+                        except Exception: pass
+                    return
             now = time.time()
             h = [t for t in self.hits.get(user.id, []) if now - t < 10]
             h.append(now)
@@ -210,13 +214,40 @@ class SecurityMiddleware(BaseMiddleware):
                 self.hits = {k: v for k, v in self.hits.items() if v and now - v[-1] < 10}
             if len(h) > 25:
                 return  # флуд — молча игнорируем
-            raw_state = data.get("raw_state") or ""
-            is_admin_cb = isinstance(event, types.CallbackQuery) and (event.data or "").startswith(ADMIN_CB_PREFIXES)
-            if is_admin_cb or raw_state.startswith(("AdminStates:", "PromoCreate:")):
-                logging.warning(f"попытка доступа к админке: {user.id} ({getattr(event, 'data', None)})")
-                if isinstance(event, types.CallbackQuery):
-                    await event.answer("нет доступа", show_alert=True)
-                return
+            if is_admin_ctx:
+                if role is not None:
+                    need = cb_perm(cb_data) if cb_data else STATE_PERMS.get(state_name, "danger")
+                    if need == "*" or need in ROLES[role][2]:
+                        pass   # у роли есть право — идем дальше (журнал ниже)
+                    else:
+                        logging.warning(f"сотрудник {user.id} ({role}) без права «{need}»: {cb_data or raw_state_ctx}")
+                        audit(user.id, "отказано: нет права «" + need + "»", cb_data or raw_state_ctx, "", "бот", "отказ")
+                        if isinstance(event, types.CallbackQuery):
+                            await event.answer(f"у вашей роли нет доступа ({PERMS.get(need, need)})", show_alert=True)
+                        elif isinstance(event, types.Message):
+                            try: await event.answer("у вашей роли нет доступа к этому действию")
+                            except Exception: pass
+                        return
+                else:
+                    logging.warning(f"попытка доступа к админке: {user.id} ({getattr(event, 'data', None)})")
+                    if isinstance(event, types.CallbackQuery):
+                        await event.answer("нет доступа", show_alert=True)
+                    return
+        # журнал: кнопки, меняющие данные, и завершающие шаги ввода (владельцы тоже — журнал общий)
+        if user and is_staff(user.id):
+            try:
+                if cb_data:
+                    label = cb_audit_label(cb_data)
+                    if label: audit(user.id, label, cb_data, "", "бот")
+                elif state_name in STATE_AUDIT and isinstance(event, types.Message):
+                    extra = ""
+                    st = data.get("state")
+                    if st is not None:
+                        d = await st.get_data()
+                        extra = ", ".join(f"{k}={v}" for k, v in d.items() if isinstance(v, (int, float, str)) and len(str(v)) <= 40)
+                    audit(user.id, STATE_AUDIT[state_name], extra[:80], (event.text or event.caption or "")[:300], "бот")
+            except Exception as e:
+                logging.error(f"audit middleware: {e}")
         return await handler(event, data)
 
 dp.message.middleware(SecurityMiddleware())
@@ -449,6 +480,11 @@ def init_db():
     except sqlite3.OperationalError: pass
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_step_ts ON events (step, ts)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, ts)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS staff (user_id INTEGER PRIMARY KEY, role TEXT NOT NULL, granted_by INTEGER, granted_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor_id INTEGER, actor_name TEXT, role TEXT, "
+                   "action TEXT NOT NULL, target TEXT, details TEXT, src TEXT, result TEXT)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log (actor_id, ts)")
     # индексы под выборки по пользователю/времени/статусу: без них при росте базы каждый запрос — полный перебор таблицы,
     # а sqlite у бота синхронный и блокирует весь поток (замер: сводка админки на базе ×50 — 21 с)
     for ddl in ("orders_user ON orders (user_id, created_at)", "orders_status ON orders (status, pay_type, created_at)", "orders_payment ON orders (payment_id)",
@@ -874,6 +910,140 @@ def _setting(key: str, default=None):
 
 def _set_setting(key: str, value):
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)), commit=True)
+
+# ---------------------------------------------------------------- роли сотрудников и журнал действий
+# владельцы — ADMIN_IDS из .env (всегда полный доступ, роль не отнять и не выдать); остальные сотрудники — таблица staff
+PERMS = {
+    "stats": "сводка, воронка, скорость выдачи, цены конкурентов (чтение)",
+    "orders_view": "просмотр заказов",
+    "orders_manage": "операции с деньгами по заказам: повторная выдача, возврат, «засчитать»",
+    "clients_view": "просмотр клиентов и их карточек",
+    "clients_manage": "выдать баланс или подарок, написать клиенту, заблокировать",
+    "risk": "подозрительные аккаунты и придержанные бонусы",
+    "support": "обращения клиентов: ответить и закрыть",
+    "marketing": "промокоды, акции, рассылки, история рулетки",
+    "settings": "наценка, пороги, шансы рулетки, цены конкурентов",
+    "audit": "журнал действий",
+    "danger": "удаление аккаунтов, сброс рулетки, пополнение звёзд бота",
+    "roles": "выдача ролей сотрудникам",
+}
+ROLES = {
+    "owner": ("владелец", "полный доступ, включая роли, настройки цен и опасные операции", tuple(PERMS)),
+    "admin": ("администратор", "заказы, клиенты, деньги по заказам, подозрительные, маркетинг, поддержка, журнал. без настроек цен, ролей и удаления аккаунтов",
+              ("stats", "orders_view", "orders_manage", "clients_view", "clients_manage", "risk", "support", "marketing", "audit")),
+    "support": ("поддержка", "отвечает клиентам, смотрит заказы и клиентов. без денег и настроек", ("support", "orders_view", "clients_view")),
+    "marketer": ("маркетолог", "промокоды, акции, рассылки, воронка. без денег клиентов и заказов", ("stats", "marketing", "clients_view")),
+    "viewer": ("наблюдатель", "только просмотр: сводка, заказы, клиенты", ("stats", "orders_view", "clients_view")),
+}
+ASSIGNABLE_ROLES = ("admin", "support", "marketer", "viewer")   # владельцем делает только .env
+_staff_cache = {"ts": 0.0, "data": {}}
+
+def _staff_map() -> dict:
+    if time.time() - _staff_cache["ts"] > 5:
+        try:
+            _staff_cache["data"] = {u: r for u, r in db_query("SELECT user_id, role FROM staff", fetchall=True) or []}
+        except Exception:
+            pass
+        _staff_cache["ts"] = time.time()
+    return _staff_cache["data"]
+
+def role_of(user_id) -> str | None:
+    """owner / admin / support / marketer / viewer или None, если это обычный клиент"""
+    try: uid = int(user_id)
+    except (TypeError, ValueError): return None
+    if uid in ADMIN_IDS: return "owner"
+    r = _staff_map().get(uid)
+    return r if r in ROLES else None
+
+def is_staff(user_id) -> bool:
+    return role_of(user_id) is not None
+
+def perms_of(user_id) -> tuple:
+    r = role_of(user_id)
+    return ROLES[r][2] if r else ()
+
+def can(user_id, perm: str) -> bool:
+    return perm in perms_of(user_id)
+
+def set_role(user_id: int, role: str | None, by: int):
+    """выдать или снять роль (role=None). владельцам из .env и самому себе роль менять нельзя — проверяет вызывающий"""
+    if role is None:
+        db_query("DELETE FROM staff WHERE user_id = ?", (user_id,), commit=True)
+    else:
+        db_query("INSERT OR REPLACE INTO staff (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)", (user_id, role, by, int(time.time())), commit=True)
+    _staff_cache["ts"] = 0.0
+
+def audit(actor_id, action: str, target: str = "", details: str = "", src: str = "бот", result: str = "ok"):
+    """запись в журнал действий сотрудников: кто, что, над кем/чем, откуда (бот / мини-апп / браузер)"""
+    try:
+        u = get_user(actor_id) if actor_id else None
+        db_query("INSERT INTO audit_log (ts, actor_id, actor_name, role, action, target, details, src, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (int(time.time()), actor_id, (u[1] if u else None), role_of(actor_id), action[:200], str(target)[:80], str(details)[:400], src, result), commit=True)
+    except Exception as e:
+        logging.error(f"audit: {e}")
+
+def audit_rows(limit: int = 15, offset: int = 0, actor: int | None = None, q: str = ""):
+    where, args = [], []
+    if actor: where.append("actor_id = ?"); args.append(actor)
+    if q:
+        where.append("(action LIKE ? OR target LIKE ? OR details LIKE ? OR actor_name LIKE ?)"); args += [f"%{q}%"] * 4
+    w = ("WHERE " + " AND ".join(where)) if where else ""
+    total = db_query(f"SELECT COUNT(*) FROM audit_log {w}", tuple(args), fetchone=True)[0]
+    rows = db_query(f"SELECT id, ts, actor_id, actor_name, role, action, target, details, src, result FROM audit_log {w} ORDER BY id DESC LIMIT ? OFFSET ?", tuple(args) + (limit, offset), fetchall=True)
+    return total, rows
+
+# какое право нужно для кнопки админки в боте (по началу callback_data); первое совпадение. неизвестная админская кнопка — только владельцу
+CB_PERMS = [
+    (r"^admin_panel$", "*"), (r"^admin_wl_(ok|no):", "*"),
+    (r"^admin_funnel_nudge_", "marketing"), (r"^admin_funnel", "stats"), (r"^admin_delivery_", "stats"), (r"^admin_competitors$", "stats"),
+    (r"^comp_", "settings"), (r"^admin_cfg", "settings"), (r"^cfg_", "settings"), (r"^admin_change_markup$", "settings"),
+    (r"^pb_(\d+|re_\d+)$", "orders_view"), (r"^pb_", "orders_manage"), (r"^admin_problems_", "orders_view"), (r"^admin_orders_", "orders_view"),
+    (r"^admin_(suspicious|freebies)$", "risk"), (r"^(rk|rh)_", "risk"),
+    (r"^ucard_(del|delyes)_", "danger"), (r"^admin_reset_roulette$", "danger"), (r"^admin_fund_bot$|^fund_target_", "danger"),
+    (r"^ucard_(setrole|role)_", "roles"), (r"^admin_team$", "roles"), (r"^admin_audit_", "audit"),
+    (r"^ucard_(bal|gift|msg|block|unblock)_", "clients_manage"), (r"^admin_(add_balance|send_gift)$", "clients_manage"),
+    (r"^ucard_", "clients_view"), (r"^admin_(users_|user_search|top_users)", "clients_view"),
+    (r"^(admin_promos|admin_promo_stats|admin_broadcast|admin_flash|admin_roulette_history_|promo_|fl_|bc_)", "marketing"),
+]
+STATE_PERMS = {
+    "add_balance_user": "clients_manage", "add_balance_amount": "clients_manage", "gift_user_id": "clients_manage", "gift_text": "clients_manage",
+    "user_msg": "clients_manage", "user_block_reason": "clients_manage", "user_search": "clients_view",
+    "fund_bot_amount": "danger", "fund_bot_target": "danger", "reset_roulette_user": "danger",
+    "new_price": "settings", "new_markup": "settings", "comp_price": "settings", "cfg_value": "settings", "cfg_hours": "settings", "cfg_roul_chance": "settings", "cfg_roul_add": "settings",
+    "broadcast_msg": "marketing", "bc_filter": "marketing", "bc_btn_choice": "marketing", "bc_custom_text": "marketing", "bc_custom_url": "marketing", "bc_btn_style": "marketing", "bc_confirm": "marketing",
+    "flash_title": "marketing", "flash_pct": "marketing", "flash_hours": "marketing",
+    "ptype": "marketing", "pval": "marketing", "puses": "marketing", "code": "marketing", "add_uses_amount": "marketing",
+}
+# кнопки, меняющие данные: попадают в журнал (навигация по экранам — нет)
+CB_AUDIT = [
+    (r"^pb_reyes_(\d+)$", "повторная выдача заказа #{1}"), (r"^pb_pfix_(\d+)$", "фиксация выдачи premium по заказу #{1}"),
+    (r"^pb_rfyes_(\d+)$", "возврат на баланс по заказу #{1}"), (r"^pb_okyes_(\d+)$", "заказ #{1} засчитан выполненным"),
+    (r"^rk_ok_(\d+)$", "подозрительные: «всё чисто» для {1}"), (r"^rk_fz_(\d+)$", "подозрительные: заморозка или разморозка бонусов {1}"), (r"^rk_bl_(\d+)$", "подозрительные: блокировка {1}"),
+    (r"^rh_ok_(\d+)$", "начислен придержанный бонус #{1}"), (r"^rh_no_(\d+)$", "отклонён придержанный бонус #{1}"),
+    (r"^ucard_block_(\d+)$", "блокировка клиента {1}"), (r"^ucard_unblock_(\d+)$", "разблокировка клиента {1}"), (r"^ucard_delyes_(\d+)$", "удаление аккаунта {1}"),
+    (r"^ucard_setrole_(\d+)_(\w+)$", "роль клиента {1}: {2}"),
+    (r"^promo_del_(.+)$", "удаление промокода {1}"), (r"^promo_adduse_(.+)$", "добавление активаций промокода {1}"),
+    (r"^fl_end_(\d+)$", "завершение акции #{1}"), (r"^fl_go_(\d)$", "запуск акции"), (r"^bc_confirm_send$", "запуск рассылки"),
+    (r"^cfg_hours_reset$", "сброс расписания наценки по часам"), (r"^cfg_rl_reset$", "сброс шансов рулетки"), (r"^admin_funnel_nudge_", "переключение авто-напоминаний"),
+]
+# шаги ввода, которые завершают действие: текст сообщения пишем в журнал вместе с данными шага (кому, сколько)
+STATE_AUDIT = {"add_balance_amount": "выдача баланса", "gift_text": "отправка подарка", "user_msg": "сообщение клиенту", "user_block_reason": "блокировка клиента (причина)",
+               "fund_bot_amount": "пополнение звёзд бота", "reset_roulette_user": "сброс рулетки", "new_markup": "изменение базовой наценки", "comp_price": "ручная цена конкурента",
+               "cfg_value": "изменение настройки", "cfg_hours": "изменение расписания наценки", "cfg_roul_chance": "изменение шанса рулетки", "cfg_roul_add": "добавление приза рулетки", "flash_hours": "создание акции"}
+
+def cb_perm(data: str) -> str:
+    for rx, perm in CB_PERMS:
+        if re.search(rx, data): return perm
+    return "danger"   # админская кнопка, которой нет в таблице: не знаем, что делает, — только владельцу
+
+def cb_audit_label(data: str):
+    for rx, label in CB_AUDIT:
+        m = re.search(rx, data)
+        if m:
+            out = label
+            for i, g in enumerate(m.groups(), 1): out = out.replace("{%d}" % i, str(g))
+            return out
+    return None
 
 def fragment_price_text(base_ton: float, total_ton: float, comm_pct: float) -> str:
     """цена 1 ⭐ на fragment; блок про комиссию показываем только если она не нулевая"""
@@ -1650,7 +1820,7 @@ async def show_home(event, promo_msg: str = ""):
     is_cb = isinstance(event, types.CallbackQuery)
     chat_id = event.message.chat.id if is_cb else event.chat.id
     user_id = event.from_user.id
-    is_admin = user_id in ADMIN_IDS
+    is_admin = is_staff(user_id)
     kb = main_menu_kb(is_admin, user_id)
 
     live_home.pop(chat_id, None)
@@ -4952,7 +5122,7 @@ async def promo_stats_text(code: str) -> str:
 
 @dp.callback_query(F.data == "admin_promo_stats")
 async def admin_promo_stats(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     codes = db_query("SELECT code, deleted_at FROM promocodes", fetchall=True)
     lines = []
@@ -5279,7 +5449,7 @@ def _risk_card(user_id: int) -> tuple[str, "InlineKeyboardMarkup"]:
 
 @dp.callback_query(F.data == "admin_suspicious")
 async def admin_suspicious(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     items = find_suspicious()[:12]
     rows = [[InlineKeyboardButton(text=f"{_uname(u['name'])[:18]} · риск {u['score']}" + (f" · бонусов ждет {u['holds']}" if u["holds"] else ""), callback_data=f"rk_{u['id']}",
@@ -5294,7 +5464,7 @@ async def admin_suspicious(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "admin_freebies")
 async def admin_freebies(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     items = find_freebie_hunters()[:25]
     lines = [f"<code>{u['id']}</code> {html.escape(str(u['name'] or '—'))}: спинов {u['spins']}, промо {u['promos']}, выиграно {u['won']} ⭐, {u['age']} дн." for u in items]
@@ -5306,13 +5476,13 @@ async def admin_freebies(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^rk_\d+$"))
 async def risk_card_open(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     text, kb = _risk_card(int(callback.data.split("_")[1]))
     await render_screen(callback, text, kb)
 
 @dp.callback_query(F.data.regexp(r"^rk_(ok|fz|bl)_\d+$"))
 async def risk_card_action(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     _, act, uid = callback.data.split("_"); uid = int(uid)
     admin = callback.from_user.id
     name = html.escape(_uname((get_user(uid) or [0, None])[1]))
@@ -5337,7 +5507,7 @@ async def risk_card_action(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^rk_bal_\d+$"))
 async def risk_card_balance(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     uid = int(callback.data.split("_")[2])
     rows = balance_history(uid, 20)
     lines = [f"{_fmt_dt(r['ts'])[:16]} · <b>{r['delta']:+.2f}</b> → {r['after']:.2f} · {html.escape(r['reason'])}" + (f" ({html.escape(r['meta'])})" if r["meta"] else "") for r in rows]
@@ -5348,7 +5518,7 @@ async def risk_card_balance(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^rh_(ok|no)_\d+$"))
 async def ref_hold_action(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     _, act, hid = callback.data.split("_"); hid = int(hid)
     h = db_query("SELECT referrer_id FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
     if not h: return await callback.answer("не найдено", show_alert=True)
@@ -5429,7 +5599,7 @@ async def competitor_watch_scheduler():
 
 @dp.callback_query(F.data == "admin_competitors")
 async def admin_competitors(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     rows = [[InlineKeyboardButton(text=f"цена {h}", callback_data=f"comp_set_{i}", icon_custom_emoji_id="5323467815699655644")] for i, h in enumerate(COMPETITORS)]
@@ -5438,7 +5608,7 @@ async def admin_competitors(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("comp_set_"))
 async def admin_comp_set(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     idx = int(callback.data.split("_")[2])
     if idx >= len(COMPETITORS):
@@ -5868,7 +6038,7 @@ def funnel_kb(p: str, via: str = "all") -> InlineKeyboardMarkup:
 
 @dp.callback_query(F.data.regexp(r"^admin_funnel_(t|7|30|a)$"))
 async def admin_funnel(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     p = callback.data.rsplit("_", 1)[1]
     via = _funnel_via.get(callback.from_user.id, "all")
@@ -5876,7 +6046,7 @@ async def admin_funnel(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^admin_funnelvia_(all|bot|miniapp)_(t|7|30|a)$"))
 async def admin_funnel_via(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     _, _, via, p = callback.data.split("_")
     _funnel_via[callback.from_user.id] = via
@@ -5884,7 +6054,7 @@ async def admin_funnel_via(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^admin_funnel_nudge_(t|7|30|a)$"))
 async def admin_funnel_nudge_toggle(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     p = callback.data.rsplit("_", 1)[1]
     _set_setting("funnel_nudges", "0" if _setting("funnel_nudges", "1") == "1" else "1")
@@ -5894,7 +6064,7 @@ async def admin_funnel_nudge_toggle(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^admin_funnel_src_(t|7|30|a)$"))
 async def admin_funnel_sources(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     p = callback.data.rsplit("_", 1)[1]
     since = period_start(p)
@@ -6196,7 +6366,7 @@ def _problem_card_text(o: dict) -> str:
 
 @dp.callback_query(F.data.regexp(r"^admin_problems_\d+$"))
 async def admin_problems(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     page = int(callback.data.rsplit("_", 1)[1])
     items = find_problem_orders()
@@ -6219,7 +6389,7 @@ def _find_problem(oid: int):
 
 @dp.callback_query(F.data.regexp(r"^pb_\d+$"))
 async def pb_open(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[1])
     o = _find_problem(oid)
@@ -6246,7 +6416,7 @@ def _confirm_kb(yes_cb: str, oid: int, yes_text: str) -> InlineKeyboardMarkup:
 
 @dp.callback_query(F.data.regexp(r"^pb_re_\d+$"))
 async def pb_redeliver_ask(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     what = f"premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
@@ -6420,7 +6590,7 @@ async def problem_auto_retry_scheduler():
 
 @dp.callback_query(F.data.regexp(r"^pb_reyes_\d+$"))
 async def pb_redeliver_do(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     lock = f"redeliver:{oid}"
@@ -6449,7 +6619,7 @@ async def pb_redeliver_do(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^pb_pfix_\d+$"))
 async def pb_premium_fix(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     lock = f"redeliver:{oid}"
@@ -6469,14 +6639,14 @@ async def pb_premium_fix(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^pb_rf_\d+$"))
 async def pb_refund_ask(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     await render_screen(callback, f"<b>вернуть {o['amount']:.2f} руб. на баланс бота</b> пользователя <code>{o['user_id']}</code>?\n\nзаказ закроется, звезды выдаваться не будут. деньги пользователь потратит на любую покупку в боте.", _confirm_kb(f"pb_rfyes_{oid}", oid, "да, вернуть на баланс"))
 
 @dp.callback_query(F.data.regexp(r"^pb_rfyes_\d+$"))
 async def pb_refund_do(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     balance_change(o["user_id"], o["amount"], "refund", f"заказ #{oid}", callback.from_user.id)
@@ -6505,7 +6675,7 @@ async def mark_problem_done(o: dict, admin_id: int, src: str = "") -> str:
 
 @dp.callback_query(F.data.regexp(r"^pb_ok_\d+$"))
 async def pb_mark_ok_ask(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     what = f"premium на {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
@@ -6515,7 +6685,7 @@ async def pb_mark_ok_ask(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^pb_okyes_\d+$"))
 async def pb_mark_ok(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
+    if not is_staff(callback.from_user.id): return await callback.answer("нет доступа", show_alert=True)
     oid = int(callback.data.split("_")[2]); o = _find_problem(oid)
     if not o: return await callback.answer("заказ уже обработан", show_alert=True)
     lock = f"redeliver:{oid}"
@@ -6569,7 +6739,7 @@ def delivery_stats_text(per: str) -> str:
 
 @dp.callback_query(F.data.regexp(r"^admin_delivery_(24|7|30)$"))
 async def admin_delivery(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     per = callback.data.rsplit("_", 1)[1]
     row = [InlineKeyboardButton(text=("• " if per == k else "") + v[0], callback_data=f"admin_delivery_{k}") for k, v in DELIVERY_PERIODS.items()]
@@ -6683,7 +6853,7 @@ def _cfg_back(cb: str = "admin_cfg") -> InlineKeyboardMarkup:
 
 @dp.callback_query(F.data == "admin_cfg")
 async def admin_cfg(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     rows = [[InlineKeyboardButton(text=name, callback_data=f"admin_cfg_g_{g}", icon_custom_emoji_id="5323479888852727676")] for g, name in CFG_GROUPS.items()]
@@ -6698,7 +6868,7 @@ async def admin_cfg(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.regexp(r"^admin_cfg_g_(markup|ref|streak|limits)$"))
 async def admin_cfg_group(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     g = callback.data.rsplit("_", 1)[1]
@@ -6709,7 +6879,7 @@ async def admin_cfg_group(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.regexp(r"^cfg_edit_[A-Z_]+$"))
 async def cfg_edit_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     name = callback.data[len("cfg_edit_"):]
     if name not in CFG_FIELDS:
@@ -6740,7 +6910,7 @@ async def cfg_edit_value(message: types.Message, state: FSMContext):
 # расписание наценки по часам
 @dp.callback_query(F.data == "admin_cfg_hours")
 async def admin_cfg_hours(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -6751,7 +6921,7 @@ async def admin_cfg_hours(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "cfg_hours_edit")
 async def cfg_hours_edit(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.set_state(AdminStates.cfg_hours)
     await render_screen(callback, "введите час (или диапазон) и поправку в п.п. (от −10 до 10), например:\n<code>20 2</code> — в 20:00 +2\n<code>18-23 2</code> — с 18:00 до 23:59 +2\n<code>0-6 -2</code> — ночью −2\n<code>12-17 0</code> — убрать поправку", _cfg_back("admin_cfg_hours"))
@@ -6777,7 +6947,7 @@ async def cfg_hours_value(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "cfg_hours_reset")
 async def cfg_hours_reset(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     HOUR_MARKUP_ADJ.clear(); HOUR_MARKUP_ADJ.update(HOUR_MARKUP_ADJ_DEFAULT)
     _set_setting(_cfg_key("HOUR_MARKUP_ADJ"), json.dumps({str(h): x for h, x in HOUR_MARKUP_ADJ.items()}))
@@ -6809,14 +6979,14 @@ def _save_odds():
 
 @dp.callback_query(F.data == "admin_cfg_roul")
 async def admin_cfg_roul(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     await render_screen(callback, roulette_cfg_text(), roulette_cfg_kb())
 
 @dp.callback_query(F.data.regexp(r"^cfg_rl_\d+$"))
 async def cfg_rl_edit(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     i = int(callback.data.rsplit("_", 1)[1])
     if i >= len(ROULETTE_ODDS): return await callback.answer("нет такого приза", show_alert=True)
@@ -6846,7 +7016,7 @@ async def cfg_rl_chance(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "cfg_rl_add")
 async def cfg_rl_add(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.set_state(AdminStates.cfg_roul_add)
     await render_screen(callback, "введите размер скидки и шанс через пробел, например <code>20 2</code> — скидка 20% с шансом 2%:", _cfg_back("admin_cfg_roul"))
@@ -6869,7 +7039,7 @@ async def cfg_rl_add_value(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "cfg_rl_reset")
 async def cfg_rl_reset(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     ROULETTE_ODDS[:] = list(ROULETTE_ODDS_DEFAULT); _save_odds()
     await callback.answer("сброшено к стандартным")
@@ -6901,7 +7071,7 @@ def flash_card_text(sid: int) -> str:
 
 @dp.callback_query(F.data == "admin_flash")
 async def admin_flash(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     now = int(time.time())
@@ -6919,7 +7089,7 @@ async def admin_flash(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.regexp(r"^fl_\d+$"))
 async def fl_open(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     sid = int(callback.data[3:])
     row = db_query("SELECT active, ends_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
@@ -6931,7 +7101,7 @@ async def fl_open(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.regexp(r"^fl_end_\d+$"))
 async def fl_end(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     sid = int(callback.data.rsplit("_", 1)[1])
     await close_flash_sale(sid, by=callback.from_user.id)
@@ -6952,7 +7122,7 @@ async def close_flash_sale(sid: int, by: int | None = None):
 
 @dp.callback_query(F.data == "fl_new")
 async def fl_new(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear(); await state.set_state(AdminStates.flash_title)
     await render_screen(callback, "<b>новая акция</b>\n\nвведите название акции (его увидят пользователи), например «ночная распродажа»:", _cfg_back("admin_flash"))
@@ -6984,7 +7154,7 @@ async def fl_pct(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.regexp(r"^fl_seg_(all|new|buyers|lapsed)$"))
 async def fl_seg(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     seg = callback.data.rsplit("_", 1)[1]
     await state.update_data(fl_seg=seg); await state.set_state(AdminStates.flash_hours)
@@ -7009,7 +7179,7 @@ async def fl_hours(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.regexp(r"^fl_go_(0|1)$"))
 async def fl_go(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     d = await state.get_data()
     if not all(k in d for k in ("fl_title", "fl_pct", "fl_seg", "fl_hours")):
@@ -7060,10 +7230,42 @@ async def flash_sale_scheduler():
 
 # --- админ панель ---
 
+def panel_kb(uid: int) -> InlineKeyboardMarkup:
+    """кнопки админ-панели по правам роли: у каждой кнопки свое право, лишние не показываем"""
+    n_pb = len(find_problem_orders()) if can(uid, "orders_view") else 0
+    B = InlineKeyboardButton
+    rows = [
+        [("orders_view", B(text="заказы", callback_data="admin_orders_0", icon_custom_emoji_id="5323539670502518495")),
+         ("marketing", B(text="история рулетки", callback_data="admin_roulette_history_0", icon_custom_emoji_id="5323561935612980423"))],
+        [("danger", B(text="пополнить баланс бота (⭐)", callback_data="admin_fund_bot", icon_custom_emoji_id="5323467815699655644"))],
+        [("marketing", B(text="рассылка", callback_data="admin_broadcast", icon_custom_emoji_id="5323617336396130060")),
+         ("marketing", B(text="промокоды", callback_data="admin_promos", icon_custom_emoji_id="5323439980016610880"))],
+        [("stats", B(text="воронка продаж", callback_data="admin_funnel_7", icon_custom_emoji_id="5323616932669203686")),
+         ("stats", B(text="скорость выдачи", callback_data="admin_delivery_24", icon_custom_emoji_id="5323524165670578490"))],
+        [("orders_view", problems_btn(f"проблемные заказы ({n_pb})")),
+         ("settings", B(text="настройки", callback_data="admin_cfg", icon_custom_emoji_id="5323479888852727676"))],
+        [("marketing", B(text="акции", callback_data="admin_flash", icon_custom_emoji_id="5323617336396130060"))],
+        [("stats", B(text="конкуренты", callback_data="admin_competitors", icon_custom_emoji_id="5323466703303126713")),
+         ("risk", B(text="подозрительные", callback_data="admin_suspicious", icon_custom_emoji_id="5323495732987078635"))],
+        [("clients_view", B(text="пользователи", callback_data="admin_users_n_0", icon_custom_emoji_id="5323439980016610880")),
+         ("danger", B(text="сброс рулетки", callback_data="admin_reset_roulette", icon_custom_emoji_id="5323561935612980423"))],
+        [("audit", B(text="журнал действий", callback_data="admin_audit_0", icon_custom_emoji_id="5323362898238551250")),
+         ("roles", B(text="команда", callback_data="admin_team", icon_custom_emoji_id="5323623654293023163"))],
+    ]
+    out = []
+    for row in rows:
+        keep = [b for perm, b in row if can(uid, perm)]
+        if keep: out.append(keep)
+    out.append([B(text="выход", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    return InlineKeyboardMarkup(inline_keyboard=out)
+
 @dp.callback_query(F.data == "admin_panel")
 async def process_admin_panel(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
+    if not can(callback.from_user.id, "stats"):   # у роли нет права на сводку: короткая панель без цифр по деньгам
+        r = role_of(callback.from_user.id)
+        return await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>панель сотрудника</b>\n\nваша роль: <b>{ROLES[r][0]}</b>\n<i>{ROLES[r][1]}</i>", panel_kb(callback.from_user.id))
         
     users = db_query("SELECT COUNT(*), SUM(balance), SUM(stars_bought), SUM(orders_count), SUM(total_spent) FROM users", fetchone=True)
     total_users = users[0] or 0
@@ -7116,28 +7318,12 @@ async def process_admin_panel(callback: types.CallbackQuery):
         "<i>логи транзакций отправляются в подключенную группу.</i>"
     )
     
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="заказы", callback_data="admin_orders_0", icon_custom_emoji_id="5323539670502518495"),
-         InlineKeyboardButton(text="история рулетки", callback_data="admin_roulette_history_0", icon_custom_emoji_id="5323561935612980423")],
-        [InlineKeyboardButton(text="пополнить баланс бота (⭐)", callback_data="admin_fund_bot", icon_custom_emoji_id="5323467815699655644")],
-        [InlineKeyboardButton(text="рассылка", callback_data="admin_broadcast", icon_custom_emoji_id="5323617336396130060"),
-         InlineKeyboardButton(text="промокоды", callback_data="admin_promos", icon_custom_emoji_id="5323439980016610880")],
-        [InlineKeyboardButton(text="воронка продаж", callback_data="admin_funnel_7", icon_custom_emoji_id="5323616932669203686"),
-         InlineKeyboardButton(text="скорость выдачи", callback_data="admin_delivery_24", icon_custom_emoji_id="5323524165670578490")],
-        [problems_btn(f"проблемные заказы ({len(find_problem_orders())})"),
-         InlineKeyboardButton(text="настройки", callback_data="admin_cfg", icon_custom_emoji_id="5323479888852727676")],
-        [InlineKeyboardButton(text="акции", callback_data="admin_flash", icon_custom_emoji_id="5323617336396130060")],
-        [InlineKeyboardButton(text="конкуренты", callback_data="admin_competitors", icon_custom_emoji_id="5323466703303126713"),
-         InlineKeyboardButton(text="подозрительные", callback_data="admin_suspicious", icon_custom_emoji_id="5323495732987078635")],
-        [InlineKeyboardButton(text="пользователи", callback_data="admin_users_n_0", icon_custom_emoji_id="5323439980016610880"),
-         InlineKeyboardButton(text="сброс рулетки", callback_data="admin_reset_roulette", icon_custom_emoji_id="5323561935612980423")],
-        [InlineKeyboardButton(text="выход", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
-    ])
+    kb = panel_kb(callback.from_user.id)
     await render_screen(callback, text, kb)
 
 @dp.callback_query(F.data.startswith("admin_orders_"))
 async def process_admin_orders(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
         
     page = int(callback.data.split("_")[2])
@@ -7186,7 +7372,7 @@ async def process_admin_orders(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("admin_roulette_history_"))
 async def process_admin_roulette_history(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     
     page = int(callback.data.split("_")[3])
     limit = 10
@@ -7218,7 +7404,7 @@ async def process_admin_roulette_history(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "admin_send_gift")
 async def admin_send_gift_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, "введите id пользователя, которому нужно отправить подарок <tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> :", kb)
     await state.set_state(AdminStates.gift_user_id)
@@ -7260,7 +7446,7 @@ async def admin_send_gift_text(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "admin_add_balance")
 async def admin_add_balance_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, "введите id пользователя или его @username для выдачи баланса:", kb)
     await state.set_state(AdminStates.add_balance_user)
@@ -7320,7 +7506,7 @@ async def admin_add_balance_amount_step(message: types.Message, state: FSMContex
 
 @dp.callback_query(F.data == "admin_fund_bot")
 async def admin_fund_bot_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     await state.clear()
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="выставить счет себе", callback_data="fund_target_self", icon_custom_emoji_id="5323623654293023163")],
@@ -7331,7 +7517,7 @@ async def admin_fund_bot_start(callback: types.CallbackQuery, state: FSMContext)
 
 @dp.callback_query(F.data == "fund_target_self")
 async def admin_fund_target_self(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     await state.update_data(fund_target=callback.from_user.id, fund_target_name="вам")
     await _ask_fund_amount(callback, state)
 
@@ -7416,7 +7602,7 @@ async def successful_payment_handler(message: types.Message):
 
 @dp.callback_query(F.data == "admin_change_markup")
 async def admin_change_markup_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_cfg", icon_custom_emoji_id="5323458882167676451")]])
     current_markup = get_base_markup()
@@ -7452,7 +7638,7 @@ async def admin_change_markup_process(message: types.Message, state: FSMContext)
 
 @dp.callback_query(F.data == "admin_reset_roulette")
 async def admin_reset_roulette_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, "введите id пользователя, которому нужно обнулить кулдаун рулетки:\n\n<i>(или отправьте 0, чтобы сбросить таймер абсолютно всем пользователям)</i>", kb)
@@ -7485,7 +7671,7 @@ async def admin_reset_roulette_process(message: types.Message, state: FSMContext
 
 @dp.callback_query(F.data == "admin_promos")
 async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
     await state.clear()
     
@@ -7517,7 +7703,7 @@ async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("promo_info_"))
 async def promo_info_view(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     code = callback.data.replace("promo_info_", "")
     await render_promo_details(callback, code)
 
@@ -7552,7 +7738,7 @@ async def render_promo_details(event, code: str):
 
 @dp.callback_query(F.data.startswith("promo_del_"))
 async def promo_delete_handler(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     code = callback.data.replace("promo_del_", "")
     db_query("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL", (int(time.time()), code), commit=True)
     await callback.answer(f"промокод {code} успешно удален!", show_alert=True)
@@ -7560,7 +7746,7 @@ async def promo_delete_handler(callback: types.CallbackQuery, state: FSMContext)
 
 @dp.callback_query(F.data.startswith("promo_adduse_"))
 async def promo_add_uses_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS: return
+    if not is_staff(callback.from_user.id): return
     code = callback.data.replace("promo_adduse_", "")
     await state.update_data(edit_promo_code=code)
     
@@ -7586,7 +7772,7 @@ async def promo_add_uses_process(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "promo_add")
 async def promo_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="на баланс", callback_data="promo_type_balance", icon_custom_emoji_id="5323467815699655644")],
@@ -7699,7 +7885,7 @@ async def send_broadcast_post(chat_id: int, data: dict, reply_markup: InlineKeyb
 
 @dp.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, "отправьте сообщение для рассылки (можно с фото, видео и html разметкой):", kb)
@@ -7959,7 +8145,7 @@ def _users_nav_rows(sort: str, page: int, pages: int) -> list:
 
 @dp.callback_query(F.data.regexp(r"^admin_users_[nt]_\d+$"))
 async def admin_users_list(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     _, _, sort, page = callback.data.split("_")
@@ -7987,14 +8173,14 @@ async def _render_users_list(callback, sort: str, page: int):
 
 @dp.callback_query(F.data == "admin_top_users")
 async def admin_top_users_alias(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     await state.clear()
     await _render_users_list(callback, "t", 0)
 
 @dp.callback_query(F.data == "admin_user_search")
 async def admin_user_search_start(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id not in ADMIN_IDS:
+    if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")]])
     await state.set_state(AdminStates.user_search)
@@ -8031,6 +8217,93 @@ def _referral_income_estimate(ref_uid: int) -> float:
     txs = db_query("SELECT amount_rub FROM transactions WHERE user_id = ? ORDER BY created_at", (ref_uid,), fetchall=True)
     return sum(a * (REF_FIRST_PCT if i == 0 else REF_NEXT_PCT) / 100.0 for i, (a,) in enumerate(txs))
 
+@dp.callback_query(F.data.regexp(r"^ucard_role_\d+$"))
+async def ucard_role_menu(callback: types.CallbackQuery):
+    if not can(callback.from_user.id, "roles"): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.rsplit("_", 1)[1])
+    if uid in ADMIN_IDS or uid == callback.from_user.id:
+        return await callback.answer("роль владельца и свою менять нельзя", show_alert=True)
+    cur = role_of(uid)
+    lines = [f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>роль в сервисе для {html.escape(_uname((get_user(uid) or [0, None])[1]))}</b> (<code>{uid}</code>)\n",
+             f"сейчас: <b>{ROLES[cur][0] if cur else 'нет'}</b>\n"]
+    for r in ASSIGNABLE_ROLES:
+        lines.append(f"<b>{ROLES[r][0]}</b> — {ROLES[r][1]}")
+    rows = [[InlineKeyboardButton(text=("✓ " if cur == r else "") + ROLES[r][0], callback_data=f"ucard_setrole_{uid}_{r}")] for r in ASSIGNABLE_ROLES]
+    if cur: rows.append([InlineKeyboardButton(text="снять роль", callback_data=f"ucard_setrole_{uid}_none", icon_custom_emoji_id="5323780888750763308")])
+    rows.append([InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^ucard_setrole_\d+_(admin|support|marketer|viewer|none)$"))
+async def ucard_set_role(callback: types.CallbackQuery):
+    if not can(callback.from_user.id, "roles"): return await callback.answer("нет доступа", show_alert=True)
+    _, _, uid_s, role = callback.data.split("_")
+    uid = int(uid_s)
+    if uid in ADMIN_IDS or uid == callback.from_user.id:
+        return await callback.answer("роль владельца и свою менять нельзя", show_alert=True)
+    if not get_user(uid):
+        return await callback.answer("пользователь не запускал бота", show_alert=True)
+    new = None if role == "none" else role
+    if new is not None and new not in ASSIGNABLE_ROLES:
+        return await callback.answer("такую роль выдать нельзя", show_alert=True)
+    err = apply_role(uid, new, callback.from_user.id)
+    await callback.answer("роль снята" if new is None else f"выдана роль: {ROLES[new][0]}")
+    await render_user_card(callback, uid)
+
+def apply_role(uid: int, new: str | None, by: int):
+    """выдача и снятие роли (бот, мини-апп, десктоп): запись, уведомление сотруднику, завершение веб-сессий при снятии"""
+    old = role_of(uid)
+    set_role(uid, new, by)
+    if new is None:
+        db_query("DELETE FROM web_sessions WHERE user_id = ?", (uid,), commit=True)
+    text = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вам выдана роль <b>{ROLES[new][0]}</b>: {ROLES[new][1]}.\nоткройте админ-панель в главном меню бота или в мини-аппе (вкладка «админка»)." if new
+            else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ваша роль сотрудника снята, доступ к админке закрыт.")
+    if old != new:
+        asyncio.create_task(_notify_user(uid, text))
+
+async def _notify_user(uid: int, text: str):
+    try: await bot.send_message(uid, text)
+    except Exception: pass
+
+@dp.callback_query(F.data == "admin_team")
+async def admin_team_screen(callback: types.CallbackQuery):
+    if not can(callback.from_user.id, "roles"): return await callback.answer("нет доступа", show_alert=True)
+    rows_db = db_query("SELECT user_id, role FROM staff ORDER BY granted_at", fetchall=True) or []
+    lines = ["<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>команда</b>\n"]
+    btns = []
+    for uid in ADMIN_IDS:
+        lines.append(f"{html.escape(_uname((get_user(uid) or [0, None])[1]))} — <b>владелец</b>")
+    for uid, r in rows_db:
+        nm = _uname((get_user(uid) or [0, None])[1])
+        lines.append(f"{html.escape(nm)} — <b>{ROLES.get(r, (r,))[0]}</b>")
+        btns.append([InlineKeyboardButton(text=f"{nm[:20]} · {ROLES.get(r, (r,))[0]}", callback_data=f"ucard_{uid}")])
+    lines.append("\n<i>роль выдается в карточке пользователя: «пользователи» → найти человека → «роль в сервисе». человек должен хотя бы раз запустить бота.</i>")
+    lines.append("\n" + "\n".join(f"<b>{ROLES[r][0]}</b>: {ROLES[r][1]}" for r in ASSIGNABLE_ROLES))
+    btns.append([InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")])
+    await render_long_screen(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=btns))
+
+AUDIT_PER_PAGE = 8
+
+@dp.callback_query(F.data.regexp(r"^admin_audit_\d+$"))
+async def admin_audit_screen(callback: types.CallbackQuery):
+    if not can(callback.from_user.id, "audit"): return await callback.answer("нет доступа", show_alert=True)
+    page = int(callback.data.rsplit("_", 1)[1])
+    total, rows = audit_rows(AUDIT_PER_PAGE, page * AUDIT_PER_PAGE)
+    pages = max(1, -(-total // AUDIT_PER_PAGE))
+    lines = [f"<tg-emoji emoji-id='5323362898238551250'>🧐</tg-emoji> <b>журнал действий</b> · стр. {page + 1} из {pages} · всего {total}\n"]
+    for _id, ts, actor, name, role, action, target, details, src, result in rows:
+        who = html.escape(_uname(name)) if name else str(actor)
+        rl = f" ({ROLES[role][0]})" if role in ROLES else ""
+        t = datetime.datetime.fromtimestamp(ts, MSK).strftime("%d.%m %H:%M")
+        extra = (" · " + html.escape(str(details)[:60])) if details else ""
+        bad = " <b>[отказ]</b>" if result != "ok" else ""
+        lines.append(f"<code>{t}</code> {who}{rl} · {src}\n{html.escape(action)}{(' · ' + html.escape(str(target))) if target else ''}{extra}{bad}\n")
+    if not rows: lines.append("записей пока нет")
+    nav = []
+    if page > 0: nav.append(InlineKeyboardButton(text="новее", callback_data=f"admin_audit_{page - 1}", icon_custom_emoji_id="5323458882167676451"))
+    if page < pages - 1: nav.append(InlineKeyboardButton(text="старее", callback_data=f"admin_audit_{page + 1}", icon_custom_emoji_id="5323458882167676451"))
+    kb = InlineKeyboardMarkup(inline_keyboard=([nav] if nav else []) + [[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
+    await render_long_screen(callback, "\n".join(lines), kb)
+
 async def render_user_card(event, uid: int):
     u = db_query("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, blocked_at FROM users WHERE user_id = ?", (uid,), fetchone=True)
     if not u:
@@ -8051,6 +8324,7 @@ async def render_user_card(event, uid: int):
     lines = [
         f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>{html.escape(_uname(name))}</b>  <code>{uid}</code>",
         f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>заблокирован</b> {_fmt_dt(bat) if bat else ''}\nпричина: {html.escape(str(breason or 'не указана'))}" if blocked else None,
+        (f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> роль в сервисе: <b>{ROLES[role_of(uid)][0]}</b>" if role_of(uid) else None),
         f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> запустил бота: {_fmt_dt(created) if created else '—'}",
         f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс: <b>{balance:.2f} руб.</b>",
         f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> покупок звезд: <b>{sold[0]}</b> · {sold[2]} ⭐ на {sold[1]:.2f} руб." + (f" · последняя {_fmt_dt(sold[3])}" if sold[3] else ""),
@@ -8064,23 +8338,26 @@ async def render_user_card(event, uid: int):
     ]
     text = "\n".join(l for l in lines if l is not None)
     is_adm = uid in ADMIN_IDS
-    rows = [
-        [InlineKeyboardButton(text="заказы", callback_data=f"ucard_orders_{uid}_0", icon_custom_emoji_id="5323539670502518495"),
-         InlineKeyboardButton(text=f"рефералы ({refs_cnt or 0})", callback_data=f"ucard_refs_{uid}", icon_custom_emoji_id="5323449209901326661")],
-        [InlineKeyboardButton(text="выдать баланс", callback_data=f"ucard_bal_{uid}", icon_custom_emoji_id="5323467815699655644"),
-         InlineKeyboardButton(text="отправить подарок", callback_data=f"ucard_gift_{uid}", icon_custom_emoji_id="5323350541617637482")],
-        [InlineKeyboardButton(text="отправить сообщение", callback_data=f"ucard_msg_{uid}", icon_custom_emoji_id="5323305508885539743")],
-    ]
-    if not is_adm:
+    viewer = getattr(getattr(event, "from_user", None), "id", None)
+    rows = [[InlineKeyboardButton(text="заказы", callback_data=f"ucard_orders_{uid}_0", icon_custom_emoji_id="5323539670502518495"),
+             InlineKeyboardButton(text=f"рефералы ({refs_cnt or 0})", callback_data=f"ucard_refs_{uid}", icon_custom_emoji_id="5323449209901326661")]]
+    if can(viewer, "clients_manage"):
+        rows += [[InlineKeyboardButton(text="выдать баланс", callback_data=f"ucard_bal_{uid}", icon_custom_emoji_id="5323467815699655644"),
+                  InlineKeyboardButton(text="отправить подарок", callback_data=f"ucard_gift_{uid}", icon_custom_emoji_id="5323350541617637482")],
+                 [InlineKeyboardButton(text="отправить сообщение", callback_data=f"ucard_msg_{uid}", icon_custom_emoji_id="5323305508885539743")]]
+    if can(viewer, "roles") and not is_adm and uid != viewer:
+        r_now = role_of(uid)
+        rows.append([InlineKeyboardButton(text=f"роль в сервисе: {ROLES[r_now][0] if r_now else 'нет'}", callback_data=f"ucard_role_{uid}", icon_custom_emoji_id="5323623654293023163")])
+    if not is_adm and can(viewer, "clients_manage"):
         rows.append([InlineKeyboardButton(text="разблокировать" if blocked else "заблокировать", callback_data=f"ucard_{'unblock' if blocked else 'block'}_{uid}", icon_custom_emoji_id="5323780888750763308"),
-                     InlineKeyboardButton(text="удалить аккаунт", callback_data=f"ucard_del_{uid}", icon_custom_emoji_id="5323780888750763308")])
+                     *([InlineKeyboardButton(text="удалить аккаунт", callback_data=f"ucard_del_{uid}", icon_custom_emoji_id="5323780888750763308")] if can(viewer, "danger") else [])])
     if ref_id:
         rows.append([InlineKeyboardButton(text="карточка реферера", callback_data=f"ucard_{ref_id}", icon_custom_emoji_id="5323449209901326661")])
     rows.append([InlineKeyboardButton(text="к списку", callback_data="admin_users_n_0", icon_custom_emoji_id="5323458882167676451")])
     await render_screen(event, text, InlineKeyboardMarkup(inline_keyboard=rows))
 
 def _adm(callback) -> bool:
-    return callback.from_user.id in ADMIN_IDS
+    return is_staff(callback.from_user.id)
 
 @dp.callback_query(F.data.regexp(r"^ucard_\d+$"))
 async def ucard_open(callback: types.CallbackQuery, state: FSMContext):
@@ -8561,7 +8838,7 @@ async def ticket_send_user(uid: int, text: str):
 async def ticket_admin_reply(message: types.Message):
     if not LOG_GROUP_ID or str(message.chat.id) != str(LOG_GROUP_ID):
         return
-    if message.from_user is None or message.from_user.id not in ADMIN_IDS:
+    if message.from_user is None or not can(message.from_user.id, "support"):
         return
     row = db_query("SELECT id, user_id FROM tickets WHERE thread_id = ? AND status = 'open'", (message.message_thread_id,), fetchone=True)
     text = (message.text or "").strip()

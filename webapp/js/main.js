@@ -7,10 +7,10 @@ const ROUTES = {
   'admin/Support': AdminSupport, 'admin/Ticket': AdminTicket, 'admin/Competitors': AdminCompetitors,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
-  'desk/Health': DeskHealth, 'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport,
+  'desk/Health': DeskHealth, 'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport, 'desk/Audit': DeskAudit, 'admin/Audit': AdminAudit,
 };
 const TABS = new Set(['Main', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
-  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']);
+  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support', 'desk/Audit', 'admin/Support']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order', 'admin/Support', 'admin/Competitors',
   'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']);
@@ -28,10 +28,13 @@ const ICON = {
   people: '<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/>',
   mega: '<path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
 };
 const TABSETS = {
   client: [['Main', 'купить', 'star'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
-  admin: [['admin/Home', 'сводка', 'bars'], ['admin/Orders', 'заказы', 'receipt'], ['admin/Clients', 'клиенты', 'people'], ['admin/Marketing', 'маркетинг', 'mega'], ['admin/Settings', 'настройки', 'sliders']],
+  // пятый элемент — право, нужное для вкладки; «поддержка» занимает место «сводки» у ролей без права на сводку
+  admin: [['admin/Home', 'сводка', 'bars', null, 'stats'], ['admin/Support', 'поддержка', 'chat', null, 'support', 'nostats'], ['admin/Orders', 'заказы', 'receipt', null, 'orders_view'], ['admin/Clients', 'клиенты', 'people', null, 'clients_view'],
+          ['admin/Marketing', 'маркетинг', 'mega', null, 'marketing'], ['admin/Settings', 'настройки', 'sliders', null, 'settings']],
 };
 
 /* линза — пружина на JS (как у Apple): сохраняет скорость при смене цели, растягивается от собственной скорости,
@@ -86,7 +89,7 @@ const TabBar = {
     Spring.onFrame = x => { if (this.drag && this.drag.moved) this.mark(this.near(x)); };
   },
   build(group, force) {
-    const set = TABSETS[group].filter(t => t[3] !== 'admin' || (G.me && G.me.is_admin));
+    const set = TABSETS[group].filter(t => (t[3] !== 'admin' || (G.me && G.me.is_admin)) && (group !== 'admin' || ((!t[4] || can(t[4])) && (t[5] !== 'nostats' || !can('stats')))));
     if (!force && this.group === group && this.items.length === set.length) return;
     this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1; this.hover = -1; this.drag = null;
     this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px;opacity:0"></span>' + set.map((t, i) =>
@@ -200,6 +203,17 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if
 /* ---------------- приложение ---------------- */
 const App = {
   stack: [], cur: null, curName: null, el: null, pending: false, seq: 0, snaps: {}, firstPaint: true,
+  /* боковое меню десктопа: пункты, на которые у роли нет права, прячем (сервер всё равно не даст данные) */
+  applyPerms() {
+    if (!G.desk || !G.me || !this.el) return;
+    const NEED = { Dashboard: 'stats', Orders: 'orders_view', Clients: 'clients_view', Marketing: 'marketing', Settings: 'settings', Health: 'stats', Competitors: 'stats', Support: 'support', Audit: 'audit' };
+    this.el.querySelectorAll('nav[aria-label^="Разделы админки"] a[href]').forEach(a => {
+      const k = (a.getAttribute('href') || '').replace('.dc.html', '');
+      if (NEED[k]) a.style.display = can(NEED[k]) ? '' : 'none';
+    });
+    const side = this.el.querySelector('aside');
+    if (side) [...side.children].filter(e => e.tagName === 'DIV').slice(1).forEach(e => { e.style.display = can('stats') ? '' : 'none'; });   // карточки кошелька и звёзд — только с правом на сводку
+  },
   schedule() { if (this.pending) return; this.pending = true; requestAnimationFrame(() => { this.pending = false; this.render(); }); },
   render() {
     const scr = this.cur;
@@ -230,6 +244,7 @@ const App = {
       },
     });
     if (scr.afterRender) scr.afterRender();
+    this.applyPerms();
     fitText(this.el);
     // фирменная анимация в баннере: muted-видео запускаем явно (некоторые webview не стартуют autoplay сами)
     this.el.querySelectorAll('video[autoplay]').forEach(v => {
@@ -266,8 +281,16 @@ const App = {
     Object.keys(scr).forEach(k => { if (!SNAP_SKIP.has(k) && k.charAt(0) !== '_' && typeof scr[k] !== 'function') o[k] = scr[k]; });
     try { this.snaps[key] = structuredClone(o); } catch (e) { }
   },
+  /* роль без права на сводку (поддержка, часть ролей) попадает на первый доступный экран, а не на 403 */
+  landing(name) {
+    if (!G.me || !G.me.is_admin) return name;
+    if (name === 'admin/Home' && !can('stats')) return [['orders_view', 'admin/Orders'], ['clients_view', 'admin/Clients'], ['support', 'admin/Support'], ['marketing', 'admin/Marketing']].find(x => can(x[0]))?.[1] || name;
+    if (name === 'desk/Dashboard' && !can('stats')) return [['orders_view', 'desk/Orders'], ['clients_view', 'desk/Clients'], ['support', 'desk/Support'], ['marketing', 'desk/Marketing'], ['audit', 'desk/Audit']].find(x => can(x[0]))?.[1] || name;
+    return name;
+  },
   async go(name, params, opts) {
     opts = opts || {}; params = params || {};
+    name = this.landing(name);
     if (!ROUTES[name]) return;
     const my = ++this.seq;
     const back = !!opts.back;
@@ -343,10 +366,15 @@ const App = {
     }
   },
   prefetchAll() {
-    if (G.desk) { startTicketAlerts(); return this.prefetch(['desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Health', 'desk/Competitors', 'desk/Support']); }
+    if (G.desk) {
+      if (can('support')) startTicketAlerts();
+      const DN = { 'desk/Dashboard': 'stats', 'desk/Orders': 'orders_view', 'desk/Clients': 'clients_view', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Health': 'stats', 'desk/Competitors': 'stats', 'desk/Support': 'support', 'desk/Audit': 'audit' };
+      return this.prefetch(Object.keys(DN).filter(k => can(DN[k])));
+    }
     const adm = G.me && G.me.is_admin;
     Tpl.preload(['Checkout', 'Done'].concat(adm ? ['admin/Funnel', 'admin/Delivery', 'admin/Order', 'admin/User', 'admin/Support', 'admin/Ticket', 'admin/Competitors'] : []));
-    this.prefetch(['Main', 'Profile', 'Roulette', 'Referrals'].concat(adm ? ['admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings'] : []));
+    const NEED = { 'admin/Home': 'stats', 'admin/Orders': 'orders_view', 'admin/Clients': 'clients_view', 'admin/Marketing': 'marketing', 'admin/Settings': 'settings' };   // только то, на что у роли есть право
+    this.prefetch(['Main', 'Profile', 'Roulette', 'Referrals'].concat(adm ? Object.keys(NEED).filter(k => can(NEED[k])) : []));
   },
   reload() { const top = this.stack[this.stack.length - 1]; if (top) { this.stack.pop(); this.go(top.name, top.params, { push: true }); } },
   back() {

@@ -79,12 +79,12 @@ async def main():
         clients = await api_get(page, "/admin/clients")
         oid = orders["rows"][0]["id"] if orders.get("rows") else None
         uid = clients["rows"][0]["id"] if clients.get("rows") else None
-        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors"):
+        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
             await visit(page, w, n, wait=2000)
         tks = await api_get(page, "/admin/tickets")
         if tks.get("rows"): await visit(page, w, "admin/Ticket", {"id": tks["rows"][0]["id"]})
         print("=== мини-апп: повторное открытие (из кэша)")
-        for n in ("Main", "Profile", "Referrals", "Roulette", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors"):
+        for n in ("Main", "Profile", "Referrals", "Roulette", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
             await visit(page, w, n, wait=700)
         if oid: await visit(page, w, "admin/Order", {"id": oid})
         if uid:
@@ -100,7 +100,7 @@ async def main():
         page = await ctx.new_page(); w = Watch(page)
         await page.route("**/api/**", guard)
         await page.goto(BASE); await page.evaluate("t => localStorage.setItem('grace_session', t)", token); await page.goto(BASE); await page.wait_for_timeout(3500)
-        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Health", "desk/Support")
+        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Health", "desk/Support", "desk/Audit")
         for n in DESK:
             await visit(page, w, n, wait=2200)
         print("=== десктоп: повторное открытие (из кэша)")

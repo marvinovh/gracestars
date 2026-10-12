@@ -4,6 +4,9 @@
 'use strict';
 
 let TG = window.Telegram && window.Telegram.WebApp;
+/* права сотрудника из /api/me: can('orders_manage') */
+const can = p => !!(G.me && G.me.perms && G.me.perms.indexOf(p) >= 0);
+
 /* initData: из telegram-web-app.js, а если скрипт не отработал (блокировки, сбой webview на windows) — напрямую из адреса запуска
    (#tgWebAppData=…) или из sessionStorage, куда его кладет telegram. иначе клиент считался «браузером» и просил войти как админ */
 function launchInitData() {

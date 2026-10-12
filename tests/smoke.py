@@ -268,7 +268,7 @@ class Req(dict):
 
 def api_gets():
     out = []
-    for path, wrap, fn in re.findall(r'r\.add_get\("([^"]+)", (?:([AU])\()?(\w+)\)?\)', open(W.__file__, encoding="utf-8").read()):
+    for path, wrap, fn in re.findall(r'r\.add_get\("([^"]+)", (?:([AU])\()?(\w+)(?:, [^)]*)?\)?\)', open(W.__file__, encoding="utf-8").read()):
         if hasattr(W, fn) and path.startswith("/api/") and fn not in ("weblogin_poll",):
             out.append((path, wrap, fn))
     return out

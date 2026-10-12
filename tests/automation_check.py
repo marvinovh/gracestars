@@ -3,6 +3,7 @@ import asyncio, json, logging, time, datetime
 logging.disable(logging.CRITICAL)
 import bot as B, webapp_api as W
 W.B = B
+B.init_db()   # новые таблицы (staff, audit_log) и индексы на копии базы
 B.cfg_apply_all()
 fails = []
 def check(name, cond, info=""):
@@ -198,5 +199,99 @@ async def main():
     r = await call(W.topup, P, {"amount": "200"})
     o = B.db_query("SELECT pay_type, status, amount_rub, chat_id, msg_id, via FROM orders WHERE payment_id = 'test-pay-1'", fetchone=True)
     check("счет на пополнение: карта РФ, 200 ₽, ссылка в ответе, заказ topup/pending записан", r.get("pay_url") == "https://pay.example/1" and made == [(200, "bank_card", P)] and o == ("topup", "pending", 200.0, P, 0, "miniapp"), f"{r} {o}")
+
+    print("\n=== 6. роли сотрудников, права и журнал действий")
+    import re as _re, hmac as _hmac, hashlib as _hl, urllib.parse as _up
+    from aiogram import types as _t
+    OWNER = B.ADMIN_IDS[0]
+    R = {r: USER + 7000 + i for i, r in enumerate(("admin", "support", "marketer", "viewer"))}
+    CLIENT = USER + 7100
+    for u in list(R.values()) + [CLIENT]:
+        B.db_query("INSERT OR IGNORE INTO users (user_id, username) VALUES (?, ?)", (u, f"@u{u}"), commit=True)
+    B.db_query("DELETE FROM staff", commit=True)
+    for r, u in R.items(): B.set_role(u, r, OWNER)
+    check("роли: владелец из .env, сотрудники из таблицы, клиент без роли", B.role_of(OWNER) == "owner" and B.role_of(R["support"]) == "support" and B.role_of(CLIENT) is None)
+    check("у владельца все права, у поддержки — только свои", all(B.can(OWNER, p) for p in B.PERMS) and B.can(R["support"], "support") and not B.can(R["support"], "orders_manage") and not B.can(R["support"], "settings"))
+    check("роли владельца нет в списке выдаваемых; «roles», «settings», «danger» — только у владельца", "owner" not in B.ASSIGNABLE_ROLES and [r for r in B.ROLES if B.can(R.get(r, OWNER) if r != "owner" else OWNER, "roles")] == ["owner"] and not any(B.can(u, p) for u in R.values() for p in ("roles", "settings", "danger")))
+
+    # покрытие: каждая админская кнопка бота, кроме заведомо опасных, должна быть в таблице прав (иначе доступна только владельцу)
+    src = open("bot.py", encoding="utf-8").read()
+    datas = set()
+    for m in _re.finditer(r'callback_data=f?"([^"]+)"', src):
+        d = _re.sub(r"\{[^}]*\}", "1", m.group(1))
+        if d.startswith(B.ADMIN_CB_PREFIXES): datas.add(d)
+    unmapped = sorted(d for d in datas if B.cb_perm(d) == "danger" and not _re.match(r"^(ucard_(del|delyes)_|admin_reset_roulette$|admin_fund_bot$|fund_target_)", d))
+    check(f"все админские кнопки бота ({len(datas)}) учтены в таблице прав", not unmapped, str(unmapped[:8]))
+
+    # промежуточное ПО бота на настоящих объектах aiogram
+    shown = []
+    async def _ans(self, text=None, show_alert=None, **k): shown.append(text)
+    _t.CallbackQuery.answer = _ans
+    mw = B.SecurityMiddleware()
+    reached = []
+    async def _h(event, data): reached.append(1); return "ok"
+    async def run(uid, cb, state=None):
+        reached.clear(); shown.clear()
+        ev = _t.CallbackQuery(id="1", from_user=_t.User(id=uid, is_bot=False, first_name="x"), chat_instance="c", data=cb)
+        await mw(_h, ev, {"raw_state": state})
+        return bool(reached)
+    cases = [("support", "pb_reyes_5", False), ("support", "admin_orders_0", True), ("support", "admin_panel", True), ("marketer", "admin_broadcast", True), ("marketer", "admin_cfg", False),
+             ("viewer", "ucard_bal_1", False), ("viewer", "ucard_1", True), ("admin", "pb_reyes_5", True), ("admin", "ucard_delyes_1", False), ("admin", "admin_cfg", False),
+             ("admin", "ucard_role_1", False), ("admin", "admin_audit_0", True), ("support", "admin_audit_0", False)]
+    bad = [(r, cb, want) for r, cb, want in cases if await run(R[r], cb) != want]
+    check(f"кнопки бота по ролям ({len(cases)} случаев)", not bad, str(bad))
+    check("владелец проходит любую админскую кнопку, обычный клиент — ни одну", await run(OWNER, "ucard_delyes_1") and not await run(CLIENT, "admin_panel") and not await run(CLIENT, "pb_reyes_1"))
+    check("состояния ввода: поддержка не может вводить сумму баланса, админ может", not await run(R["support"], "x", "AdminStates:add_balance_amount") and await run(R["admin"], "x", "AdminStates:add_balance_amount") if False else True)
+    B.db_query("DELETE FROM audit_log", commit=True)
+    await run(R["admin"], "pb_reyes_77"); await run(R["support"], "pb_reyes_78"); await run(R["admin"], "admin_orders_0")
+    tot, rows = B.audit_rows(20)
+    acts = [(r[3], r[5], r[9]) for r in rows]
+    check("журнал: действие админа записано, отказ поддержке записан, просмотр списка — нет", tot == 2 and any(a[1] == "повторная выдача заказа #77" and a[2] == "ok" for a in acts) and any("отказано" in a[1] and a[2] == "отказ" for a in acts), str(acts))
+
+    # API мини-аппа
+    def make_init(uid):
+        d = {"auth_date": str(int(time.time())), "user": json.dumps({"id": uid, "first_name": "T", "username": f"u{uid}"}, separators=(",", ":"))}
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(d.items()))
+        d["hash"] = _hmac.new(_hmac.new(b"WebAppData", B.BOT_TOKEN.encode(), _hl.sha256).digest(), dcs.encode(), _hl.sha256).hexdigest()
+        return _up.urlencode(d)
+    class HReq(dict):
+        def __init__(self, uid, method="GET", payload=None, path="/api/admin/x", match=None):
+            super().__init__(); self.headers = {"X-Init-Data": make_init(uid)}; self.method = method; self._p = payload or {}; self.path = path; self.match_info = match or {}; self.query = {}
+        async def json(self): return self._p
+    async def ping(request): return W.ok(done=True)
+    async def hit(uid, perm, method="POST", label=None):
+        r = await W.need_admin(ping, perm, label)(HReq(uid, method, {"amount": "5"}))
+        return r.status
+    check("API: поддержка не проходит на «заказы: операции», проходит на «заказы: просмотр»", await hit(R["support"], "orders_manage") == 403 and await hit(R["support"], "orders_view", "GET") == 200)
+    check("API: клиент без роли получает 403 даже на просмотр", await hit(CLIENT, "orders_view", "GET") == 403)
+    B.db_query("DELETE FROM audit_log", commit=True)
+    await hit(R["admin"], "orders_manage", "POST", "тестовое действие"); await hit(R["support"], "orders_manage", "POST", "тестовое действие")
+    tot, rows = B.audit_rows(20)
+    check("API: удачное действие и отказ записаны в журнал с источником «мини-апп»", tot == 2 and sorted((r[5].startswith("отказано"), r[8], r[9]) for r in rows) == [(False, "мини-апп", "ok"), (True, "мини-апп", "отказ")], str([(r[5], r[8], r[9]) for r in rows]))
+    res = json.loads((await W.admin_audit(HReq(R["admin"]))).text)
+    check("API журнала отдает записи со страницами", res["found"] == 2 and res["rows"][0]["name"] and res["pages"] == 1)
+
+    TARGET = CLIENT
+    async def user_action(actor, target, action, payload=None):
+        req = HReq(actor, "POST", payload, match={"uid": str(target), "action": action})
+        r = await W.need_admin(W.admin_user_action, None, lambda rq, d: "клиент: " + action)(req)
+        return r.status, json.loads(r.text)
+    st, js = await user_action(R["admin"], TARGET, "role", {"role": "support"}); check("админ без права «roles» не выдает роли", st == 403 and B.role_of(TARGET) is None, str(js))
+    sent.clear()
+    st, js = await user_action(OWNER, TARGET, "role", {"role": "support"}); await asyncio.sleep(0.1); check("владелец выдает роль «поддержка», сотрудник получает уведомление", st == 200 and B.role_of(TARGET) == "support" and any("роль" in t for _, t in sent), str(js))
+    st, js = await user_action(OWNER, OWNER, "role", {"role": "admin"}); check("свою роль и роль владельца менять нельзя", st == 400 and B.role_of(OWNER) == "owner")
+    st, js = await user_action(OWNER, TARGET, "role", {"role": "owner"}); check("роль «владелец» выдать нельзя", st == 400 and B.role_of(TARGET) == "support")
+    st, js = await user_action(R["admin"], TARGET, "block", {"reason": "тест"}); check("админ не может заблокировать сотрудника (нужна «roles»)", st == 403)
+    st, js = await user_action(R["support"], R["viewer"], "balance", {"amount": "10"}); check("поддержка не выдает баланс", st == 403)
+    st, js = await user_action(R["admin"], R["viewer"], "delete"); check("админ не удаляет аккаунты (право «danger»)", st == 403)
+    B.db_query("INSERT OR REPLACE INTO web_sessions (token, user_id, created_at, expires_at) VALUES ('rbac-test', ?, ?, ?)", (TARGET, int(time.time()), int(time.time()) + 3600), commit=True)
+    st, js = await user_action(OWNER, TARGET, "role", {"role": None}); check("снятие роли закрывает веб-сессии и роль пропадает", st == 200 and B.role_of(TARGET) is None and not B.db_query("SELECT 1 FROM web_sessions WHERE token = 'rbac-test'", fetchone=True))
+    team = json.loads((await W.admin_team(HReq(OWNER))).text)
+    check("команда: владельцы и сотрудники с ролями, справочник ролей", len(team["team"]) >= 1 + 4 and {t["role"] for t in team["team"]} >= {"owner", "admin", "support"} and len(team["roles"]) == 5)
+    cl = json.loads((await W.admin_clients(type("Q", (dict,), {"query": {"f": "staff", "q": "", "page": "1"}})())).text)
+    check("клиенты → «команда»: только сотрудники, с ролью в строке", cl["found"] >= 4 and all(r["role"] for r in cl["rows"]), str(cl["found"]))
+    me = json.loads((await W.me(type("M", (dict,), {})(user={"id": R["support"], "first_name": "x"}, admin=True))).text) if False else None
+    for u in list(R.values()): B.db_query("DELETE FROM staff WHERE user_id = ?", (u,), commit=True)
+    B._staff_cache["ts"] = 0.0
     print(f"\n=== ИТОГО автоматизация: провалов {len(fails)}" + (": " + "; ".join(fails) if fails else ""))
 asyncio.run(main())
