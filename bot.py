@@ -863,6 +863,7 @@ async def get_network_fee_ton() -> float:
     fees = []
     if WALLET_ADDRESS:
         try:
+            await tc_pace()
             async with aiohttp.ClientSession() as session:
                 async with session.get("https://toncenter.com/api/v2/getTransactions", params={"address": WALLET_ADDRESS, "limit": 30}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     data = await resp.json()
@@ -1102,6 +1103,7 @@ async def get_ton_balance_raw(address: str):
         headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
         for attempt in range(3):
             try:
+                await tc_pace()
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
                     async with session.get(f"https://toncenter.com/api/v2/getAddressBalance?address={address}", headers=headers) as resp:
                         if resp.status == 200:
@@ -2072,6 +2074,7 @@ async def fetch_wallet_out_txs(limit: int = 30) -> list:
         return []
     try:
         headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        await tc_pace()
         async with aiohttp.ClientSession() as session:
             async with session.get("https://toncenter.com/api/v2/getTransactions", params={"address": WALLET_ADDRESS, "limit": limit},
                                    headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
@@ -2242,6 +2245,11 @@ try:
 except Exception as _direct_err:   # нет pytoniq-core — прямой путь недоступен, работаем через fragment-api
     fragment_direct = None
 _direct: dict = {}
+
+async def tc_pace():
+    """общая очередь запросов к toncenter: фоновые проверки кошелька и прямая покупка не должны попадать в узел в одну секунду (иначе 429)"""
+    if fragment_direct is not None:
+        await fragment_direct.pace_toncenter(bool(TONCENTER_API_KEY))
 
 def fragment_direct_on() -> bool:
     return fragment_direct is not None and _setting("fragment_direct", "0") == "1" and bool(FRAGMENT_COOKIES and FRAGMENT_LOCAL_STORAGE and FRAGMENT_SEED)

@@ -64,6 +64,19 @@ def v5_signed_body(private_key: bytes, wallet_id: int, valid_until: int, seqno: 
 def external_message(wallet: str, body: Cell) -> Cell:
     return begin_cell().store_uint(0b10, 2).store_uint(0, 2).store_address(Address(wallet)).store_coins(0).store_bit(0).store_bit(1).store_ref(body).end_cell()
 
+_tc_gate = {"next": 0.0}
+
+async def pace_toncenter(has_key: bool = False) -> None:
+    """общая очередь запросов к toncenter для всего процесса (покупки и фоновые проверки бота): публичный узел отвечает 429
+    чаще одного запроса в секунду. с ключом TONCENTER_API_KEY лимит выше — пауза не нужна"""
+    if has_key:
+        return
+    now = time.time()
+    at = max(now, _tc_gate["next"])
+    _tc_gate["next"] = at + 1.1
+    if at > now:
+        await asyncio.sleep(at - now)
+
 class Wallet:
     """кошелек v5r1: читает состояние через toncenter, подписывает перевод локально"""
     def __init__(self, mnemonic: str, address: str, api_key: str = ""):
@@ -75,9 +88,13 @@ class Wallet:
         self.raw = Address(address).to_str(is_user_friendly=False)
         self.headers = {"X-API-Key": api_key} if api_key else {}
 
+    async def _pace(self) -> None:
+        await pace_toncenter(bool(self.headers))
+
     async def _get(self, method: str, **params):
         last = None
         for attempt in range(4):   # публичный toncenter режет до ~1 запроса в секунду
+            await self._pace()
             try:
                 async with aiohttp.ClientSession() as s:
                     async with s.get(f"{TONCENTER}/{method}", params=params, headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as r:
@@ -114,11 +131,33 @@ class Wallet:
                 return await r.json(content_type=None)
 
     async def send(self, ext: Cell) -> None:
-        async with aiohttp.ClientSession() as s:
-            async with s.post(f"{TONCENTER}/sendBoc", json={"boc": base64.b64encode(ext.to_boc()).decode()}, headers=self.headers, timeout=aiohttp.ClientTimeout(total=20)) as r:
-                j = await r.json(content_type=None)
-        if not j.get("ok"):
-            raise DirectError(f"toncenter не принял перевод: {j.get('error') or j}")
+        """отправляет подписанное сообщение в сеть через toncenter, а при отказе — через tonapi.
+        одно и то же сообщение можно слать сколько угодно раз и через разные узлы: у него один seqno, исполнится оно максимум однажды.
+        лимит запросов и сбои узла — повторяем; оба узла явно отказали по существу — DirectError (деньги не ушли);
+        если хоть раз связь оборвалась без ответа — выходим молча: ушел перевод или нет, покажет проверка сети"""
+        boc = base64.b64encode(ext.to_boc()).decode()
+        unknown, last = False, ""
+        for attempt in range(5):
+            busy = False   # узел занят (лимит, 5xx) — имеет смысл повторить
+            for name, url in (("toncenter", f"{TONCENTER}/sendBoc"), ("tonapi", "https://tonapi.io/v2/blockchain/message")):
+                try:
+                    if name == "toncenter":
+                        await self._pace()
+                    async with aiohttp.ClientSession() as s:
+                        async with s.post(url, json={"boc": boc}, headers=self.headers if name == "toncenter" else {}, timeout=aiohttp.ClientTimeout(total=12)) as r:
+                            status, text = r.status, await r.text()
+                    if status == 200 and (name == "tonapi" or '"ok": true' in text or '"ok":true' in text):
+                        return
+                    last = f"{name}: {status} {text[:100]}"
+                    busy = busy or status == 429 or status >= 500 or "ratelimit" in text.lower()
+                except Exception as e:
+                    unknown, last = True, f"{name}: {type(e).__name__}"
+            if not busy and not unknown:
+                break   # оба узла ответили отказом по существу — повторять бессмысленно
+            await asyncio.sleep(1.0 + attempt * 0.7)
+        if unknown:
+            return
+        raise DirectError(f"узлы сети не приняли перевод: {last}")
 
     async def wait_sent(self, comment: str, valid_until: int) -> str:
         """ждем наш перевод в сети: исходящая транзакция кошелька с нашим комментарием. возвращает ее хэш.
