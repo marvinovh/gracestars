@@ -555,6 +555,8 @@ const CFG_DEF = {
   MAX_TOPUP: { t: 'Максимум пополнения баланса', step: 1000, g: 'limits' },
   LOW_STARS_LIMIT: { t: 'Алерт, если звёзд у бота меньше', step: 50, g: 'limits' },
   RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька не больше', step: 1, g: 'limits' },
+  GIFT_AUTOTOPUP: { t: 'Автопополнение звёзд для подарков', toggle: true, g: 'limits' },
+  GIFT_TOPUP_STARS: { t: 'Автопополнение: звёзд за раз', step: 50, g: 'limits' },
 };
 const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги' };
 function cfgFmt(n) { const neg = n < 0; n = Math.abs(n); const s = (Math.round(n * 100) / 100).toString().split('.'); return (neg ? '−' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (s[1] ? ',' + s[1] : ''); }
@@ -574,7 +576,7 @@ class AdminSettings extends Screen {
         const f = CFG_DEF[k], fv = d.fields[k], val = fv.value;
         if (f.toggle) {
           return { title: f.t, isToggle: true, isNum: false, changed: false, swBg: val ? GRAD : '#3A3540', swKnob: val ? '22px' : '2px',
-            async edit() { UI.haptic('select'); fv.value = val ? 0 : 1; App.schedule(); try { await saveSettings({ cfg: { [k]: val ? 0 : 1 } }); self.showToast(val ? 'Подстройка выключена' : 'Подстройка включена'); self.refresh(); } catch (e) { fv.value = val; UI.err(e); App.schedule(); } } };
+            async edit() { UI.haptic('select'); fv.value = val ? 0 : 1; App.schedule(); try { await saveSettings({ cfg: { [k]: val ? 0 : 1 } }); self.showToast(f.t + (val ? ': выключено' : ': включено')); self.refresh(); } catch (e) { fv.value = val; UI.err(e); App.schedule(); } } };
         }
         const sign = (k === 'VOL_SMALL_ADJ' || k === 'VOL_BIG_ADJ') && val > 0 ? '+' : '';
         return { title: f.t, isToggle: false, isNum: true, changed: false, label: sign + cfgFmt(val) + ' ' + fv.unit,
@@ -597,6 +599,14 @@ class AdminSettings extends Screen {
     return {
       baseLabel: cfgFmt(d.base) + '%', priceNow: F.num(d.price, 3),
       editBase() { open({ kind: 'base', title: 'Базовая наценка', min: 1, max: 100, step: 0.5, unit: '%', cur: d.base }); },
+      async suggestHours() {
+        let r; try { r = await api('/admin/hours_suggest'); } catch (er) { return UI.err(er); }
+        if (!r.enough) return UI.toast('мало данных: ' + r.total + ' покупок за 30 дней, нужно ' + r.need, 'err');
+        if (!r.changed) return UI.toast('расписание уже совпадает со статистикой');
+        const lines = r.hours.map((v, h) => ({ v, h, c: r.current[h] })).filter(x => x.v !== x.c).map(x => String(x.h).padStart(2, '0') + ':00 ' + (x.c > 0 ? '+' : '') + x.c + ' → ' + (x.v > 0 ? '+' : '') + x.v).join(', ');
+        if (!(await UI.confirm('Подобрать наценку по часам по ' + r.total + ' покупкам за 30 дней? Изменится ' + r.changed + ' ' + F.plural(r.changed, 'час', 'часа', 'часов') + ': ' + lines + '. Применится сразу.'))) return;
+        try { await saveSettings({ hours: r.hours }); d.hours = r.hours.slice(); self.showToast('Расписание обновлено'); self.refresh(); } catch (er) { UI.err(er); }
+      },
       async resetHours() {
         if (!(await UI.confirm('Сбросить расписание наценки по часам к стандартному?'))) return;
         try { await saveSettings({ hours: d.hours_default }); d.hours = d.hours_default.slice(); self.showToast('Расписание сброшено'); self.refresh(); } catch (er) { UI.err(er); }

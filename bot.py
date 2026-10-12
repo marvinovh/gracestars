@@ -210,6 +210,9 @@ dp.callback_query.middleware(SecurityMiddleware())
 STARTUP_TS = int(time.time())
 caught_up_start = set()
 LOW_STARS_LIMIT = 50
+GIFT_AUTOTOPUP = 0      # 1 — когда звезд у бота мало, сам купить их на аккаунт админа и прислать счет на пополнение (выключено: тратит TON без подтверждения)
+GIFT_TOPUP_STARS = 100  # сколько звезд покупать за раз
+GIFT_TOPUP_GAP = 6 * 3600   # не чаще раза в 6 часов
 WATCH_WIDE = True  # True — следующий проход вотчера проверяет счета за 3 дня (после старта и после паузы)
 fragment_client = FragmentAPIClient()
 # покупка premium в fragment-api — один синхронный запрос, ответ приходит только после самой покупки (40–90+ с);
@@ -1016,6 +1019,47 @@ async def check_bot_star_balance():
             TOPIC_GIFT)
     elif amount >= LOW_STARS_LIMIT and was_low:
         db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_stars_low', '0')", commit=True)
+    if amount < LOW_STARS_LIMIT:
+        await gift_autotopup(amount)
+
+_topup_busy = False
+
+async def gift_autotopup(have: int):
+    """звезд для подарков мало: покупаем их через fragment на аккаунт админа и присылаем ему готовый счет на пополнение бота.
+    оплатить счет должен сам админ в telegram (бот не может платить звездами со своего же аккаунта-плательщика).
+    включается настройкой GIFT_AUTOTOPUP; не чаще раза в GIFT_TOPUP_GAP; при неопределенном исходе — только алерт, без повторов"""
+    global _topup_busy
+    if not GIFT_AUTOTOPUP or _topup_busy or fragment_paused() or get_low_balance_mode():
+        return
+    now = time.time()
+    if now - float(_setting("gift_topup_ts", "0") or 0) < GIFT_TOPUP_GAP:
+        return
+    admin = next((a for a in ADMIN_IDS if (get_user(a) or [0, None])[1]), None)
+    if admin is None:
+        return
+    uname = _uname((get_user(admin) or [0, None])[1])
+    n = max(50, min(500, int(GIFT_TOPUP_STARS)))
+    _topup_busy = True
+    _set_setting("gift_topup_ts", str(int(now)))   # метка до покупки: даже при сбое не зацикливаемся и не покупаем дважды
+    try:
+        fctx: dict = {}
+        ok = await issue_stars_via_fragment(uname, n, fctx)
+        if not ok:
+            await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>автопополнение звезд для подарков не вышло</b>\n\nпопытка купить {n} ⭐ на {html.escape(uname)}: {html.escape(str(fctx.get('err_text') or 'неизвестная ошибка')[:150])}"
+                               + ("\n<b>fragment не ответил вовремя — звезды могли уйти, проверьте кошелек и аккаунт</b>" if fctx.get("ambiguous") else "")
+                               + f"\nна балансе бота {have} ⭐. пополните вручную. @cakewatch", TOPIC_GIFT)
+            return
+        link = await bot.create_invoice_link(title="пополнение баланса бота", description=f"{n} ⭐ на баланс бота grace (используются для подарков)",
+                                             payload=f"fund_bot_stars:{admin}", provider_token="", currency="XTR", prices=[LabeledPrice(label="звезды", amount=n)])
+        await log_to_group(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> <b>автопополнение: куплено {n} ⭐ на {html.escape(uname)}</b>\n\n"
+                           f"баланс бота был {have} ⭐ (меньше {LOW_STARS_LIMIT}). осталось оплатить счет — он у вас в личных сообщениях от бота.", TOPIC_GIFT)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"оплатить {n} ⭐", url=link, style="success")]])
+        await bot.send_message(admin, f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> звезд у бота мало ({have} ⭐), я купил <b>{n} ⭐</b> на ваш аккаунт.\nнажмите кнопку и оплатите счет — звезды зачислятся на баланс бота, подарки из очереди уйдут.", reply_markup=kb)
+    except Exception as e:
+        logging.error(f"gift_autotopup: {e}")
+        await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> автопополнение звезд: ошибка <code>{html.escape(str(e)[:150])}</code>. @cakewatch", TOPIC_GIFT)
+    finally:
+        _topup_busy = False
 
 async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str = "") -> str:
     """подарок от бота пользователю. возвращает:
@@ -2715,6 +2759,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 await check_wallet_and_adjust_markup()
             else:
                 db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
+                if fctx.get("ambiguous"): mark_ambiguous(oid)
                 if fctx.get("ambiguous"):
                     await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды — оплата не потеряна, напишем сразу, как разберемся.", kb)
                     await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). звезды могли дойти — <b>не выдавайте повторно вслепую</b>: кнопка «выдать повторно» в «проблемных заказах» сама проверит кошелек.", TOPIC_MAIN)
@@ -4321,6 +4366,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
     else:
         u = get_user(user_id)
         db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
+        if fctx.get("ambiguous"): mark_ambiguous(oid)
         if fctx.get("ambiguous"):
             await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, активировался ли premium — оплата не потеряна, напишем сразу, как разберемся.", kb)
             await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче premium: {PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). оплаты в кошельке не нашел — <b>не выдавайте повторно, пока не проверите кошелек и fragment</b> (кнопка «выдать повторно» сама проверит кошелек).", TOPIC_MAIN)
@@ -6237,6 +6283,78 @@ async def problem_auto_check_scheduler():
             logging.error(f"problem_auto_check_scheduler: {e}")
         await asyncio.sleep(PB_AUTO_INTERVAL)
 
+# --- автоповтор выдачи: заказ оплачен, fragment однозначно отказал → бот сам пробует еще раз, пока человек не успел написать в поддержку ---
+PB_RETRY_INTERVAL = 60        # как часто смотрим список проблемных заказов
+PB_RETRY_DELAY = 90           # не раньше, чем через столько секунд после оплаты (сбой мог быть коротким)
+PB_RETRY_MAX_AGE = 6 * 3600   # старше — только вручную
+PB_RETRY_TRIES = 1            # автоматических повторов на заказ
+
+def _json_list(key: str) -> list:
+    try: return json.loads(_setting(key, "[]") or "[]")
+    except Exception: return []
+
+def mark_ambiguous(oid: int):
+    """заказ с неопределенным исходом (таймаут fragment): покупка могла пройти, автоповтор для него запрещен"""
+    lst = _json_list("pb_ambiguous")
+    if oid not in lst:
+        lst.append(oid)
+        _set_setting("pb_ambiguous", json.dumps(lst[-300:]))
+
+async def problem_auto_retry():
+    if _setting("pb_autoretry", "1") != "1" or fragment_paused():
+        return
+    since = float(_setting("pb_retry_since", "0") or 0)
+    if not since:   # включили только что: старые сбои (про которые не знаем, был ли таймаут) автоматически не трогаем
+        _set_setting("pb_retry_since", str(int(time.time())))
+        return
+    tries: dict = json.loads(_setting("pb_retry_tries", "{}") or "{}")
+    ambiguous = set(_json_list("pb_ambiguous"))
+    now = time.time()
+    for o in find_problem_orders():
+        oid = o["id"]
+        if o["status"] != "failed" or oid in ambiguous or int(tries.get(str(oid), 0)) >= PB_RETRY_TRIES:
+            continue
+        if o["paid_at"] < since or now - o["paid_at"] < PB_RETRY_DELAY or now - o["paid_at"] > PB_RETRY_MAX_AGE:
+            continue
+        lock = f"redeliver:{oid}"
+        if lock in payment_locks:
+            continue
+        payment_locks.add(lock)
+        try:
+            tries[str(oid)] = int(tries.get(str(oid), 0)) + 1
+            _set_setting("pb_retry_tries", json.dumps(dict(list(tries.items())[-300:])))
+            what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+            prior = await _prior_payment(o)   # оплата заказа уже есть в кошельке — повторная покупка была бы второй
+            if prior:
+                logging.warning(f"автоповтор #{oid}: в кошельке уже есть оплата — не покупаю, жду автопроверку")
+                continue
+            fctx: dict = {}
+            okk = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+            if okk:
+                await _problem_delivered(None, oid, o, fctx, "выдано автоповтором")
+                await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>автоповтор: заказ #{oid} выдан</b>\n\n{what} для {html.escape(str(o['recipient']))}, "
+                                   f"первая попытка не удалась ({html.escape(str(o['reason'] or 'без причины')[:120])}). клиент уведомлен, продажа записана.", TOPIC_MAIN)
+            else:
+                if fctx.get("ambiguous"): mark_ambiguous(oid)
+                await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>автоповтор заказа #{oid} не помог</b>\n\n{what} для {html.escape(str(o['recipient']))}, {o['amount']:.2f} руб.\n"
+                                   f"причина: {html.escape(str(fctx.get('err_text') or 'неизвестно')[:150])}"
+                                   + ("\n<b>fragment не ответил вовремя — звезды могли уйти, сначала проверьте кошелек</b>" if fctx.get("ambiguous") else "")
+                                   + "\nнужна ручная выдача или возврат: админка → проблемные заказы. @cakewatch", TOPIC_MAIN)
+        except Exception as e:
+            logging.error(f"problem_auto_retry #{oid}: {e}")
+        finally:
+            payment_locks.discard(lock)
+        await asyncio.sleep(2)
+
+async def problem_auto_retry_scheduler():
+    await asyncio.sleep(90)
+    while True:
+        try:
+            await problem_auto_retry()
+        except Exception as e:
+            logging.error(f"problem_auto_retry_scheduler: {e}")
+        await asyncio.sleep(PB_RETRY_INTERVAL)
+
 @dp.callback_query(F.data.regexp(r"^pb_reyes_\d+$"))
 async def pb_redeliver_do(callback: types.CallbackQuery):
     if callback.from_user.id not in ADMIN_IDS: return await callback.answer("нет доступа", show_alert=True)
@@ -6416,6 +6534,8 @@ CFG_FIELDS = {
     "MIN_TOPUP": ("минимум пополнения баланса", int, 10, 100000, 1, "руб", "limits"),
     "MAX_TOPUP": ("максимум пополнения баланса", int, 100, 1000000, 1, "руб", "limits"),
     "LOW_STARS_LIMIT": ("алерт, если звезд на балансе бота меньше", int, 0, 10000, 1, "⭐", "limits"),
+    "GIFT_AUTOTOPUP": ("автопополнение звезд для подарков (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "limits"),
+    "GIFT_TOPUP_STARS": ("автопополнение: сколько звезд покупать за раз", int, 50, 500, 1, "⭐", "limits"),
     "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька не больше", int, 1, 60, 1, "дн", "limits"),
     "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
     "VOL_SMALL_MAX": ("мелкий заказ: до скольки звезд", int, 50, 1000, 1, "⭐", "markup"),
@@ -8484,6 +8604,7 @@ async def main():
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(problem_auto_check_scheduler())
+    asyncio.create_task(problem_auto_retry_scheduler())
     asyncio.create_task(gift_radar_scheduler())
     asyncio.create_task(gift_queue_scheduler())
     try:

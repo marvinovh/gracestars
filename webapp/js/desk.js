@@ -431,6 +431,13 @@ class DeskSettings extends Screen {
       baseBorder: baseBad ? '#FF6961' : st.base !== snap.base ? 'rgba(255,165,58,0.8)' : 'rgba(255,165,58,0.35)',
       priceNow: F.num(d.price, 3), cost: F.num(d.cost, 4),
       hours, hourLabel: 'Час ' + String(st.hsel).padStart(2, '0') + ':00', hourVal: (hv > 0 ? '+' : hv < 0 ? '−' : '') + Math.abs(hv) + ' п.п.',
+      async suggestHours() {
+        let r; try { r = await api('/admin/hours_suggest'); } catch (e) { return UI.err(e); }
+        if (!r.enough) return UI.toast('мало данных: ' + r.total + ' покупок за 30 дней, нужно ' + r.need, 'err');
+        if (!r.changed) return UI.toast('расписание уже совпадает со статистикой');
+        self.setState({ hours: r.hours.slice(), saved: 0 });   // только в черновик: проверьте и нажмите «сохранить»
+        UI.toast('предложено по ' + r.total + ' покупкам: изменится ' + r.changed + ' ' + F.plural(r.changed, 'час', 'часа', 'часов') + ' — проверьте и сохраните');
+      },
       hDec() { setH(-1); }, hInc() { setH(1); }, resetHours() { self.setState({ hours: d.hours_default.slice(), saved: 0 }); },
       comps: d.comps.map((c, i) => ({ name: c.name + (c.src === 'авто' ? ' · авто' : ''), v: st.comps[i], on(e) { const cc = st.comps.slice(); cc[i] = e.target.value; self.setState({ comps: cc, saved: 0 }); } })),
       heat, heatTotal: this.hm.total,

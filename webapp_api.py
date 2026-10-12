@@ -1126,6 +1126,22 @@ async def admin_heatmap(request):
         grid[d.weekday()][d.hour] += 1
     return ok(days=days, grid=grid, total=sum(map(sum, grid)))
 
+async def admin_hours_suggest(request):
+    """предложение расписания наценки по часам из реальных покупок за 30 дней (мск). сглаживаем соседними часами, чтобы не гнаться за шумом;
+    час, где покупают вдвое чаще среднего, получает +2, где почти не покупают — до −3. применяет админ сам, здесь только расчет"""
+    since = int(time.time()) - 30 * 86400
+    cnt = [0] * 24
+    for (ts,) in qa("SELECT created_at FROM transactions WHERE created_at >= ? AND user_id NOT IN " + B.NOT_ADMIN, (since,)):
+        cnt[datetime.datetime.fromtimestamp(ts, B.MSK).hour] += 1
+    total = sum(cnt)
+    cur = [B.HOUR_MARKUP_ADJ.get(h, 0) for h in range(24)]
+    if total < 100:
+        return ok(enough=False, total=total, need=100, current=cur)
+    sm = [(cnt[h - 1] + 2 * cnt[h] + cnt[(h + 1) % 24]) / 4 for h in range(24)]
+    avg = sum(sm) / 24
+    hours = [max(-3, min(2, round((sm[h] / avg - 1) * 2.5))) for h in range(24)]
+    return ok(enough=True, total=total, hours=hours, current=cur, changed=sum(1 for a, b in zip(hours, cur) if a != b), counts=cnt)
+
 async def admin_funnel_toggle(request):
     on = B._setting("funnel_nudges", "1") == "1"
     B._set_setting("funnel_nudges", "0" if on else "1")
@@ -1810,6 +1826,7 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/summary", A(admin_summary))
     r.add_get("/api/admin/funnel", A(admin_funnel))
     r.add_get("/api/admin/heatmap", A(admin_heatmap))
+    r.add_get("/api/admin/hours_suggest", A(admin_hours_suggest))
     r.add_get("/api/admin/health", A(admin_health))
     r.add_get("/api/admin/competitors", A(admin_competitors))
     r.add_get("/api/admin/tickets", A(admin_tickets))

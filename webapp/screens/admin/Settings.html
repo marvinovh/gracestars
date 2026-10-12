@@ -28,7 +28,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 <div style="font-size: 13px; color: #9A949E">Сейчас клиент видит: <span style="color: #FFFFFF; font-weight: 700">{{priceNow}} ₽ / ★</span></div>
 <div style="display: flex; flex-direction: column; gap: 8px">
-<div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Наценка по часам · нажмите на час</span><button type="button" onClick="{{resetHours}}" style="border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; padding: 0">Сбросить</button></div>
+<div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Наценка по часам · нажмите на час</span><span style="display: flex; gap: 14px"><button type="button" onClick="{{suggestHours}}" style="border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; padding: 0">По статистике</button><button type="button" onClick="{{resetHours}}" style="border: 0; background: transparent; color: #FFA53A; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; padding: 0">Сбросить</button></span></div>
 <div style="height: 70px; display: flex; align-items: center; gap: 3px">
 <template data-for="hours" data-as="h">
 <button type="button" onClick="{{h.edit}}" aria-label="{{h.aria}}" style="flex: 1; height: 70px; border: 0; padding: 0; background: {{h.sel}}; border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; justify-content: center">
