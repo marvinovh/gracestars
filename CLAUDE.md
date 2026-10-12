@@ -223,7 +223,7 @@
 
 ## Окружение (`.env`, значения не хранить здесь)
 `BOT_TOKEN BOT_USERNAME YOO_SHOP_ID YOO_SECRET_KEY FRAGMENT_SEED ADMIN_IDS LOG_GROUP_ID WALLET_ADDRESS TOPIC_MAIN TOPIC_BUY TOPIC_ROULETTE TOPIC_UNPAID TOPIC_PROMO TOPIC_REF TOPIC_GIFT GIFT_BEAR_ID OFFER_URL POLICY_URL`.
-Опционально: `FRAGMENT_COOKIES` + `FRAGMENT_LOCAL_STORAGE` (KYC-режим, комиссия 0% — **сейчас заполнены**), `PLATEGA_MERCHANT_ID` + `PLATEGA_SECRET` (**заполнены 06.10.2026**; крипта работает, иностранная карта скрыта до `PLATEGA_CARD=1`), `TONCENTER_API_KEY` (не задан, но желателен: лимит публичного toncenter ~1 rps), `TG_API_ID/TG_API_HASH/TG_SESSION` (для Telethon, **не получены** — my.telegram.org выдаёт ERROR при создании приложения).
+Опционально: `FRAGMENT_COOKIES` + `FRAGMENT_LOCAL_STORAGE` (KYC-режим, комиссия 0% — **сейчас заполнены**), `PLATEGA_MERCHANT_ID` + `PLATEGA_SECRET` (**заполнены 06.10.2026**; крипта работает, иностранная карта скрыта до `PLATEGA_CARD=1`), `TONCENTER_API_KEY` (**задан 12.10.2026**, тариф 10 запросов/с; без ключа лимит ~1 rps и прямая покупка упиралась в 429; новый ключ toncenter начинает работать через 1–2 минуты после создания — до этого отвечает 401 «API key does not exist»), `TG_API_ID/TG_API_HASH/TG_SESSION` (для Telethon, **не получены** — my.telegram.org выдаёт ERROR при создании приложения).
 
 ## Деньги и цены
 - Цена звезды: `fragment_price_ton * ton_rub * (1 + наценка/100)`. Реальная цена тянется из API Fragment (`get_prices`, `price_with_commission_kyc` если KYC активен, иначе `no_kyc`) раз в 5 минут → `settings.star_cost_ton`.
