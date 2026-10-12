@@ -443,6 +443,40 @@ async def main():
         assert abs(bot.get_user(USER)[2] - b0 - 150.0) < 0.01 and bot.balance_history(USER)[0]["reason"] == "возврат"
     await check("«пометить выполненным» и «вернуть на баланс»", mark_done_and_refund())
 
+    section("прямой путь fragment (подменен): переключение и откат")
+    async def direct_paths():
+        class DErr(Exception):
+            def __init__(self, msg, sent=False, code=""):
+                super().__init__(msg); self.sent, self.code = sent, code
+        mode, calls, legacy = {"v": "ok"}, [], {"n": 0}
+        async def fake_buy(site, wallet, kind, username, qty, expected):
+            calls.append((kind, username, qty, round(expected, 4)))
+            if mode["v"] == "fail_before": raise DErr("заявка не создана", sent=False, code="X")
+            if mode["v"] == "sent_unknown": raise DErr("перевод отправлен, сеть не ответила", sent=True, code="TIMEOUT")
+            return SimpleNamespace(success=True, transaction_hash="directhash", cost_ton=expected, commission_ton=0)
+        orig_mod, orig_buy_stars = bot.fragment_direct, FakeFragment.buy_stars
+        def counting(self, wait=False, **k):
+            legacy["n"] += 1; return orig_buy_stars(self, wait=wait, **k)
+        FakeFragment.buy_stars = counting
+        bot.fragment_direct = SimpleNamespace(DirectError=DErr, buy=fake_buy, Wallet=lambda *a: SimpleNamespace(private_key=b"k"), FragmentSite=lambda *a: object())
+        bot._direct.clear()
+        try:
+            assert not bot.fragment_direct_on()                                   # по умолчанию выключено
+            ctx = {}; assert await bot.issue_stars_via_fragment("@smoke_user", 50, ctx) and not calls and legacy["n"] == 1
+            bot._set_setting("fragment_direct", "1"); assert bot.fragment_direct_on()
+            ctx = {}; assert await bot.issue_stars_via_fragment("@smoke_user", 50, ctx)
+            assert calls[-1][:3] == ("stars", "@smoke_user", 50) and ctx["tx_hash"] == "directhash" and legacy["n"] == 1   # старый путь не трогали
+            mode["v"] = "fail_before"; ctx = {}
+            assert await bot.issue_stars_via_fragment("@smoke_user", 50, ctx) and legacy["n"] == 2                          # до оплаты не дошло → откат на fragment-api
+            mode["v"] = "sent_unknown"; ctx = {}
+            assert not await bot.issue_stars_via_fragment("@smoke_user", 50, ctx) and ctx.get("ambiguous") and legacy["n"] == 2   # перевод мог уйти → второй раз не покупаем
+            mode["v"] = "ok"; ctx = {}
+            assert await bot.issue_premium_via_fragment("@smoke_user", 3, ctx) and calls[-1][0] == "premium" and ctx["tx_hash"] == "directhash"
+        finally:
+            bot.fragment_direct = orig_mod; FakeFragment.buy_stars = orig_buy_stars
+            bot._set_setting("fragment_direct", "0"); bot._set_setting("fragment_paused", "0")
+    await check("выключено → старый путь; включено → напрямую; сбой до оплаты → откат; неопределенный исход → без повторной покупки", direct_paths(), expect_errors=True)
+
     section("рефералка: придержка спорного бонуса")
     async def ref_hold():
         mkuser(990010, "@smoke_ref"); mkuser(990011, "@smoke_kid", ref=990010)

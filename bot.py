@@ -2224,6 +2224,37 @@ def fragment_error_kind(e: Exception) -> str:
 
 FRAG_RETRIES = 2   # сколько раз повторяем выдачу после временной ошибки fragment-api
 
+# --- прямая покупка на fragment.com без посредника (fragment_direct.py). включается settings.fragment_direct = '1' ---
+try:
+    import fragment_direct
+except Exception as _direct_err:   # нет pytoniq-core — прямой путь недоступен, работаем через fragment-api
+    fragment_direct = None
+_direct: dict = {}
+
+def fragment_direct_on() -> bool:
+    return fragment_direct is not None and _setting("fragment_direct", "0") == "1" and bool(FRAGMENT_COOKIES and FRAGMENT_LOCAL_STORAGE and FRAGMENT_SEED)
+
+async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
+    """покупка напрямую: заявка на fragment.com + перевод TON, подписанный здесь же.
+    None — не вышло до отправки денег (дальше обычный путь через fragment-api); если перевод ушел, а исход неизвестен — QueueTimeoutError («неопределенный исход»)"""
+    t0 = time.time()
+    try:
+        if "wallet" not in _direct:
+            w = fragment_direct.Wallet(FRAGMENT_SEED.strip().strip("'").strip('"'), WALLET_ADDRESS, TONCENTER_API_KEY)
+            _direct["site"] = fragment_direct.FragmentSite(FRAGMENT_COOKIES.strip().strip("'").strip('"'), FRAGMENT_LOCAL_STORAGE.strip().strip("'").strip('"'), w.private_key)
+            _direct["wallet"] = w
+        res = await fragment_direct.buy(_direct["site"], _direct["wallet"], kind, username, qty, expected_ton)
+        logging.info(f"⏱ fragment напрямую: {kind} {qty} для {username} — {time.time() - t0:.1f} с, {res.cost_ton:.4f} TON")
+        return res
+    except fragment_direct.DirectError as e:
+        if e.sent:
+            raise QueueTimeoutError(f"прямая покупка: {e}", 408, "TIMEOUT")
+        logging.warning(f"прямая покупка fragment не прошла до оплаты ({e.code or 'ошибка'}): {e} — идем через fragment-api")
+        return None
+    except Exception as e:   # сюда попадает только то, что случилось до отправки перевода: после нее fragment_direct сам сообщает sent=True
+        logging.warning(f"прямая покупка fragment: {type(e).__name__}: {e} — идем через fragment-api")
+        return None
+
 def fragment_transient(e) -> str | None:
     """временная ошибка отправки заказа в fragment-api: 'busy' — занят другой покупкой (заказ точно не принят),
     'conn' — оборвалось соединение при отправке (заказ мог дойти — перед повтором сверяемся с кошельком). таймаут ответа сюда не входит"""
@@ -2282,7 +2313,11 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 delay = min(delay * 1.25, 3.0 if delay >= 3.0 else 2.0)
             raise QueueTimeoutError(f"Polling timed out: {queued.request_id}", 408, "TIMEOUT")
 
-        result = await asyncio.to_thread(_buy)
+        result = None
+        if fragment_direct_on():
+            result = await direct_buy("stars", clean_username, clean_amount, clean_amount * get_star_cost_ton_db())
+        if result is None:
+            result = await asyncio.to_thread(_buy)
         logging.info(f"⏱ fragment: {clean_amount} ⭐ для {clean_username} — {time.time() - t_start:.1f} с")
         
         if ctx is not None:
@@ -4104,7 +4139,11 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
         kw = dict(username=clean, duration=int(months), seed=seed_base64, payment_method="ton",
                   **({"cookies": FRAGMENT_COOKIES, "local_storage": FRAGMENT_LOCAL_STORAGE} if KYC_ACTIVE else {}))
         t_start = time.time()
-        result = await asyncio.to_thread(lambda: fragment_client_premium.buy_premium(**kw))
+        result = None
+        if fragment_direct_on():
+            result = await direct_buy("premium", clean, int(months), premium_ton(months))
+        if result is None:
+            result = await asyncio.to_thread(lambda: fragment_client_premium.buy_premium(**kw))
         if ctx is not None:
             ctx["sec"] = time.time() - t_start
         if not getattr(result, "success", False):
@@ -4146,8 +4185,8 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
             logging.warning(f"временная ошибка fragment premium ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
             await asyncio.sleep(8 if tk == "busy" else 3)
             return await issue_premium_via_fragment(username, months, ctx, _try + 1)
-        if isinstance(e, requests.exceptions.ReadTimeout):
-            # запрос ушел, а ответа нет: покупка у fragment могла пройти. сверяемся с кошельком, а не считаем сбоем
+        if isinstance(e, (requests.exceptions.ReadTimeout, QueueTimeoutError)):
+            # запрос ушел, а ответа нет (или прямой перевод отправлен, но не подтвердился): покупка могла пройти. сверяемся с кошельком, а не считаем сбоем
             paid = await find_premium_payment(months, t_start, wait=90)
             if paid:
                 logging.warning(f"premium {months} мес. для {username}: ответ fragment не пришел, но в кошельке есть оплата {paid[1]:.4f} TON ({paid[2][:12]}) — считаем выданным")

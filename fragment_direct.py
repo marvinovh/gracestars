@@ -10,6 +10,8 @@ from pytoniq_core.crypto.keys import mnemonic_is_valid, mnemonic_to_private_key
 from pytoniq_core.crypto.signature import sign_message
 
 TONCENTER = "https://toncenter.com/api/v2"
+# адрес, на который fragment принимает оплату: тот же во всех прошлых выдачах. перевод на любой другой адрес не подписываем
+FRAGMENT_TON_ADDRESS = "EQCFJEP4WZ_mpdo0_kMEmsTgvrMHG7K_tWY16pQhKHwoOoy2"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 
 class DirectError(Exception):
@@ -118,21 +120,25 @@ class Wallet:
         if not j.get("ok"):
             raise DirectError(f"toncenter не принял перевод: {j.get('error') or j}")
 
-    async def wait_sent(self, seqno: int, timeout: float = 90) -> str | None:
-        """ждем, пока сеть выполнит наш запрос (seqno вырос), и возвращаем хэш исходящей транзакции"""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+    async def wait_sent(self, comment: str, valid_until: int) -> str:
+        """ждем наш перевод в сети: исходящая транзакция кошелька с нашим комментарием. возвращает ее хэш.
+        после valid_until подписанное сообщение уже не может исполниться — если перевода нет, он точно не ушел (sent=False)"""
+        want = " ".join(comment.split())
+        last_err = None
+        while True:
             await asyncio.sleep(2.5)
             try:
-                if (await self.state())["seqno"] > seqno:
-                    txs = await self._get("getTransactions", address=self.address, limit=5)
-                    for t in txs:
-                        if t.get("out_msgs"):
+                for t in await self._get("getTransactions", address=self.address, limit=10):
+                    for m in t.get("out_msgs") or []:
+                        if want and " ".join(str(m.get("message") or "").split()) == want:
                             return base64.b64decode(t["transaction_id"]["hash"]).hex()
-                    return None
-            except DirectError:
-                continue
-        raise DirectError("перевод отправлен, но сеть не подтвердила его за отведенное время", sent=True, code="TIMEOUT")
+                last_err = None
+            except DirectError as e:
+                last_err = e
+            if time.time() > valid_until + 20:
+                if last_err is not None:   # сеть не читается — не знаем, ушел перевод или нет
+                    raise DirectError(f"перевод отправлен, но проверить его в сети не удалось: {last_err}", sent=True, code="TIMEOUT")
+                raise DirectError("перевод не попал в сеть за время действия подписи — деньги не списаны", sent=False, code="NOT_APPLIED")
 
 # ------------------------------------------------------------------ fragment.com
 
@@ -239,11 +245,11 @@ class FragmentSite:
         rec = (j.get("found") or {}).get("recipient")
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity))
+        j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity), payment_method="ton")
         req_id = j.get("req_id")
         if not req_id:
             raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
-        j = await self._call("stars/buy", method="getBuyStarsLink", account=json.dumps(self.account), device=json.dumps(self.device), transaction="1", id=req_id, show_sender="0")
+        j = await self._call("stars/buy", method="getBuyStarsLink", id=req_id, show_sender="0", transaction="1")
         return self._tx(j, req_id)
 
     async def premium_order(self, username: str, months: int) -> dict:
@@ -251,21 +257,34 @@ class FragmentSite:
         rec = (j.get("found") or {}).get("recipient")
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months))
+        j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months), payment_method="ton")
         req_id = j.get("req_id")
         if not req_id:
             raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
-        j = await self._call("premium/gift", method="getGiftPremiumLink", account=json.dumps(self.account), device=json.dumps(self.device), transaction="1", id=req_id, show_sender="0")
+        j = await self._call("premium/gift", method="getGiftPremiumLink", id=req_id, show_sender="0", transaction="1")
         return self._tx(j, req_id)
 
     @staticmethod
     def _tx(j: dict, req_id: str) -> dict:
+        if j.get("need_verify"):
+            raise DirectError("fragment требует верификацию кошелька (kyc) для этой покупки", code="NEED_KYC")
+        if j.get("evm"):
+            raise DirectError("fragment предложил оплату не в TON", code="PAYMENT_METHOD")
         msgs = (j.get("transaction") or {}).get("messages") or []
         if len(msgs) != 1:
             raise DirectError(f"fragment: вместо одного перевода пришло {len(msgs)}")
         m = msgs[0]
         return {"address": m["address"], "amount": int(m["amount"]), "payload": m.get("payload") or "", "text": payload_text(m.get("payload") or ""), "req_id": req_id,
-                "valid_until": (j.get("transaction") or {}).get("validUntil")}
+                "valid_until": (j.get("transaction") or {}).get("validUntil"), "confirm_method": j.get("confirm_method"), "confirm_params": j.get("confirm_params") or {}}
+
+    async def confirm(self, order: dict, ext_boc_b64: str) -> None:
+        """как сайт после оплаты: сообщаем fragment отправленный перевод, чтобы он не ждал его появления в сети сам. ошибки не важны — оплата уже в сети"""
+        if not order.get("confirm_method"):
+            return
+        try:
+            await self._api("stars/buy", method=order["confirm_method"], account=json.dumps(self.account), device=json.dumps(self.device), boc=ext_boc_b64, **order["confirm_params"])
+        except Exception:
+            pass
 
 # ------------------------------------------------------------------ покупка
 
@@ -280,16 +299,48 @@ class DirectResult:
 def check_order(order: dict, expected_ton: float, what: str, tolerance: float = 0.06) -> None:
     """не подписываем перевод, который не похож на нашу покупку: чужая сумма или чужой комментарий"""
     ton = order["amount"] / 1e9
+    if Address(order["address"]) != Address(FRAGMENT_TON_ADDRESS):
+        raise DirectError(f"fragment прислал незнакомый адрес оплаты {order['address'][:12]}… — перевод не подписан", code="ADDRESS_MISMATCH")
     if expected_ton <= 0 or abs(ton - expected_ton) / expected_ton > tolerance:
         raise DirectError(f"fragment запросил {ton:.4f} TON при ожидаемых {expected_ton:.4f} — перевод не подписан", code="PRICE_MISMATCH")
     if what.lower() not in order["text"].lower():
         raise DirectError(f"в комментарии перевода нет «{what}»: {order['text'][:80]!r} — перевод не подписан", code="PAYLOAD_MISMATCH")
 
-async def pay_order(wallet: Wallet, order: dict) -> DirectResult:
-    st = await wallet.state()
-    if st["balance"] < order["amount"] + 60_000_000:   # запас 0.06 TON на комиссию сети
-        raise DirectError("на кошельке не хватает TON", code="INSUFFICIENT_BALANCE")
-    body, ext = wallet.build(st, [OutMsg(order["address"], order["amount"], payload_cell(order["payload"]) if order["payload"] else None)])
-    await wallet.send(ext)
-    tx_hash = await wallet.wait_sent(st["seqno"])   # с этого места перевод уже в сети: ошибки ниже = «исход неопределенный»
+_pay_lock = asyncio.Lock()   # у кошелька один счетчик seqno: переводы подписываем и отправляем строго по одному
+
+async def pay_order(wallet: Wallet, order: dict, site: "FragmentSite | None" = None) -> DirectResult:
+    """подписывает и отправляет перевод по заявке. DirectError.sent=False — деньги точно не ушли; sent=True — исход неизвестен"""
+    if not order.get("payload") or not order.get("text"):
+        raise DirectError("в заявке fragment нет комментария — перевод не подписан", code="PAYLOAD_MISMATCH")
+    async with _pay_lock:
+        st = await wallet.state()
+        if st["balance"] < order["amount"] + 60_000_000:   # запас 0.06 TON на комиссию сети
+            raise DirectError("на кошельке не хватает TON", code="INSUFFICIENT_BALANCE")
+        valid_until = int(time.time()) + 60
+        body = v5_signed_body(wallet.private_key, st["wallet_id"], valid_until, st["seqno"], [OutMsg(order["address"], order["amount"], payload_cell(order["payload"]))])
+        ext = external_message(wallet.address, body)
+        try:
+            await wallet.send(ext)
+        except DirectError:
+            raise   # узел явно отказал: перевод не принят, деньги не ушли
+        except Exception:
+            pass    # обрыв связи при отправке: узел мог принять перевод — ответ даст проверка сети ниже
+        try:
+            if site is not None:
+                await site.confirm(order, base64.b64encode(ext.to_boc()).decode())
+            tx_hash = await wallet.wait_sent(order["text"], valid_until)
+        except DirectError:
+            raise
+        except Exception as e:   # что бы ни сломалось после отправки — исход неизвестен, повторять покупку нельзя
+            raise DirectError(f"перевод отправлен, дальше ошибка: {type(e).__name__}: {e}", sent=True, code="TIMEOUT")
     return DirectResult(True, tx_hash, order["amount"] / 1e9)
+
+async def buy(site: FragmentSite, wallet: Wallet, kind: str, username: str, qty: int, expected_ton: float) -> DirectResult:
+    """покупка целиком: заявка на fragment → проверка заявки → оплата. kind: stars | premium"""
+    if kind == "premium":
+        order = await site.premium_order(username, qty)
+        check_order(order, expected_ton, "Telegram Premium")
+    else:
+        order = await site.stars_order(username, qty)
+        check_order(order, expected_ton, f"{qty} Telegram Stars")
+    return await pay_order(wallet, order, site)
