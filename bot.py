@@ -28,7 +28,8 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.client.session.aiohttp import AiohttpSession
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
 import requests
@@ -87,7 +88,20 @@ GIFT_BEAR_ID = os.getenv("GIFT_BEAR_ID", "5170233102089322756")
 Configuration.account_id = YOO_SHOP_ID
 Configuration.secret_key = YOO_SECRET
 
-bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+class RetrySession(AiohttpSession):
+    """лимит telegram (429 «retry after N») — это отказ без выполнения запроса, поэтому его безопасно повторить после паузы.
+    без этого при наплыве клиентов ответы бота молча терялись бы: aiogram сам 429 не повторяет"""
+    async def make_request(self, bot, method, timeout=None):
+        for attempt in range(3):
+            try:
+                return await super().make_request(bot, method, timeout)
+            except TelegramRetryAfter as e:
+                if attempt == 2 or e.retry_after > 20:
+                    raise
+                logging.warning(f"telegram 429 на {type(method).__name__}: ждем {e.retry_after} с и повторяем")
+                await asyncio.sleep(e.retry_after + 0.3)
+
+bot = Bot(token=BOT_TOKEN, session=RetrySession(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
 _bg_tasks: set = set()
 _orig_create_task = asyncio.create_task
@@ -435,6 +449,16 @@ def init_db():
     except sqlite3.OperationalError: pass
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_step_ts ON events (step, ts)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, ts)")
+    # индексы под выборки по пользователю/времени/статусу: без них при росте базы каждый запрос — полный перебор таблицы,
+    # а sqlite у бота синхронный и блокирует весь поток (замер: сводка админки на базе ×50 — 21 с)
+    for ddl in ("orders_user ON orders (user_id, created_at)", "orders_status ON orders (status, pay_type, created_at)", "orders_payment ON orders (payment_id)",
+                "orders_paid ON orders (paid_at)", "tx_user ON transactions (user_id, created_at)", "tx_created ON transactions (created_at)",
+                "users_referrer ON users (referrer_id)", "users_created ON users (created_at)", "star_costs_created ON star_costs (created_at)",
+                "refb_referrer ON referral_bonuses (referrer_id, created_at)", "refb_created ON referral_bonuses (created_at)", "roulette_user ON roulette_history (user_id, created_at)",
+                "reviews_user ON reviews (user_id)", "nudges_user ON funnel_nudges (user_id, ts)", "fa_ts ON fragment_attempts (ts)", "subchecks_user ON sub_checks (user_id)",
+                "pgifts_status ON pending_gifts (status)", "holds_status ON ref_holds (status, referrer_id)"):
+        try: cursor.execute("CREATE INDEX IF NOT EXISTS idx_" + ddl)
+        except Exception as e: logging.error(f"индекс {ddl}: {e}")
     cursor.execute("CREATE TABLE IF NOT EXISTS funnel_nudges (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, ts INTEGER)")
     try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
     except sqlite3.OperationalError: pass
@@ -519,7 +543,32 @@ def init_db():
     conn.commit()
     conn.close()
 
+# настройки читаются очень часто (один запрос клиента — десятки обращений к settings: наценка, режим кошелька, пауза и т.д.).
+# каждый запрос открывает соединение с sqlite и блокирует поток, поэтому чтение «SELECT value FROM settings WHERE key = …» отдаем из снимка таблицы,
+# который живет 2 с и сбрасывается при любой записи в settings через db_query. запись мимо db_query (другой процесс) увидим не позже чем через 2 с
+_SETTING_RX = re.compile(r"^\s*SELECT value FROM settings WHERE key = (?:'([^']+)'|\?)\s*$", re.I)
+_settings_cache = {"ts": 0.0, "data": {}}
+
+def _settings_snapshot() -> dict:
+    if time.time() - _settings_cache["ts"] > 2.0:
+        conn = sqlite3.connect("data/database.db")
+        try: _settings_cache["data"] = dict(conn.execute("SELECT key, value FROM settings").fetchall())
+        finally: conn.close()
+        _settings_cache["ts"] = time.time()
+    return _settings_cache["data"]
+
 def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
+    if fetchone and not commit:
+        m = _SETTING_RX.match(query)
+        if m:
+            key = m.group(1) if m.group(1) is not None else (args[0] if args else None)
+            try:
+                data = _settings_snapshot()
+                return (data[key],) if key in data else None
+            except Exception:
+                pass   # снимок не получился — читаем обычным запросом
+    if commit and "settings" in query:
+        _settings_cache["ts"] = 0.0   # запись в settings (или похожее имя таблицы) — следующий разбор настроек читает заново
     conn = sqlite3.connect("data/database.db")
     cursor = conn.cursor()
     cursor.execute(query, args)
@@ -528,6 +577,8 @@ def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
     elif fetchall: result = cursor.fetchall()
     if commit: conn.commit()
     conn.close()
+    if commit and "settings" in query:
+        _settings_cache["ts"] = 0.0   # и после записи: чтение из другого потока между сбросом и коммитом не должно закрепить старое значение
     return result
 
 def db_insert(query: str, args=()) -> int:
@@ -1309,7 +1360,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
 
 _http_session: aiohttp.ClientSession | None = None
 
-async def tg_api(method: str, payload: dict):
+async def tg_api(method: str, payload: dict, _retry: bool = False):
     """возвращает (result, error_description). error_description == None при успехе."""
     global _http_session
     if _http_session is None or _http_session.closed:
@@ -1322,6 +1373,10 @@ async def tg_api(method: str, payload: dict):
         return None, str(e)
     if data.get("ok"):
         return data.get("result"), None
+    ra = (data.get("parameters") or {}).get("retry_after")
+    if ra and ra <= 8 and method != "editMessageText" and not _retry:   # лимит telegram: ждем и пробуем один раз (живые правки главного экрана пропускают тик сами)
+        await asyncio.sleep(ra + 0.3)
+        return await tg_api(method, payload, _retry=True)
     return None, data.get("description", "unknown error")
 
 def kb_to_json(kb: InlineKeyboardMarkup | None):
@@ -1439,6 +1494,7 @@ async def stream_draft(chat_id: int, html_text: str, rich: bool = False, delay: 
 # --- live-таблица цен на главном экране ---
 
 LIVE_INTERVAL = 10          # секунд между обновлениями
+LIVE_BATCH = 10            # правок главного экрана в секунду (лимит telegram на бота ~30 сообщений/с — остальное нужно для ответов клиентам)
 LIVE_FORCE_EDIT = 60       # если цены не менялись — все равно обновляем не чаще раза в минуту (меньше перезагрузок картинки)
 LIVE_TTL = 48 * 3600        # сколько секунд главное меню живет в live-режиме (пока не удалено/не заменено другим экраном)
 LIVE_PACKS = (50, 100, 500, 1000)
@@ -1645,7 +1701,9 @@ async def _update_live_home(chat_id: int, st: dict, unit: float):
     unit = await get_unit_price(st["user_id"])  # цена зависит от пользователя (у новичков фиксированная наценка)
     discount = get_user_discount(st["user_id"])
     key = (round(unit * (1 - discount / 100.0), 2), discount)
-    if st.get("key") == key and time.time() - st.get("edited_at", 0) < LIVE_FORCE_EDIT:
+    # принудительное обновление раз в минуту, но не чаще, чем позволяет бюджет: при тысячах открытых меню интервал растет (n / 5 в секунду)
+    force = max(LIVE_FORCE_EDIT, len(live_home) / (LIVE_BATCH * 0.5))
+    if st.get("key") == key and time.time() - st.get("edited_at", 0) < force:
         return  # ничего не изменилось — не трогаем сообщение, чтобы не перезапускать загрузку картинки
     html_text = build_home_rich_html(unit, discount=discount, user_id=st["user_id"])
     _, err = await tg_api("editMessageText", {
@@ -1682,8 +1740,8 @@ async def live_home_scheduler():
             if not items:
                 continue
             unit = await get_unit_price()
-            for i in range(0, len(items), 20):  # пачками, чтобы не упереться в лимиты telegram
-                await asyncio.gather(*(_update_live_home(cid, st, unit) for cid, st in items[i:i + 20]))
+            for i in range(0, len(items), LIVE_BATCH):  # пачками, чтобы не упереться в лимиты telegram
+                await asyncio.gather(*(_update_live_home(cid, st, unit) for cid, st in items[i:i + LIVE_BATCH]))
                 await asyncio.sleep(1)
         except Exception as e:
             logging.error(f"live_home_scheduler error: {e}")
@@ -5730,13 +5788,15 @@ def nudge_stats(since: int) -> dict:
 def newbie_test_stats(days: int = 7) -> dict:
     """новички, которым показали счет: группа по суткам первого счета, оплатили ли в течение недели"""
     since = int(time.time()) - days * 86400
-    rows = db_query("SELECT e.user_id, MIN(e.ts) FROM events e WHERE e.step = 'invoice' AND e.ts >= ? AND e.user_id NOT IN " + NOT_ADMIN +
-                    " AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = e.user_id AND t.created_at < e.ts) GROUP BY e.user_id", (since,), fetchall=True)
+    # один запрос вместо «запрос на каждого новичка»: первая оплата в течение недели после первого счета
+    rows = db_query("WITH f AS (SELECT e.user_id AS uid, MIN(e.ts) AS ts FROM events e WHERE e.step = 'invoice' AND e.ts >= ? AND e.user_id NOT IN " + NOT_ADMIN +
+                    " AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = e.user_id AND t.created_at < e.ts) GROUP BY e.user_id) "
+                    "SELECT uid, ts, EXISTS(SELECT 1 FROM events p WHERE p.user_id = f.uid AND p.step = 'paid' AND p.ts >= f.ts AND p.ts <= f.ts + 604800) FROM f", (since,), fetchall=True)
     out = {"A": [0, 0], "B": [0, 0]}
-    for uid, ts in rows:
+    for uid, ts, paid in rows:
         arm = "B" if newbie_test_arm(ts) else "A"
         out[arm][0] += 1
-        if db_query("SELECT 1 FROM events WHERE user_id = ? AND step = 'paid' AND ts >= ? AND ts <= ?", (uid, ts, ts + 7 * 86400), fetchone=True):
+        if paid:
             out[arm][1] += 1
     return out
 
@@ -6104,11 +6164,14 @@ def find_problem_orders() -> list[dict]:
     paid = db_query("SELECT id, user_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type "
                     "FROM orders WHERE pay_type IN ('stars', 'premium') AND status = 'paid' ORDER BY COALESCE(paid_at, created_at)", fetchall=True)
     txs = db_query("SELECT id, user_id, stars, created_at, COALESCE(premium_months, 0) FROM transactions ORDER BY created_at", fetchall=True)
+    by_user: dict[int, list] = {}
+    for t in txs:
+        by_user.setdefault(t[1], []).append(t)   # сопоставляем только с продажами того же покупателя, а не со всей таблицей
     used: set[int] = set()
     out = []
     for oid, uid, amt, stars, recip, created, paid_at, dstatus, freason, resolved, resolution, pid, ptype in paid:
         prem = ptype == "premium"
-        match = next((t for t in txs if t[0] not in used and t[1] == uid and ((t[4] == stars) if prem else (t[2] == stars and not t[4])) and paid_at - 5 <= t[3] <= paid_at + 12 * 3600), None)
+        match = next((t for t in by_user.get(uid, ()) if t[0] not in used and ((t[4] == stars) if prem else (t[2] == stars and not t[4])) and paid_at - 5 <= t[3] <= paid_at + 12 * 3600), None)
         if match:
             used.add(match[0])
             continue

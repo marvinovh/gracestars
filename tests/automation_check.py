@@ -140,5 +140,29 @@ async def main():
     B.bot_stars_amount = _amt2; B._set_setting("gift_topup_ts", "0"); reset()
     await B.check_bot_star_balance()
     check("при нормальном балансе — нет", not bought)
+
+    print("\n=== 4. устойчивость к наплыву")
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.client.session.aiohttp import AiohttpSession
+    calls = {"n": 0, "fail": 2}
+    async def fake_req(self, bot, method, timeout=None):
+        calls["n"] += 1
+        if calls["n"] <= calls["fail"]: raise TelegramRetryAfter(method=method, message="Too Many Requests", retry_after=0)
+        return "ok"
+    orig = AiohttpSession.make_request; AiohttpSession.make_request = fake_req
+    try:
+        r = await B.RetrySession().make_request(None, object())
+        check("429 от telegram: сессия ждет и повторяет запрос (2 отказа → успех на 3-й)", r == "ok" and calls["n"] == 3, str(calls))
+        calls.update(n=0, fail=5)
+        try: await B.RetrySession().make_request(None, object()); got = "нет ошибки"
+        except TelegramRetryAfter: got = "ошибка"
+        check("после 3 попыток отдает ошибку, а не крутится бесконечно", got == "ошибка" and calls["n"] == 3, str(calls))
+    finally: AiohttpSession.make_request = orig
+    B.db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('cache_probe', 'a')", commit=True)
+    a = B._setting("cache_probe")
+    B.db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('cache_probe', 'b')", commit=True)
+    check("кэш настроек: запись через db_query видна сразу, а не через 2 с", a == "a" and B._setting("cache_probe") == "b")
+    B._set_setting("cache_probe", "c"); check("_set_setting тоже сбрасывает кэш", B._setting("cache_probe") == "c")
+    check("отсутствующий ключ → default", B._setting("нет_такого_ключа", "def") == "def")
     print(f"\n=== ИТОГО автоматизация: провалов {len(fails)}" + (": " + "; ".join(fails) if fails else ""))
 asyncio.run(main())
