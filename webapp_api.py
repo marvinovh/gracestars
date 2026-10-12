@@ -928,6 +928,15 @@ async def admin_summary(request):
     sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ?", (st,))
     pfc = B.funnel_counts(int(st))
     recent = _orders_rows(limit=6)
+    # оборот по дням за последние 7 дней (МСК, сегодня — первым); как и весь оборот сводки — без оплаты с баланса
+    d0 = datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0)
+    wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+    days7 = []
+    for i in range(7):
+        ds = d0 - datetime.timedelta(days=i)
+        a = int(ds.timestamp())
+        r, oc = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, a + 86400))
+        days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=users[2], orders_total=users[3],
         turnover=users[4], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
@@ -943,7 +952,7 @@ async def admin_summary(request):
         paused=B.fragment_paused(),
         period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
                 "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
-        recent=recent, health=B.health_report(limit=5))
+        recent=recent, health=B.health_report(limit=5), days7=days7)
 
 
 async def admin_health(request):

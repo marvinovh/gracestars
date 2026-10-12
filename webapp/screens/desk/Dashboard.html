@@ -153,6 +153,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 <div style="display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px"><span class="grow" style="flex: {{f1}}; background: #32D74B"></span><span class="grow" style="flex: {{f2}}; background: #FCB825"></span><span class="grow" style="flex: {{f3}}; background: #FF6961"></span></div>
 <div style="display: flex; justify-content: space-between; font-size: 12px; color: #9A949E"><span>до 30 с · {{p1}}</span><span>до 2 мин · {{p2}}</span><span>дольше · {{p3}}</span></div>
+<template data-if="hasDays7"><div style="display: flex; flex-direction: column; gap: 11px; padding-top: 16px; margin-top: 2px; border-top: 0.5px solid rgba(255,255,255,0.08)">
+<div style="display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 2px"><span style="font-size: 17px; font-weight: 700">Оборот за 7 дней</span><span style="font-size: 14px; font-weight: 700; color: #FFC46B; white-space: nowrap">{{days7Sum}}</span></div>
+<template data-for="days7" data-as="x"><div title="{{x.orders}}" style="display: flex; align-items: center; gap: 12px; font-size: 13px">
+<span style="flex: none; width: 66px; color: {{x.lfg}}; font-weight: {{x.fw}}; white-space: nowrap">{{x.label}}</span>
+<span style="flex: 1; min-width: 0; height: 8px; border-radius: 4px; background: #221F26; overflow: hidden; display: flex"><span class="grow" style="width: {{x.w}}%; border-radius: 4px; background: linear-gradient(90deg, #FF8C27, #FCB825); transition: width .7s cubic-bezier(.2,.9,.3,1)"></span></span>
+<span style="flex: none; width: 76px; text-align: right; color: {{x.fg}}; font-weight: 700; white-space: nowrap">{{x.sum}}</span>
+</div></template>
+</div></template>
 </div>
 
 
