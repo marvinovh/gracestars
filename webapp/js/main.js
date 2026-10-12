@@ -209,10 +209,10 @@ const App = {
     const NEED = { Dashboard: 'stats', Orders: 'orders_view', Clients: 'clients_view', Marketing: 'marketing', Settings: 'settings', Health: 'stats', Competitors: 'stats', Support: 'support', Audit: 'audit' };
     this.el.querySelectorAll('nav[aria-label^="Разделы админки"] a[href]').forEach(a => {
       const k = (a.getAttribute('href') || '').replace('.dc.html', '');
-      if (NEED[k]) a.style.display = can(NEED[k]) ? '' : 'none';
+      if (NEED[k] && !can(NEED[k])) a.style.display = 'none';
     });
     const side = this.el.querySelector('aside');
-    if (side) [...side.children].filter(e => e.tagName === 'DIV').slice(1).forEach(e => { e.style.display = can('stats') ? '' : 'none'; });   // карточки кошелька и звёзд — только с правом на сводку
+    if (side && !can('stats')) [...side.children].filter(e => e.tagName === 'DIV').slice(1).forEach(e => { e.style.display = 'none'; });   // карточки кошелька и звёзд — только с правом на сводку
   },
   schedule() { if (this.pending) return; this.pending = true; requestAnimationFrame(() => { this.pending = false; this.render(); }); },
   render() {
