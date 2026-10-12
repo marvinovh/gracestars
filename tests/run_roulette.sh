@@ -1,0 +1,11 @@
+#!/bin/sh
+# проверка рулетки: настоящий обработчик прокрутки на копии базы (в памяти контейнера), код — из рабочей папки. боевая база и бот не трогаются
+set -e
+cd "$(dirname "$0")/.."
+docker exec grace_stars_bot sh -c 'rm -rf /dev/shm/rl && mkdir -p /dev/shm/rl/data && cp /app/data/database.db /dev/shm/rl/data/ && cp /app/stars.jpg /app/*.py /dev/shm/rl/'
+# docker cp не умеет писать в tmpfs — льем файлы через stdin
+for f in bot.py webapp_api.py; do docker exec -i grace_stars_bot sh -c "cat > /dev/shm/rl/$f" < "$f"; done
+rc=0
+docker exec -i grace_stars_bot sh -c 'cd /dev/shm/rl && python -' < tests/roulette_check.py || rc=$?
+docker exec grace_stars_bot rm -rf /dev/shm/rl /tmp/rl
+exit $rc

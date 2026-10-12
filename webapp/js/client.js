@@ -441,6 +441,7 @@ class RouletteScreen extends Screen {
       note: st.phase === 'spinning' ? 'крутим…' : st.phase === 'done' ? 'выпало!' : 'испытайте удачу',
       hasResult: st.phase === 'done' && !!res,
       resLabel: res ? (res.label === 'VPN LTE' ? 'LTE' : res.label) : '', resTitle: res ? res.title : '', resText: res ? res.text : '',
+      resLink: !!(res && res.link), resOpen() { UI.haptic('light'); UI.open(res.link); },
       resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
       canSpin, disabled: !canSpin && d.sub, btnText, btnTwo, btnOne: !btnTwo,
       btnBg: canSpin || !d.sub ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin || !d.sub ? '#1A0E00' : '#9A949E',

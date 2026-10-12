@@ -823,8 +823,19 @@ async def roulette(request):
               lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
               ttl_days=B.DISCOUNT_TTL_DAYS)
 
+_spinning: set = set()   # кто крутит прямо сейчас: параллельный запрос бонусного спина проскакивал мимо блока «пока действует скидка»
+
 async def roulette_spin(request):
     uid = uid_of(request)
+    if uid in _spinning:
+        return err("рулетка уже крутится — подождите пару секунд")
+    _spinning.add(uid)
+    try:
+        return await _roulette_spin(request, uid)
+    finally:
+        _spinning.discard(uid)
+
+async def _roulette_spin(request, uid):
     username = request["user"].get("username")
     if not username:
         return err("для призов нужен @username в настройках Telegram")
@@ -845,7 +856,7 @@ async def roulette_spin(request):
     qc("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (uid, ptype, pval, int(time.time())))
     plog = f"подписка richvpn ({B.VPN_TIERS[ptype][1]})" if ptype in B.VPN_TIERS else f"{pval} {ptype}"
     await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {uid} (@{username}) выиграл в рулетке (мини-апп): {plog}", B.TOPIC_ROULETTE)
-    title, text = "Пусто", "Не повезло — попробуйте завтра"
+    title, text, link = "Пусто", "Не повезло — попробуйте завтра", None
     if ptype == "spin":
         qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
         title, text = "Бонусный спин", "Крутите ещё раз прямо сейчас"
@@ -859,27 +870,38 @@ async def roulette_spin(request):
         got = B.take_vpn_coupon(tier, uid)
         if not got:
             qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
-            ptype, title, text = "spin", "Бонусный спин", "Крутите ещё раз прямо сейчас"
+            # в истории должен остаться приз, который человек реально получил
+            qc("UPDATE roulette_history SET prize_type = 'spin', prize_val = 1 WHERE id = (SELECT MAX(id) FROM roulette_history WHERE user_id = ?)", (uid,))
+            ptype, pval, title, text = "spin", 1, "Бонусный спин", "Крутите ещё раз прямо сейчас"
         else:
             code, link = got
             try:
                 await B.bot.send_message(uid, f"<tg-emoji emoji-id='5443000311780255693'>🎲</tg-emoji> <b>ваш купон на подписку richvpn</b> ({tier_name} на месяц):\n\n<a href=\"{link}\">активировать подписку</a>\n\nнажмите на ссылку — откроется бот richvpn и подписка активируется. купон одноразовый.", disable_web_page_preview=True)
+                in_chat = True
             except Exception as ex:
+                # человек не запускал бота или заблокировал его — купон уже его, отдаем ссылку прямо в мини-аппе
+                in_chat = False
                 logging.error(f"webapp vpn coupon {uid}: {ex}")
+                await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купон richvpn ({tier_name}) для {uid} (@{username}) не дошел в чат: <code>{html.escape(str(ex)[:120])}</code>\n\nссылка показана ему в мини-аппе, купон: <code>{code}</code>", B.TOPIC_MAIN)
             title = "VPN LTE на месяц" if ptype == "vpn_bypass" else "VPN на месяц"
-            text = f"Подписка richvpn, {tier_name} — купон пришёл в чат"
+            text = f"Подписка richvpn, {tier_name} — " + ("купон пришёл в чат" if in_chat else "нажмите, чтобы активировать")
             left_c = B.vpn_stock(tier)
             if left_c in (10, 5, 0):
                 await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left_c}</b>", B.TOPIC_MAIN)
     elif ptype == "stars":
-        okk = await B.issue_stars_via_fragment(f"@{username}", pval)
+        fctx = {}
+        okk = await B.issue_stars_via_fragment(f"@{username}", pval, fctx)
+        if not okk:
+            hint = ("fragment не ответил вовремя — звезды могли уйти, <b>сначала проверьте кошелек</b>" if fctx.get("ambiguous")
+                    else f"причина: <code>{html.escape(str(fctx.get('err_text') or 'неизвестно')[:150])}</code>")
+            await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch приз рулетки <b>{pval} звезд</b> для {uid} (@{username}) не выдан\n\n{hint}", B.TOPIC_MAIN)
         if okk:
             title, text = f"{pval} звёзд!", f"Уже зачислены на @{username}"
             asyncio.create_task(B.check_wallet_and_adjust_markup())
         else:
             title, text = f"{pval} звёзд", "Ошибка отправки — напишите в поддержку, мы выдадим вручную"
     left, bonus = _roulette_state(uid)
-    return ok(type=ptype, val=pval, label=_web_label(ptype, pval), title=title, text=text, free=left == 0, free_in=left, bonus=bonus,
+    return ok(type=ptype, val=pval, label=_web_label(ptype, pval), title=title, text=text, link=link, free=left == 0, free_in=left, bonus=bonus,
               lock=B.roulette_discount_lock(uid))
 
 
