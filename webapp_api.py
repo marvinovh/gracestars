@@ -929,27 +929,27 @@ async def admin_summary(request):
     rev, prof, pl, pords, pstars = [], [], [], [], []
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
-        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
+        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
-        rev.append(round(r)); prof.append(round(r - c)); pords.append(oc); pstars.append(sc)
+        rev.append(round(r)); prof.append(round(r - c - sum(B.bonus_expense(int(a), int(b))))); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st), en)
     _, _, prev_profit = B.net_profit(int(prev_st), int(prev_en))
-    turn = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (st, en))
+    turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (st, en))
     topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (st, en))[0]
     new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", (0 if p not in ("t", "y", "7", "m", "30") else st, en))[0]
     sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ? AND created_at < ?", (st, en))
     pfc = B.funnel_counts(int(st), None, en)
     recent = _orders_rows(limit=6)
-    # оборот по дням за последние 7 дней (МСК, сегодня — первым); как и весь оборот сводки — без оплаты с баланса
+    # оборот по дням за последние 7 дней (МСК, сегодня — первым), по полной цене заказов
     d0 = datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0)
     wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
     days7 = []
     for i in range(7):
         ds = d0 - datetime.timedelta(days=i)
         a = int(ds.timestamp())
-        r, oc = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, a + 86400))
+        r, oc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, a + 86400))
         days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=users[2], orders_total=users[3],

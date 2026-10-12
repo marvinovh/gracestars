@@ -2203,9 +2203,21 @@ def backfill_referral_bonuses():
 
 def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, float]:
     until = until if until is not None else 1 << 40
-    rev = db_query("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
+    rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
-    return rev, cost, rev - cost
+    return rev, cost, rev - cost - sum(bonus_expense(since, until))
+
+FREE_BALANCE_REASONS = ("reward", "promo", "admin")   # зачисления на баланс, за которые никто не платил
+
+def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, float]:
+    """расход на бонусы за период: (реферальные бонусы, прочие бесплатные зачисления на баланс — награды, промокоды, выдачи админа).
+    баланс пользователя — отдельный кошелек: начисление на него — расход в момент начисления (рефбонус вычитается из прибыли того заказа,
+    за который начислен), а покупка с баланса потом — обычная продажа с полной выручкой. придержанный бонус становится расходом, когда его начислили"""
+    until = until if until is not None else 1 << 40
+    ref = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
+    free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ?",
+                    (*FREE_BALANCE_REASONS, since, until), fetchone=True)[0]
+    return ref, free
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
     try:
@@ -2914,16 +2926,17 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
     T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
-    rev, n_tx, stars, prem_n, bal_rub = q(f"SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0), COALESCE(SUM(balance_rub), 0) {T}", (start_ts, end_ts))
-    prev_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (start_ts - 86400, start_ts))[0]
+    rev, n_tx, stars, prem_n, bal_rub = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0), COALESCE(SUM(balance_rub), 0) {T}", (start_ts, end_ts))
+    prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
     prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts - 86400, start_ts))[0]
-    profit, prev_profit = rev - cost, prev_rev - prev_cost
+    ref_exp, free_exp = bonus_expense(start_ts, end_ts)
+    profit, prev_profit = rev - cost - ref_exp - free_exp, prev_rev - prev_cost - sum(bonus_expense(start_ts - 86400, start_ts))
     month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
-    m_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (month_start, end_ts))[0]
+    m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
     m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (month_start, end_ts))[0]
     prem_rows = db_query("SELECT premium_months, COUNT(*) " + T + " AND premium_months IS NOT NULL GROUP BY premium_months ORDER BY premium_months", (start_ts, end_ts), fetchall=True)
-    avg_check = (rev + bal_rub) / n_tx if n_tx else 0   # средний чек — по полной цене заказа
+    avg_check = rev / n_tx if n_tx else 0
 
     # клиенты
     users_total = q("SELECT COUNT(*) FROM users WHERE created_at < ?", (end_ts,))[0]
@@ -2951,14 +2964,16 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     won = {t: n for t, n in spins}
 
     L = [f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>отчет за {title_dt.strftime('%d.%m.%Y')}</b>\n"]
-    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}" + (f" (+ {_rub(bal_rub)} с баланса, не в выручке)" if bal_rub > 0 else ""))
+    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}" + (f" (из них с баланса {_rub(bal_rub)})" if bal_rub > 0 else ""))
     dp = _delta(profit, prev_profit).strip(" ()")
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>" + (f" ({', '.join(x for x in ([f'маржа {profit / rev * 100:.1f}%'] if rev else []) + ([dp] if dp else []))})" if (rev or dp) else ""))
+    if ref_exp > 0.005 or abs(free_exp) > 0.005:
+        L.append(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(free_exp)}" if abs(free_exp) > 0.005 else ""))
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
     L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
     if prem_rows:
         L.append(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> premium: <b>{sum(n for _, n in prem_rows)}</b> (" + ", ".join(f"{m} мес. × {n}" for m, n in prem_rows) + ")")
-    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev - m_cost)}")
+    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev - m_cost - sum(bonus_expense(month_start, end_ts)))}")
 
     L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
     L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
@@ -3009,12 +3024,13 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
     start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
     pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
-    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
+    rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", args)[0]
-    p_rev = q("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) " + T, (pm_start, start_ts))[0]
+    p_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (pm_start, start_ts))[0]
     p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (pm_start, start_ts))[0]
-    profit, p_profit = rev - cost, p_rev - p_cost
-    days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub - COALESCE(balance_rub, 0)) AS s " + T
+    ref_exp, free_exp = bonus_expense(start_ts, end_ts)
+    profit, p_profit = rev - cost - ref_exp - free_exp, p_rev - p_cost - sum(bonus_expense(pm_start, start_ts))
+    days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
                     + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
 
     users_new = q("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", args)[0]
@@ -3044,6 +3060,8 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     L.append(f"\n<b>деньги</b>")
     L.append(f"выручка: <b>{_rub(rev)}</b>{_delta(rev, p_rev)}")
     L.append(f"чистая прибыль: <b>{_rub(profit)}</b>{_delta(profit, p_profit)}" + (f", маржа {profit / rev * 100:.1f}%" if rev else ""))
+    if ref_exp > 0.005 or abs(free_exp) > 0.005:
+        L.append(f"на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(free_exp)}" if abs(free_exp) > 0.005 else ""))
     L.append(f"заказов: {n_tx} · средний чек {_rub(rev / n_tx if n_tx else 0)} · звёзд продано {stars}" + (f" · premium {prem_n}" if prem_n else ""))
     L.append(f"пополнения баланса: {top_n} на {_rub(top_sum)} · скидок отдано {d_n} на {_rub(d_sum)}")
     if days:

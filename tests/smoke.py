@@ -23,6 +23,7 @@ W.B = bot
 bot.init_db()
 bot.cfg_apply_all()
 bot.balance_log_start()
+bot._set_setting("fragment_direct", "0")   # в копии базы прямой путь выключаем: его переключение проверяется отдельно, с подменой
 
 # --- сеть запрещена: все, что не подменено ниже, упадет с понятной ошибкой
 class NoNet(Exception): pass
