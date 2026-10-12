@@ -42,17 +42,14 @@ site = fd.FragmentSite(env("FRAGMENT_COOKIES"), env("FRAGMENT_LOCAL_STORAGE"), w
 async def main():
     st = await site._page()
     print("  до: кошелек подключен к сессии:", bool(st.get("logged_in")), "| строка для подписи есть:", bool(st.get("ton_proof")))
-    try:
-        did = await site.wallet_login()   # подпись входа ключом кошелька: это не перевод, деньги не двигаются
-    except fd.DirectError as e:
-        return print("  подключение кошелька: ОТКАЗ —", e)
-    st = await site._page()
-    print("  подключение выполнено сейчас:", did, "| после: подключен", bool(st.get("logged_in")), "| адрес наш:", bool(st.get("address")) and Address(st["address"]) == Address(wallet.address))
+    # кошелек нарочно не подключаем заранее: как в боте, заявка должна сама подключить его при ответе need_ton
     try:
         t0 = time.time(); o = await site.stars_order(uname, 50)
         print(f"  заявка на 50 ⭐ для {uname} за {time.time() - t0:.1f} с:")
         print("    получатель TON:", Address(o["address"]).to_str(), "| сумма", o["amount"] / 1e9, "TON | комментарий:", repr(o["text"]))
         print("    цена за ⭐ по заявке:", round(o["amount"] / 1e9 / 50, 6), "| в базе бота:", price, "| расхождение %:", round((o["amount"] / 1e9 / 50 / price - 1) * 100, 3))
+        st2 = await site._page()
+        print("    кошелек подключился сам по ходу заявки:", bool(st2.get("logged_in")), "| адрес наш:", bool(st2.get("address")) and Address(st2["address"]) == Address(wallet.address))
         try: fd.check_order(o, 50 * price, "50 Telegram Stars"); print("    проверка заявки перед подписью: пройдена")
         except fd.DirectError as e: print("    проверка заявки: ОТКАЗ", e)
     except fd.DirectError as e:

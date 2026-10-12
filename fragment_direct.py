@@ -230,7 +230,7 @@ class FragmentSite:
 
     async def _call(self, page: str, **data) -> dict:
         j = await self._api(page, **data)
-        if "access denied" in str(j.get("error", "")).lower():   # кошелек отвалился от сессии — подключаем и повторяем один раз
+        if j.get("need_ton") or "access denied" in str(j.get("error", "")).lower():   # кошелек не подключен к сессии — подключаем и повторяем один раз
             await self.wallet_login()
             j = await self._api(page, **data)
         if j.get("error"):
