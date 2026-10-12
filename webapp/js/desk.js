@@ -11,6 +11,22 @@ async function loadSidebar(force) {
   SB.d = await api('/admin/summary?p=t'); SB.ts = Date.now();
   return SB.d;
 }
+// живое обновление экрана десктопа: раз в LIVE_MS заново тянет данные и перерисовывает. запросы не накладываются друг на друга,
+// пока вкладка браузера скрыта — молчит (вернулись на вкладку — обновляет сразу)
+const LIVE_MS = 5000;
+function deskLive(scr, fn) {
+  if (scr._live) return;
+  scr._live = true;
+  let busy = false;
+  const tick = async () => {
+    if (busy || !scr.alive || document.hidden || G.refreshing) return;
+    busy = true;
+    try { await fn(); if (scr.alive) App.schedule(); } catch (e) { } finally { busy = false; }
+  };
+  scr.every(LIVE_MS, tick);
+  const onVis = () => { if (!scr.alive) return document.removeEventListener('visibilitychange', onVis); if (!document.hidden) tick(); };
+  document.addEventListener('visibilitychange', onVis);
+}
 function sidebarVals() {
   const d = SB.d || {};
   const run = d.runway;
@@ -76,9 +92,15 @@ class DeskDashboard extends Screen {
   async load() {
     const [s, dl] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), loadSidebar()]);
     this.d = s; this.dl = dl; SB.d = SB.d || s;
-    this.every(60000, () => this.refresh());
+    deskLive(this, () => this.refresh());
   }
-  async refresh() { try { this.d = await api('/admin/summary?p=' + this.state.p); this.dl = await api('/admin/delivery?p=24'); await loadSidebar(true); App.schedule(); } catch (e) { } }
+  async refresh() {
+    const p = this.state.p;
+    const [d, dl] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/delivery?p=24')]);
+    if (p !== this.state.p) return;   // пока грузили, выбрали другой период — эти данные уже не нужны
+    this.d = d; this.dl = dl;
+    if (p === 't') { SB.d = d; SB.ts = Date.now(); } else await loadSidebar(true);
+  }
   async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/summary?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
   renderVals() {
     const self = this, st = this.state, d = this.d, per = d.period, dl = this.dl;
@@ -106,7 +128,7 @@ class DeskDashboard extends Screen {
     const days = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
     const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
     return Object.assign(sidebarVals(), {
-      dateLine: days[now.getUTCDay()] + ', ' + now.getUTCDate() + ' ' + mon[now.getUTCMonth()] + ' · данные обновляются каждую минуту',
+      dateLine: days[now.getUTCDay()] + ', ' + now.getUTCDate() + ' ' + mon[now.getUTCMonth()] + ' · данные обновляются каждые 5 секунд',
       periods: ['t', 'y', '7', 'm', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
       fund: fundBot,
       k: { profit: F.money0(per.profit) + ' ₽', profitDelta: st.p === 'a' ? 'за всё время' : delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName },
@@ -143,7 +165,10 @@ class DeskDashboard extends Screen {
 
 class DeskOrders extends Screen {
   constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', busy: false }; }
-  async load() { const [r] = await Promise.all([api('/admin/orders'), loadSidebar()]); this.rows = r.rows; if (this.state.sel == null && this.rows[0]) this.state.sel = this.rows[0].id; }
+  async load() {
+    const [r] = await Promise.all([api('/admin/orders'), loadSidebar()]); this.rows = r.rows; if (this.state.sel == null && this.rows[0]) this.state.sel = this.rows[0].id;
+    deskLive(this, async () => { if (this.state.busy) return; const [r] = await Promise.all([api('/admin/orders'), loadSidebar(true)]); if (!this.state.busy) this.rows = r.rows; });
+  }
   async act(o, action, question) {
     if (this.state.busy || !(await UI.confirm(question))) return;
     this.setState({ busy: true });
@@ -186,7 +211,15 @@ class DeskOrders extends Screen {
 
 class DeskClients extends Screen {
   constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '' }; this.cards = {}; }
-  async load() { const [r] = await Promise.all([api('/admin/clients?f=all'), loadSidebar()]); this.d = r; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel); }
+  async load() {
+    const [r] = await Promise.all([api('/admin/clients?f=all'), loadSidebar()]); this.d = r; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel);
+    deskLive(this, async () => {
+      const f = this.state.f, sel = this.state.sel;
+      const [r, card] = await Promise.all([api('/admin/clients?f=' + f), sel ? api('/admin/user/' + sel) : null, loadSidebar(true)]);
+      if (f === this.state.f) this.d = r;
+      if (card && !document.querySelector('.g-sheet')) this.cards[sel] = card;   // открыта шторка по клиенту — карточку под ней не трогаем
+    });
+  }
   async pickF(f) { this.setState({ f }); try { this.d = await api('/admin/clients?f=' + f); App.schedule(); } catch (e) { UI.err(e); } }
   async fetchCard(id, force) { if (!id || (this.cards[id] && !force)) return; try { this.cards[id] = await api('/admin/user/' + id); App.schedule(); } catch (e) { } }
   renderVals() {
@@ -220,7 +253,10 @@ class DeskClients extends Screen {
 
 class DeskMarketing extends Screen {
   constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy', psel: null, pstat: null }; }
-  async load() { const [d] = await Promise.all([api('/admin/marketing'), loadSidebar()]); this.d = d; }
+  async load() {
+    const [d] = await Promise.all([api('/admin/marketing'), loadSidebar()]); this.d = d;
+    deskLive(this, async () => { const [d] = await Promise.all([api('/admin/marketing'), loadSidebar(true)]); this.d = d; });
+  }
   async showPromo(code) {
     this.setState({ psel: code, pstat: null });
     try {
@@ -306,7 +342,20 @@ class DeskMarketing extends Screen {
 
 class DeskSettings extends Screen {
   constructor(p) { super(p); this.state = { saved: 0, hsel: F.msk().getUTCHours() }; }
-  async load() { const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar()]); this.d = d; this.hm = hm; this.reset(); }
+  async load() {
+    const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar()]); this.d = d; this.hm = hm; this.reset();
+    deskLive(this, async () => {
+      const [d, hm] = await Promise.all([api('/admin/settings'), api('/admin/heatmap?days=30'), loadSidebar(true)]);
+      this.hm = hm;
+      if (!this.dirty()) { this.d = d; this.reset(); }   // есть несохраненные правки — значения формы не трогаем
+    });
+  }
+  dirty() {
+    const st = this.state, sn = this.snap;
+    if (!st.v || !sn) return false;
+    return st.base !== sn.base || JSON.stringify(st.v) !== JSON.stringify(sn.v) || JSON.stringify(st.hours) !== JSON.stringify(sn.hours) || JSON.stringify(st.comps) !== JSON.stringify(sn.comps)
+      || !!document.querySelector('.g-sheet') || /^(INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName || '');
+  }
   reset() {
     const d = this.d, v = {};
     Object.keys(CFG_DEF).forEach(k => { if (d.fields[k]) v[k] = CFG_DEF[k].toggle ? String(d.fields[k].value ? 1 : 0) : String(Math.round(d.fields[k].value * 100) / 100).replace('.', ','); });
@@ -393,11 +442,9 @@ class DeskHealth extends Screen {
   async load() {
     const [h] = await Promise.all([api('/admin/health'), loadSidebar()]);
     this.h = h;
-    if (!this.polling) { this.polling = true; this.every(20000, () => this.refresh()); }
+    deskLive(this, () => this.refresh());
   }
-  async refresh() {
-    try { this.h = await api('/admin/health'); this.setState({}); } catch (e) { }
-  }
+  async refresh() { const [h] = await Promise.all([api('/admin/health'), loadSidebar(true)]); this.h = h; }
   renderVals() {
     const H = this.h || { items: [], errors: [], errors_24h: 0 };
     const sum = healthSummary(H.items);
@@ -425,6 +472,11 @@ class DeskCompetitors extends Screen {
   async load() {
     const [d] = await Promise.all([api('/admin/competitors?days=' + this.state.days), loadSidebar()]);
     this.d = d;
+    deskLive(this, async () => {
+      const days = this.state.days;
+      const [d] = await Promise.all([api('/admin/competitors?days=' + days), loadSidebar(true)]);
+      if (days === this.state.days && !this.state.busy) this.d = d;
+    });
   }
   async pick(days) {
     if (days === this.state.days) return;

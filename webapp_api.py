@@ -126,12 +126,31 @@ def need_user(handler):
         return await handler(request)
     return wrap
 
+_live_cache: dict = {}   # короткий кэш тяжелых ответов админки: десктоп обновляется раз в 5 с, несколько вкладок не должны умножать нагрузку на бота
+
+def live_cache(ttl: float = 3.0):
+    def deco(fn):
+        async def wrap(request):
+            key = (fn.__name__, tuple(sorted(dict(request.query).items())))
+            c = _live_cache.get(key)
+            if c and time.time() - c[0] < ttl:
+                return web.Response(text=c[1], content_type="application/json")
+            r = await fn(request)
+            if getattr(r, "status", 200) == 200:
+                _live_cache[key] = (time.time(), r.text)
+            return r
+        wrap.__name__ = fn.__name__
+        return wrap
+    return deco
+
 def need_admin(handler):
     async def wrap(request):
         u, adm = auth(request)
         if not u or not adm:
             return err("forbidden", 403)
         request["user"], request["admin"] = u, adm
+        if request.method != "GET":
+            _live_cache.clear()   # админ что-то изменил — следующий запрос должен увидеть свежие данные
         return await handler(request)
     return wrap
 
@@ -902,6 +921,7 @@ def _bounds(p: str):
     lbl = [datetime.datetime.fromtimestamp(first + span * i / 4, B.MSK).strftime("%d.%m") for i in range(5)]
     return first, n, span / n, lbl, now_ts, first - span, first
 
+@live_cache(3.0)
 async def admin_summary(request):
     p = request.query.get("p", "7")
     users = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0), COALESCE(SUM(stars_bought), 0), COALESCE(SUM(orders_count), 0), COALESCE(SUM(total_spent), 0) FROM users")
@@ -1164,6 +1184,7 @@ def _tx_for(row):
     r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
     return (r[0], r[1]) if r else (None, None)
 
+@live_cache(3.0)
 async def admin_orders(request):
     rows = _orders_rows()
     for r in rows[:120]:
