@@ -57,7 +57,8 @@ def save(data):
     json.dump(data, open(tmp, "w"), ensure_ascii=False)
     os.replace(tmp, OUT)
 
-PAUSE = {"lamestarsbot": (6, 8), "starsovbot": (8, 10)}   # lame режет частые нажатия — идем медленнее
+PAUSE = {"lamestarsbot": (9, 12), "starsovbot": (8, 10)}
+PAUSED = {"@lamestarsbot"}   # не обходим: 12.10.2026 lame убрал оплату через СБП (осталась «Криптовалюта — N ₽»), сравнивать не с чем. вернуть — убрать отсюда и из COMP_PAUSED в bot.py   # lame режет частые нажатия — идем медленнее
 
 async def dismiss_popups(page):
     """закрывает модальные окна telegram («бот обрабатывает предыдущее действие…»), иначе они перекрывают кнопки"""
@@ -81,9 +82,11 @@ async def run_bot(page, user, steps):
     await page.locator(".search-group a.chatlist-chat, .search-group-contacts a, .search-super-content-chats a").first.click()
     await asyncio.sleep(4)
     last_say = None
+    since_say = 0      # сколько кнопок нажато после последнего сообщения
+    prev_btn = None    # кнопка предыдущего шага: если бот «проглотил» ее нажатие, жмем еще раз
     for s in steps:
         if s.startswith("say:"):
-            last_say = s
+            last_say, since_say, prev_btn = s, 0, None
             await page.locator("div.input-message-input").first.click(force=True)
             await page.keyboard.type(s[4:]); await page.keyboard.press("Enter")
         elif s.startswith("url:"):
@@ -105,10 +108,21 @@ async def run_bot(page, user, steps):
                     break
                 except Exception:
                     if attempt == 3: raise
-                    if last_say == "say:/start":   # бот иногда не отвечает на первый /start (npm 06.10) — шлем ещё раз
+                    await dismiss_popups(page)
+                    if since_say == 0 and last_say == "say:/start":   # бот иногда не отвечает на первый /start (npm 06.10) — шлем ещё раз
                         await page.locator("div.input-message-input").first.click(force=True)
                         await page.keyboard.type("/start"); await page.keyboard.press("Enter")
-                    await asyncio.sleep(5)   # боты вроде lame отвечают «подожди немного…» на частые нажатия
+                        await asyncio.sleep(5)
+                    else:
+                        # кнопки следующего шага нет: бот ответил «обрабатывает предыдущее действие, подожди…» и проигнорировал прошлое нажатие (lame).
+                        # /start тут слать нельзя — он сбрасывает меню на начало. ждем и жмем предыдущую кнопку еще раз
+                        await asyncio.sleep(8)
+                        if prev_btn is not None and not await btn.count():
+                            try: await prev_btn.click(timeout=5000)
+                            except Exception: pass
+                            await asyncio.sleep(6)
+            since_say += 1
+            prev_btn = btn
         await asyncio.sleep(random.uniform(*PAUSE.get(user, (3.5, 5))))
         await dismiss_popups(page)
     btns = await page.locator(".reply-markup-button").all_inner_texts()
@@ -117,6 +131,8 @@ async def run_bot(page, user, steps):
 async def cycle(ctx):
     page = ctx.pages[0] if ctx.pages else await ctx.new_page()
     for handle, (user, steps, parse) in BOTS.items():
+        if handle in PAUSED:
+            continue
         data = load()
         rec = data.get(handle, {})
         try:

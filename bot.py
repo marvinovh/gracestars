@@ -728,7 +728,7 @@ def competitor_min_price():
         return _comp_cache["min"]
     now = time.time()
     prices = [a["price"] for h, a in load_auto_prices().items()
-              if h in COMPETITORS and a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC]
+              if h in COMPETITORS and h not in COMP_PAUSED and a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC]
     _comp_cache.update(ts=now, min=min(prices) if prices else None)
     return _comp_cache["min"]
 
@@ -5167,6 +5167,7 @@ async def ref_hold_action(callback: types.CallbackQuery):
 # --- конкуренты (цены: автоматически из scraper-контейнера, запасной вариант — вручную) ---
 
 COMPETITORS = ["@lamestarsbot", "@coltmarketbot", "@stars901_bot", "@npmpy_bot", "@FishStarsBot", "@starsovbot"]
+COMP_PAUSED = {"@lamestarsbot": "убрали оплату через СБП (12.10.2026), осталась только крипта"}   # парсинг на паузе: в сравнение цен и алерты не идут (то же в scraper/run.py PAUSED)
 COMP_AUTO_FILE = "/comp_prices/prices.json"
 COMP_AUTO_FRESH_SEC = 12 * 3600
 
@@ -5188,6 +5189,9 @@ async def competitors_text() -> str:
     now = int(time.time())
     lines = []
     for h in COMPETITORS:
+        if h in COMP_PAUSED:
+            lines.append(f"{html.escape(h)}: парсинг на паузе — {html.escape(COMP_PAUSED[h])}")
+            continue
         a = autos.get(h) or {}
         price = ts = None
         src = ""
@@ -5215,7 +5219,7 @@ async def competitor_watch_scheduler():
             autos = load_auto_prices()
             now = int(time.time())
             for h, a in autos.items():
-                if h not in COMPETITORS or not a.get("err"):
+                if h not in COMPETITORS or h in COMP_PAUSED or not a.get("err"):
                     continue
                 if now - a.get("ts", 0) < 9 * 3600:
                     continue

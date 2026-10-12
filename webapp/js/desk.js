@@ -315,6 +315,7 @@ class DeskSettings extends Screen {
   }
   num(s) { return parseFloat(String(s).replace(',', '.').replace(/[^\d.\-]/g, '')); }
   renderVals() {
+    if (!this.state.v) this.reset();   // экран открыт из кэша: данные есть, а состояние формы в кэш не попадает
     const self = this, st = this.state, d = this.d, snap = this.snap;
     let changed = 0, bad = 0;
     const fmtN = n => String(n).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
