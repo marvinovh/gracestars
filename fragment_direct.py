@@ -164,8 +164,13 @@ class Wallet:
         после valid_until подписанное сообщение уже не может исполниться — если перевода нет, он точно не ушел (sent=False)"""
         want = " ".join(comment.split())
         last_err = None
+        # с ключом toncenter опрашиваем часто: fragment выдает звезды, как только перевод попал в сеть, и сообщение бота не должно отставать.
+        # без ключа (лимит ~1 запрос/с) — реже, иначе сами себе устроим 429
+        first, step = (0.6, 0.5) if self.headers else (2.0, 2.0)
+        n = 0
         while True:
-            await asyncio.sleep(2.5)
+            await asyncio.sleep(first if n == 0 else step if n < 30 else 2.0)
+            n += 1
             try:
                 for t in await self._get("getTransactions", address=self.address, limit=10):
                     for m in t.get("out_msgs") or []:

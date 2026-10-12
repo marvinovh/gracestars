@@ -2688,11 +2688,14 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
                 tx_paid_from_balance(user_id, bp)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
+                try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
+                    await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
+                except Exception as e:
+                    logging.warning(f"сообщение о выдаче не отправлено: {e}")
                 ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
                 await register_purchase_day(user_id)
                 track(user_id, "delivered", via=order_via(oid))
                 asyncio.create_task(check_surge())
-                await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
                 asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
                 log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд", recipient, amount_rub, user_id, buyer_uname,
@@ -4034,11 +4037,14 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         tx_paid_from_balance(buyer_id, price_rub)   # execute_star_delivery — только оплата с баланса (бот и мини-апп)
+        try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
+            await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
+        except Exception as e:
+            logging.warning(f"сообщение о выдаче не отправлено: {e}")
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
         await register_purchase_day(buyer_id)
         track(buyer_id, "delivered", via="miniapp" if event is None else None)
         asyncio.create_task(check_surge())
-        await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
         log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{data['amount']} звезд", data['recipient'], price_rub, buyer_id, buyer_uname,
