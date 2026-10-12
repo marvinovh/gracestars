@@ -91,15 +91,15 @@ class DeskLogin extends Screen {
 class DeskDashboard extends Screen {
   constructor(p) { super(p); this.state = { p: 't' }; }
   async load() {
-    const [s, dl] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), loadSidebar()]);
-    this.d = s; this.dl = dl; SB.d = SB.d || s;
+    const [s, dl, h] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null), loadSidebar()]);
+    this.d = s; this.dl = dl; this.h = h; SB.d = SB.d || s;
     deskLive(this, () => this.refresh());
   }
   async refresh() {
     const p = this.state.p;
-    const [d, dl] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/delivery?p=24')]);
+    const [d, dl, h] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null)]);
     if (p !== this.state.p) return;   // пока грузили, выбрали другой период — эти данные уже не нужны
-    this.d = d; this.dl = dl;
+    this.d = d; this.dl = dl; if (h) this.h = h;
     if (p === 't') { SB.d = d; SB.ts = Date.now(); } else await loadSidebar(true);
   }
   async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/summary?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
@@ -128,7 +128,12 @@ class DeskDashboard extends Screen {
     const now = F.msk();
     const days = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
     const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+    // состояние систем (раньше отдельная вкладка «здоровье»): интеграции и последние ошибки бота
+    const H = this.h || d.health || { items: [], errors: [], errors_24h: 0 }, hSum = healthSummary(H.items);
     return Object.assign(sidebarVals(), {
+      hItems: H.items.map(i => ({ label: i.label, text: i.text, dot: HSTATE[i.state] || HSTATE.none, fg: HEALTH_FG[i.state] || HEALTH_FG.none })),
+      sumText: hSum.text, sumFg: hSum.fg, hErrors: H.errors.map(e => ({ when: F.ago(e.ts), src: e.src || 'бот', text: e.text })), hasErrs: H.errors.length > 0, noErrs: H.errors.length === 0,
+      errors24: F.int(H.errors_24h), errCol: H.errors_24h ? '#FFB340' : '#9A949E',
       dateLine: days[now.getUTCDay()] + ', ' + now.getUTCDate() + ' ' + mon[now.getUTCMonth()] + ' · данные обновляются каждые 5 секунд',
       periods: ['t', 'y', '7', 'm', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
       fund: fundBot,
@@ -467,25 +472,6 @@ class DeskSettings extends Screen {
 }
 
 const HEALTH_FG = { ok: '#9A949E', warn: '#FFB340', fail: '#FF8A84', none: '#9A949E' };
-class DeskHealth extends Screen {
-  async load() {
-    const [h] = await Promise.all([api('/admin/health'), loadSidebar()]);
-    this.h = h;
-    deskLive(this, () => this.refresh());
-  }
-  async refresh() { const [h] = await Promise.all([api('/admin/health'), loadSidebar(true)]); this.h = h; }
-  renderVals() {
-    const H = this.h || { items: [], errors: [], errors_24h: 0 };
-    const sum = healthSummary(H.items);
-    const errors = H.errors.map(e => ({ when: F.ago(e.ts), src: e.src, text: e.text }));
-    return Object.assign(sidebarVals(), {
-      items: H.items.map(i => ({ label: i.label, text: i.text, dot: HSTATE[i.state] || HSTATE.none, fg: HEALTH_FG[i.state] || HEALTH_FG.none })),
-      sumText: sum.text, sumFg: sum.fg, errors, hasErrs: errors.length > 0, noErrs: errors.length === 0,
-      errors24: F.int(H.errors_24h), errCol: H.errors_24h ? '#FFB340' : '#9A949E',
-    });
-  }
-}
-
 const CMP_PERIODS = [1, 3, 7, 30, 90];
 const cmpPeriodLabel = v => v === 1 ? 'сегодня' : v + ' ' + F.plural(v, 'день', 'дня', 'дней');
 function cmpStepPath(pts, X, Y) {

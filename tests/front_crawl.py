@@ -100,7 +100,7 @@ async def main():
         page = await ctx.new_page(); w = Watch(page)
         await page.route("**/api/**", guard)
         await page.goto(BASE); await page.evaluate("t => localStorage.setItem('grace_session', t)", token); await page.goto(BASE); await page.wait_for_timeout(3500)
-        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Health", "desk/Support", "desk/Audit")
+        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit")
         for n in DESK:
             await visit(page, w, n, wait=2200)
         print("=== десктоп: повторное открытие (из кэша)")
