@@ -865,25 +865,40 @@ async def roulette_spin(request):
 # ---------------------------------------------------------------- админка: сводка
 
 def _bounds(p: str):
+    """период сводки: (начало, точек графика, шаг, подписи оси, конец, начало и конец периода для сравнения). все границы — по МСК"""
     now = datetime.datetime.now(B.MSK)
+    now_ts = int(time.time())
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    hours = [f"{h:02d}" for h in range(0, 24, 4)]
     if p == "t":
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        n, step = 12, 7200
-        st = int(start.timestamp())
-        return st, n, step, [f"{h:02d}" for h in range(0, 24, 4)]
+        st = int(day0.timestamp())
+        return st, 12, 7200, hours, now_ts, st - (now_ts - st), st
+    if p == "y":   # вчера: полные сутки, сравнение — с позавчера
+        st = int((day0 - datetime.timedelta(days=1)).timestamp())
+        return st, 12, 7200, hours, st + 86400, st - 86400, st
     if p == "7":
         start = (now - datetime.timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
         days = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
-        return int(start.timestamp()), 7, 86400, [days[(start + datetime.timedelta(days=i)).weekday()] for i in range(7)]
+        st = int(start.timestamp())
+        return st, 7, 86400, [days[(start + datetime.timedelta(days=i)).weekday()] for i in range(7)], now_ts, st - (now_ts - st), st
+    if p == "m":   # этот месяц: с 1-го числа, точка на день; сравнение — с теми же днями прошлого месяца
+        start = day0.replace(day=1)
+        st, n = int(start.timestamp()), now.day
+        idx = sorted({round(i * (n - 1) / 4) for i in range(5)}) if n > 1 else [0]
+        lbl = [(start + datetime.timedelta(days=i)).strftime("%d.%m") for i in idx]
+        prev = (start - datetime.timedelta(days=1)).replace(day=1)
+        pst = int(prev.timestamp())
+        return st, n, 86400, lbl, now_ts, pst, min(st, pst + (now_ts - st))
     if p == "30":
         start = (now - datetime.timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0)
         lbl = [(start + datetime.timedelta(days=i)).strftime("%d.%m") for i in range(0, 30, 6)]
-        return int(start.timestamp()), 15, 2 * 86400, lbl
+        st = int(start.timestamp())
+        return st, 15, 2 * 86400, lbl, now_ts, st - (now_ts - st), st
     first = q1("SELECT MIN(created_at) FROM transactions")[0] or int(time.time()) - 86400
     span = max(86400, int(time.time()) - first)
     n = 10
     lbl = [datetime.datetime.fromtimestamp(first + span * i / 4, B.MSK).strftime("%d.%m") for i in range(5)]
-    return first, n, span / n, lbl
+    return first, n, span / n, lbl, now_ts, first - span, first
 
 async def admin_summary(request):
     p = request.query.get("p", "7")
@@ -907,9 +922,8 @@ async def admin_summary(request):
     fc = B.funnel_counts(since7)
     dl24 = [r[0] for r in qa("SELECT deliver_sec FROM transactions WHERE created_at >= ? AND deliver_sec IS NOT NULL", (int(time.time()) - 86400,))]
     # период
-    st, n, step, xl = _bounds(p)
-    now = time.time()
-    prev_st = st - (now - st)
+    st, n, step, xl, en, prev_st, prev_en = _bounds(p)
+    now = min(time.time(), en)
     rev, prof, pl, pords, pstars = [], [], [], [], []
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
@@ -918,15 +932,13 @@ async def admin_summary(request):
         rev.append(round(r)); prof.append(round(r - c)); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
-    _, _, p_profit = B.net_profit(int(st))
-    pr_rev = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (prev_st, st))[0]
-    pr_cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (prev_st, st))[0]
-    prev_profit = pr_rev - pr_cost
-    turn = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ?", (st,))
-    topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ?", (st,))[0]
-    new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ?", (0 if p not in ("t", "7", "30") else st,))[0]
-    sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ?", (st,))
-    pfc = B.funnel_counts(int(st))
+    _, _, p_profit = B.net_profit(int(st), en)
+    _, _, prev_profit = B.net_profit(int(prev_st), int(prev_en))
+    turn = q1("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (st, en))
+    topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (st, en))[0]
+    new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", (0 if p not in ("t", "y", "7", "m", "30") else st, en))[0]
+    sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ? AND created_at < ?", (st, en))
+    pfc = B.funnel_counts(int(st), None, en)
     recent = _orders_rows(limit=6)
     # оборот по дням за последние 7 дней (МСК, сегодня — первым); как и весь оборот сводки — без оплаты с баланса
     d0 = datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0)

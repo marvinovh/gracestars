@@ -82,7 +82,7 @@ class DeskDashboard extends Screen {
   async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/summary?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
   renderVals() {
     const self = this, st = this.state, d = this.d, per = d.period, dl = this.dl;
-    const labels = { t: 'Сегодня', '7': '7 дней', '30': '30 дней', a: 'Всё время' };
+    const labels = { t: 'Сегодня', y: 'Вчера', '7': '7 дней', m: 'Этот месяц', a: 'Всё время' };
     const rev = per.rev.length ? per.rev : [0], prof = per.prof.length ? per.prof : [0];
     const max = Math.max(1, ...rev) * 1.15, n = rev.length;
     const pts = rev.map((v, i) => [n > 1 ? i / (n - 1) * 700 : 0, 220 - v / max * 220]);
@@ -99,7 +99,7 @@ class DeskDashboard extends Screen {
         bar: w ? 'linear-gradient(90deg, #FF453A, #FF8A84)' : 'linear-gradient(90deg, #FF8C27, #FCB825)', lc: w ? '#FF8A84' : '#E7E2E9', cc: w ? '#FF8A84' : '#9A949E' };
     });
     const delta = per.prev_profit ? Math.round((per.profit - per.prev_profit) / Math.abs(per.prev_profit) * 100) : null;
-    const prevName = { t: 'к вчера', '7': 'к прошлой неделе', '30': 'к прошлому месяцу', a: '' }[st.p];
+    const prevName = { t: 'к вчера', y: 'к позавчера', '7': 'к прошлой неделе', m: 'к прошлому месяцу', '30': 'к прошлому месяцу', a: '' }[st.p];
     const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
     const dn = dl.n || 0, pc = x => dn ? Math.round(x / dn * 100) : 0;
     const now = F.msk();
@@ -107,7 +107,7 @@ class DeskDashboard extends Screen {
     const mon = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
     return Object.assign(sidebarVals(), {
       dateLine: days[now.getUTCDay()] + ', ' + now.getUTCDate() + ' ' + mon[now.getUTCMonth()] + ' · данные обновляются каждую минуту',
-      periods: ['t', '7', '30', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
+      periods: ['t', 'y', '7', 'm', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : 'transparent', fg: k === st.p ? '#1A0E00' : '#C9C3CC', pick() { self.pick(k); } })),
       fund: fundBot,
       k: { profit: F.money0(per.profit) + ' ₽', profitDelta: st.p === 'a' ? 'за всё время' : delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName },
       kpis: [

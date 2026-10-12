@@ -2184,9 +2184,10 @@ def backfill_referral_bonuses():
         db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)", (ref, uid, bonus, ts), commit=True)
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('referral_backfilled', '1')", commit=True)
 
-def net_profit(since: int = 0) -> tuple[float, float, float]:
-    rev = db_query("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ?", (since,), fetchone=True)[0]
-    cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND COALESCE(free, 0) = 0", (since,), fetchone=True)[0]
+def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, float]:
+    until = until if until is not None else 1 << 40
+    rev = db_query("SELECT COALESCE(SUM(amount_rub - COALESCE(balance_rub, 0)), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
+    cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
     return rev, cost, rev - cost
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
@@ -5203,15 +5204,16 @@ def backfill_events():
 
 FUNNEL_VIA = {"all": "всё", "bot": "бот", "miniapp": "мини-апп"}
 
-def funnel_counts(since: int, via: str | None = None) -> dict:
+def funnel_counts(since: int, via: str | None = None, until: int | None = None) -> dict:
     """via: None/'all' — все, 'bot' — только бот, 'miniapp' — только мини-апп (первый шаг = открыли мини-апп)"""
     out = {}
+    until = until if until is not None else 1 << 40
     cond = " AND COALESCE(via, 'bot') = 'bot'" if via == "bot" else " AND via = 'miniapp'" if via == "miniapp" else ""
     for step, _ in FUNNEL_STEPS:
         if via == "miniapp" and step == "start":
-            out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE via = 'miniapp' AND ts >= ? AND user_id NOT IN " + NOT_ADMIN, (since,), fetchone=True)[0]
+            out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE via = 'miniapp' AND ts >= ? AND ts < ? AND user_id NOT IN " + NOT_ADMIN, (since, until), fetchone=True)[0]
             continue
-        out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND user_id NOT IN " + NOT_ADMIN + cond, (step, since), fetchone=True)[0]
+        out[step] = db_query("SELECT COUNT(DISTINCT user_id) FROM events WHERE step = ? AND ts >= ? AND ts < ? AND user_id NOT IN " + NOT_ADMIN + cond, (step, since, until), fetchone=True)[0]
     return out
 
 def _pct(a, b) -> str:
