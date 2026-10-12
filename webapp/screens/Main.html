@@ -99,10 +99,10 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="position: absolute; left: 0; right: 0; bottom: 0; height: 210px; background: linear-gradient(180deg, rgba(8,7,10,0), #08070A 45%)"></div>
 
 <div style="position: absolute; left: 16px; right: 16px; bottom: 100px">
-<a href="#" onClick="{{buy}}" style="opacity: {{buyOp}}; transition: opacity .2s; position: relative; overflow: hidden; height: 56px; border-radius: 28px; background: linear-gradient(135deg, {{g1}}, {{g2}}); color: #1A0E00; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 22px; text-decoration: none; box-shadow: 0 12px 34px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)">
+<a href="#" onClick="{{buy}}" data-fit-box style="opacity: {{buyOp}}; transition: opacity .2s; position: relative; overflow: hidden; height: 56px; border-radius: 28px; background: linear-gradient(135deg, {{g1}}, {{g2}}); color: #1A0E00; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 0 22px; text-decoration: none; box-shadow: 0 12px 34px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)">
 <span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
-<span style="position: relative; display: flex; flex-direction: column; line-height: 1.1"><span style="font-size: 17px; font-weight: 800">{{buyText}}</span><span style="font-size: 12px; font-weight: 600; opacity: 0.75">{{who}}</span></span>
-<span style="position: relative; height: 40px; padding: 0 14px; border-radius: 20px; background: rgba(26,14,0,0.88); color: #FFC46B; font-size: 16px; font-weight: 800; display: flex; align-items: center">{{total}} ₽</span>
+<span style="position: relative; display: flex; flex-direction: column; line-height: 1.1; min-width: 0"><span data-fit style="font-size: 17px; font-weight: 800; white-space: nowrap">{{buyText}}</span><span data-fit style="font-size: 12px; font-weight: 600; opacity: 0.75; white-space: nowrap">{{who}}</span></span>
+<span style="position: relative; height: 40px; padding: 0 14px; border-radius: 20px; background: rgba(26,14,0,0.88); color: #FFC46B; font-size: 16px; font-weight: 800; display: flex; align-items: center; flex: none; white-space: nowrap">{{total}} ₽</span>
 </a>
 </div>
 

@@ -22,8 +22,8 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
 
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-<h1 style="margin: 0; font-size: 24px; font-weight: 700; word-spacing: -0.12em; line-height: 1.1; white-space: nowrap">Ежедневная рулетка</h1>
-<template data-if="subOk"><span style="height: 28px; padding: 0 10px; border-radius: 14px; background: rgba(50,215,75,0.14); color: #4CE06A; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 5px; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>подписка</span></template><template data-if="subNo"><a href="{{channelUrl}}" style="height: 28px; padding: 0 10px; border-radius: 14px; background: rgba(255,105,97,0.14); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 5px; white-space: nowrap; text-decoration: none">подпишитесь на канал</a></template>
+<h1 style="margin: 0; font-size: 24px; font-weight: 700; word-spacing: -0.12em; line-height: 1.1; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis" data-fit>Ежедневная рулетка</h1>
+<template data-if="subOk"><span style="flex: none; height: 28px; padding: 0 10px; border-radius: 14px; background: rgba(50,215,75,0.14); color: #4CE06A; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 5px; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>подписка</span></template><template data-if="subNo"><a href="{{channelUrl}}" style="flex: none; height: 28px; padding: 0 10px; border-radius: 14px; background: rgba(255,105,97,0.14); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 5px; white-space: nowrap; text-decoration: none">подписаться</a></template>
 </div>
 
 <div style="position: relative; border-radius: 26px; padding: 20px 0 18px; background: #141217; border: 0.5px solid rgba(255,190,110,0.3); box-shadow: 0 24px 60px rgba(255,140,39,0.18); display: flex; flex-direction: column; align-items: center; gap: 14px; overflow: hidden; flex: none">
@@ -51,13 +51,13 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </template>
 
-<button type="button" onClick="{{spin}}" disabled="{{disabled}}" style="position: relative; overflow: hidden; height: 58px; border-radius: 29px; border: 0; background: {{btnBg}}; color: {{btnFg}}; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; box-shadow: {{btnShadow}}; flex: none">
+<button type="button" onClick="{{spin}}" disabled="{{disabled}}" data-fit-box style="position: relative; overflow: hidden; height: 58px; padding: 0 18px; border-radius: 29px; border: 0; background: {{btnBg}}; color: {{btnFg}}; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; box-shadow: {{btnShadow}}; flex: none">
 <template data-if="canSpin"><span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span></template>
-<span style="position: relative">{{btnText}}</span></button>
+<template data-if="btnOne"><span data-fit style="position: relative; white-space: nowrap">{{btnText}}</span></template><template data-if="btnTwo"><span style="position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; line-height: 1.1"><span style="font-size: 12px; font-weight: 600; white-space: nowrap">Следующий спин</span><span data-fit style="font-size: 17px; font-weight: 700; color: #E4DEE8; white-space: nowrap">{{btnText}}</span></span></template></button>
 
 <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
-<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #9A949E">Бесплатный спин</span><span style="font-size: 17px; font-weight: 700">{{freeTxt}}</span></div>
-<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #9A949E">Бонусные за серию</span><span style="font-size: 17px; font-weight: 700; color: #FFC46B">{{bonus}}</span></div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span data-fit style="font-size: 12px; color: #9A949E; white-space: nowrap">Бесплатный спин</span><span data-fit style="font-size: 17px; font-weight: 700; white-space: nowrap">{{freeTxt}}</span></div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span data-fit style="font-size: 12px; color: #9A949E; white-space: nowrap">Бонусные за серию</span><span style="font-size: 17px; font-weight: 700; color: #FFC46B">{{bonus}}</span></div>
 </div>
 
 <div style="display: flex; flex-direction: column; gap: 8px">

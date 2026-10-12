@@ -61,7 +61,7 @@ const F = {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
     return m ? h + ' ч ' + m + ' мин' : h + ' ч';
   },
-  left(s) { s = Math.max(0, s | 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + ' ч ' + m + ' мин'; },
+  left(s) { s = Math.max(0, s | 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? h + ' ч ' + m + ' мин' : m + ' мин'; },
   plural(n, a, b, c) { n = Math.abs(n) % 100; const d = n % 10; if (n > 10 && n < 20) return c; if (d > 1 && d < 5) return b; if (d === 1) return a; return c; },
   // всё время — по москве, независимо от часового пояса браузера: поля даты читать через getUTC*
   msk(ts) { return new Date(((ts == null ? Date.now() / 1000 : ts) + 3 * 3600) * 1000); },

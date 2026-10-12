@@ -159,6 +159,43 @@ const TabBar = {
   },
 };
 
+/* текст с data-fit никогда не переносится: если не влезает в свою кнопку/строку — ужимаем шрифт (не меньше 62% макета).
+   место считается по ближайшему data-fit-box (или родителю): ширина минус поля, соседи по строке и отступы между ними */
+function fitText(root) {
+  root.querySelectorAll('[data-fit]').forEach(el => {
+    // размер из макета лежит в inline-стиле: после перерисовки он снова макетный, после нашей правки — наш (_fitSet)
+    if (el._fitSet !== el.style.fontSize) el._fitBase = el.style.fontSize;
+    el.style.fontSize = el._fitBase;
+    el._fitSet = el.style.fontSize;
+    el.style.whiteSpace = 'nowrap';
+    const box = el.closest('[data-fit-box]') || el.parentNode;
+    if (!box || !box.clientWidth) return;
+    const cs = getComputedStyle(box);
+    let room = box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    if (cs.display.indexOf('flex') >= 0 && cs.flexDirection.indexOf('column') < 0) {
+      let n = 0;
+      for (const ch of box.children) {
+        if (getComputedStyle(ch).position === 'absolute') continue;
+        n++;
+        if (!ch.contains(el)) room -= ch.offsetWidth;
+      }
+      room -= (parseFloat(cs.columnGap) || 0) * Math.max(0, n - 1);
+    }
+    const w = Math.max(el.scrollWidth, el.offsetWidth);
+    if (room <= 0 || w <= room) return;
+    const base = parseFloat(getComputedStyle(el).fontSize);
+    const min = base * 0.62;
+    let fs = Math.max(min, Math.floor(base * room / w * 10) / 10);
+    el.style.fontSize = fs + 'px';
+    // ширина текста меняется не строго пропорционально размеру — дожимаем по полпикселя, пока не влезет
+    for (let i = 0; i < 8 && fs > min && Math.max(el.scrollWidth, el.offsetWidth) > room; i++) { fs = Math.max(min, fs - 0.5); el.style.fontSize = fs + 'px'; }
+    el._fitSet = el.style.fontSize;
+  });
+}
+// ширина текста меняется после загрузки шрифта и при повороте/изменении окна — подгоняем заново
+window.addEventListener('resize', () => { if (App.el) fitText(App.el); });
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (App.el) fitText(App.el); });
+
 /* ---------------- приложение ---------------- */
 const App = {
   stack: [], cur: null, curName: null, el: null, pending: false, seq: 0, snaps: {}, firstPaint: true,
@@ -192,6 +229,7 @@ const App = {
       },
     });
     if (scr.afterRender) scr.afterRender();
+    fitText(this.el);
     // фирменная анимация в баннере: muted-видео запускаем явно (некоторые webview не стартуют autoplay сами)
     this.el.querySelectorAll('video[autoplay]').forEach(v => {
       if (!v.canPlayType('video/mp4; codecs="avc1.42E01E"') || v.error) {   // нет кодека — показываем картинку-баннер

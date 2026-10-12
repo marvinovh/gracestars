@@ -431,7 +431,8 @@ class RouletteScreen extends Screen {
       return { label: lbl, title, sub, hasSub: !!sub, pct: F.num(o.chance) + '%', bg: 'rgba(255,140,39,0.16)', fg: '#FFC46B' };
     });
     prizes.push({ label: '—', title: 'Пустой сектор', sub: '', hasSub: false, pct: F.num(d.empty) + '%', bg: '#1A181D', fg: '#6F6A73' });
-    let btnText = st.phase === 'spinning' ? 'Крутим…' : canSpin ? (d.free ? 'Крутить рулетку' : 'Крутить бонусный спин') : (blockedBy || 'Следующий спин через ' + F.left(d.free_in));
+    let btnText = st.phase === 'spinning' ? 'Крутим…' : canSpin ? (d.free ? 'Крутить рулетку' : 'Крутить бонусный спин') : (blockedBy || 'через ' + F.left(d.free_in));
+    const btnTwo = st.phase !== 'spinning' && !canSpin && !blockedBy;   // ждём следующий спин: «следующий спин» / «через N ч N мин»
     return {
       subOk: d.sub, subNo: !d.sub, channelUrl: d.channel_url, ttl: d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней'),
       isAdmin: G.me && G.me.is_admin, cells,
@@ -441,10 +442,11 @@ class RouletteScreen extends Screen {
       hasResult: st.phase === 'done' && !!res,
       resLabel: res ? (res.label === 'VPN LTE' ? 'LTE' : res.label) : '', resTitle: res ? res.title : '', resText: res ? res.text : '',
       resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
-      canSpin, disabled: !canSpin && d.sub, btnText,
+      canSpin, disabled: !canSpin && d.sub, btnText, btnTwo, btnOne: !btnTwo,
       btnBg: canSpin || !d.sub ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin || !d.sub ? '#1A0E00' : '#9A949E',
       btnShadow: canSpin || !d.sub ? '0 14px 36px rgba(255,140,39,0.45), inset 0 1px 0 rgba(255,255,255,0.45)' : 'none',
-      freeTxt: d.free ? 'доступен' : 'через ' + F.left(d.free_in), bonus: d.bonus, prizes,
+      // точное время — на кнопке; в карточке коротко, чтобы влезало в полширины
+      freeTxt: d.free ? 'доступен' : 'через ' + (d.free_in >= 3600 ? Math.round(d.free_in / 3600) + ' ч' : Math.max(1, Math.ceil(d.free_in / 60)) + ' мин'), bonus: d.bonus, prizes,
       async spin() {
         if (!canSpin) { if (!d.sub) { UI.haptic('light'); UI.open(d.channel_url); self.waitSub(); } return; }
         Sfx.init();
