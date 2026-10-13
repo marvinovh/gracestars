@@ -561,10 +561,12 @@ async def pay(request):
     if kind == "premium":
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?, ?)",
            (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, method, bp))
+        B.order_stamp_price(payment.id, uid, amount, premium=True)
         B.track(uid, "premium_invoice", method, via="miniapp")
     else:
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?, ?)",
            (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method, bp))
+        B.order_stamp_price(payment.id, uid, amount)
         B.track(uid, "invoice", method, via="miniapp")
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
     qc("UPDATE orders SET via = 'miniapp' WHERE id = ?", (oid,))
@@ -1328,6 +1330,19 @@ def _order_profit(row):
     profit = price - cost[0] - bonus
     return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "margin": round(profit / price * 100, 1) if price else 0}
 
+def _order_why(row):
+    """почему у заказа такая цена: состав наценки на момент покупки (снимок из orders/transactions.price_info) и скидка клиента"""
+    if row["kind"] == "topup":
+        return None
+    prem = row["kind"] == "premium"
+    if isinstance(row["id"], str) and row["id"].startswith("T"):
+        r = q1("SELECT price_info, amount_rub, discount_pct, discount_src FROM transactions WHERE id = ?", (int(row["id"][1:]),))
+    else:
+        r = q1("SELECT price_info, amount_rub + COALESCE(balance_part, 0), discount_pct, discount_src FROM orders WHERE id = ?", (row["id"],))
+    if not r:
+        return None
+    return B.price_why(r[0], 0 if prem else int(row["stars"] or 0), float(r[1] or 0), r[2], r[3], prem)
+
 PER_PAGE = 15
 ORDER_GROUP_ST = {"all": None, "failed": ("failed",), "work": ("paid", "fulfilling", "pending"), "completed": ("completed",), "canceled": ("canceled",)}
 
@@ -1359,6 +1374,7 @@ async def admin_orders(request):
     for r in rows:
         r["tx"], r["sec"] = _tx_for(r)
         r["profit"] = _order_profit(r)
+        r["why"] = _order_why(r)
     return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)
 
 async def admin_order(request):
@@ -1368,6 +1384,7 @@ async def admin_order(request):
         return err("заказ не найден", 404)
     o["tx"], o["sec"] = _tx_for(o)
     o["profit"] = _order_profit(o)
+    o["why"] = _order_why(o)
     pb = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
     o["problem"] = bool(pb)
     return ok(**o)

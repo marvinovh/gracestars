@@ -443,6 +443,9 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN balance_part REAL DEFAULT 0")  # оплата «баланс + доплата»: столько списать с баланса при оплате счета (счет — на остаток)
     except sqlite3.OperationalError: pass
+    for _t in ("orders", "transactions"):   # из чего сложилась цена заказа на момент покупки (json): для карточки «почему такая цена»
+        try: cursor.execute(f"ALTER TABLE {_t} ADD COLUMN price_info TEXT")
+        except Exception: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN gift_alerts INTEGER DEFAULT 0")  # устарело: радар теперь шлет всем
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN home_mode TEXT")  # 'lite' — без rich-сообщений, черновиков и live-правок (на части клиентов android/windows они роняют telegram)
@@ -688,9 +691,7 @@ def discount_log_line(paid_rub: float, pct, src) -> str:
     """строка про примененную скидку для лога покупки; пустая, если скидки не было"""
     if not pct:
         return ""
-    base = paid_rub / (1 - pct / 100.0) if pct < 100 else paid_rub
-    return (f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))}) — "
-            f"без скидки {base:.2f} руб., покупатель сэкономил {base - paid_rub:.2f} руб.")
+    return f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))})"
 
 def grant_discount(user_id: int, pct: float, src: str = "рулетка"):
     """выдает скидку на DISCOUNT_TTL_DAYS дней, но не затирает уже действующую большую; возвращает (итоговая скидка, выдана ли новая)"""
@@ -872,6 +873,80 @@ def get_markup_percent(user_id=None) -> float:
         return newbie_markup() + newbie_test_extra()
     normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
     return max(1.0, normal + comp_adjust_now(normal))
+
+def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
+    """из чего складывается цена прямо сейчас (снимок на момент покупки — потом эти значения меняются и не восстановить):
+    базовая наценка и поправки в п.п., итоговая наценка, себестоимость 1 ⭐ в рублях"""
+    try:
+        if premium:
+            return {"premium": True, "markup": float(PREMIUM_MARKUP), "ts": int(time.time())}
+        cost = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+        info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "low": get_low_balance_mode()}
+        if has_fixed_markup(user_id):
+            info.update(newbie=True, newbie_markup=newbie_markup(), ab=newbie_test_extra(), markup=get_markup_percent(user_id))
+            return info
+        normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
+        m = get_markup_percent(user_id)
+        info.update(newbie=False, hour=markup_adjust_now(), surge=surge_adjust_now(), comp=comp_adjust_now(normal), vol=volume_adj(stars, user_id),
+                    markup=round(max(1.0, m + volume_adj(stars, user_id)), 2))
+        return info
+    except Exception as e:
+        logging.error(f"price_breakdown: {e}")
+        return {}
+
+def order_stamp_price(payment_id, user_id, stars: int, premium: bool = False):
+    """запоминает у только что созданного заказа, из чего сложилась цена"""
+    try: db_query("UPDATE orders SET price_info = ? WHERE payment_id = ?", (json.dumps(price_breakdown(user_id, stars, premium), ensure_ascii=False), payment_id), commit=True)
+    except Exception as e: logging.error(f"order_stamp_price: {e}")
+
+def tx_stamp_price(user_id: int):
+    """то же для последней продажи покупателя: берем снимок из его заказа (оплата картой), а при оплате с баланса заказа нет — снимаем сейчас"""
+    try:
+        t = db_query("SELECT id, stars, COALESCE(premium_months, 0), created_at, price_info FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,), fetchone=True)
+        if not t or t[4]:
+            return
+        tid, stars, pm, ts, _ = t
+        o = db_query("SELECT price_info FROM orders WHERE user_id = ? AND pay_type = ? AND stars = ? AND status = 'paid' AND price_info IS NOT NULL AND COALESCE(paid_at, created_at) >= ? ORDER BY id DESC LIMIT 1",
+                     (user_id, "premium" if pm else "stars", pm or stars, ts - 6 * 3600), fetchone=True)
+        info = o[0] if o else json.dumps(price_breakdown(user_id, stars, bool(pm)), ensure_ascii=False)
+        db_query("UPDATE transactions SET price_info = ? WHERE id = ?", (info, tid), commit=True)
+    except Exception as e:
+        logging.error(f"tx_stamp_price: {e}")
+
+def price_why(info_json, stars: int, price: float, disc_pct=None, disc_src=None, premium: bool = False) -> dict:
+    """человеческое объяснение цены заказа для карточки: строки «что повлияло» и сравнение с ценой по базовой наценке"""
+    try: info = json.loads(info_json) if info_json else {}
+    except Exception: info = {}
+    sg = lambda v: ("+" if v > 0 else "−") + f"{abs(v):g}".replace(".", ",")
+    pc = lambda v: f"{v:g}".replace(".", ",")
+    lines, usual = [], None
+    if premium or info.get("premium"):
+        lines.append(f"telegram premium: наценка {pc(info.get('markup', PREMIUM_MARKUP))}% к цене fragment, скидки и поправки не действуют")
+    elif not info:
+        lines.append("состав наценки для этого заказа не сохранялся (записывается с 13.10.2026)")
+    else:
+        if info.get("low"):
+            lines.append("кошелек почти пуст: действовала защитная наценка")
+        if info.get("newbie"):
+            lines.append(f"первая покупка клиента: фиксированная наценка {pc(info.get('newbie_markup', 0))}% без поправок по времени и объему")
+            if info.get("ab"): lines.append(f"тест наценки новичков: {sg(info['ab'])} п.п.")
+        else:
+            lines.append(f"базовая наценка {pc(info.get('base', 0))}%")
+            if info.get("hour"): lines.append(f"время суток ({int(info.get('hour_msk', 0)):02d}:00 мск): {sg(info['hour'])} п.п.")
+            if info.get("surge"): lines.append(f"всплеск спроса: {sg(info['surge'])} п.п.")
+            if info.get("comp"): lines.append(f"подстройка под конкурентов: {sg(info['comp'])} п.п.")
+            if info.get("vol"): lines.append((f"мелкий заказ (до {VOL_SMALL_MAX} ⭐)" if info["vol"] > 0 else f"крупный заказ (от {VOL_BIG_MIN} ⭐)") + f": {sg(info['vol'])} п.п.")
+        lines.append(f"итоговая наценка {pc(info.get('markup', 0))}%")
+        if info.get("cost") and stars:
+            usual = round(stars * info["cost"] * (1 + float(info.get("base", 0)) / 100), 2)
+    if disc_pct:
+        lines.append(f"скидка клиента {pc(float(disc_pct))}% ({disc_src or 'источник неизвестен'})")
+    head = ""
+    if usual and price:
+        diff = (price / usual - 1) * 100
+        head = (f"по базовой наценке было бы {usual:.2f} ₽ — клиент заплатил на {abs(diff):.1f}% {'больше' if diff > 0 else 'меньше'}".replace(".", ",") if abs(diff) >= 0.05
+                else "цена совпадает с ценой по базовой наценке")
+    return {"head": head, "lines": lines, "usual": usual}
 
 def set_markup_percent(new_markup: float):
     db_query("UPDATE settings SET value = ? WHERE key = 'markup_percent'", (str(new_markup),), commit=True)
@@ -2824,13 +2899,14 @@ def order_pay_label(oid) -> str:
 def referee_label(uid: int, uname) -> str:
     return f"@{html.escape(str(uname).lstrip('@'))}" if uname else f"id {uid}"
 
-def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buyer_id: int, buyer_uname: str, method: str, src: str, discount_line: str = "", first: bool = False) -> str:
+def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buyer_id: int, buyer_uname: str, method: str, src: str, discount_line: str = "", first: bool = False, sec: float | None = None) -> str:
     """сообщение о продаже в логах: заголовок, затем абзацы — что куплено, оплата, покупатель, скидка/первая покупка"""
     return (f"{emoji} <b>успешная продажа</b>\n"
             f"{what} для {html.escape(recipient)}\n\n"
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: <b>{amount_rub:.2f} руб.</b>\n"
             f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> оплата: <b>{method}</b>\n"
-            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'в боте'}</b>\n\n"
+            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'в боте'}</b>\n"
+            + (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> выдано за: <b>{humanize_sec(sec)}</b> после оплаты\n" if sec is not None else "") + "\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
             + (FIRST_PURCHASE_LINE if first else ""))
@@ -2841,6 +2917,7 @@ def order_balance_part(oid) -> float:
 
 def tx_paid_from_balance(user_id: int, rub: float):
     """сколько из последней продажи покупателя оплачено с баланса бота: эти деньги не живые (рефбонусы, награды, возвраты) — в выручку не идут"""
+    tx_stamp_price(user_id)   # эта функция вызывается сразу после каждой записи продажи — заодно запоминаем состав цены
     if rub and rub > 0:
         db_query("UPDATE transactions SET balance_rub = ? WHERE id = (SELECT MAX(id) FROM transactions WHERE user_id = ?)", (round(rub, 2), user_id), commit=True)
 
@@ -2971,7 +3048,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
                 log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд", recipient, amount_rub, user_id, buyer_uname,
-                                         order_pay_label(oid), order_via(oid), discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None), is_first_purchase)
+                                         order_pay_label(oid), order_via(oid), discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None), is_first_purchase, deliver_sec)
                 attach_purchase_log(user_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
                 if bonus > 0:
@@ -4277,6 +4354,7 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
     d_pct, d_src = current_discount_info(user_id)
     db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?, ?)",
              (payment.id, user_id, invoice_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src, pay_method, bp), commit=True)
+    order_stamp_price(payment.id, user_id, int(data['amount']))
     await state.clear()
 
 @dp.callback_query(F.data == "check_payment")
@@ -4321,7 +4399,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
         log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{data['amount']} звезд", data['recipient'], price_rub, buyer_id, buyer_uname,
-                                 PAY_LABELS["internal"], "miniapp" if event is None else "bot", discount_log_line(price_rub, log_pct, log_src), is_first_purchase)
+                                 PAY_LABELS["internal"], "miniapp" if event is None else "bot", discount_log_line(price_rub, log_pct, log_src), is_first_purchase, deliver_sec)
         attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
         if bonus > 0:
@@ -4524,11 +4602,11 @@ async def stars_sale_log(buyer_id: int, amount_rub: float, stars: int, recipient
                              method, src, discount_log_line(amount_rub, disc_pct, disc_src), is_first)
     attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
-async def premium_sale_log(buyer_id: int, price: float, months: int, recipient: str, method: str, src: str, is_first: bool):
+async def premium_sale_log(buyer_id: int, price: float, months: int, recipient: str, method: str, src: str, is_first: bool, sec: float | None = None):
     """лог продажи premium в топик покупок; запоминает сообщение у последней транзакции покупателя (для оценки)"""
     u = get_user(buyer_id)
     buyer_uname = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
-    plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname, method, src, "", is_first)
+    plog = sale_log_text("<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji>", f"telegram premium на {PREMIUM_NAMES[months]}", recipient, price, buyer_id, buyer_uname, method, src, "", is_first, sec)
     attach_purchase_log(buyer_id, await log_to_group(plog, TOPIC_BUY), plog)
 
 async def premium_finalize_success(buyer_id: int, price: float, months: int, recipient: str, fctx: dict, paid_ts: float, via: str, src: str = "bot", method: str | None = None, balance_rub: float = 0):
@@ -4542,7 +4620,7 @@ async def premium_finalize_success(buyer_id: int, price: float, months: int, rec
     db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, premium_months) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
              (buyer_id, price, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), months), commit=True)
     tx_paid_from_balance(buyer_id, balance_rub)
-    await premium_sale_log(buyer_id, price, months, recipient, method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, is_first)
+    await premium_sale_log(buyer_id, price, months, recipient, method or (PAY_LABELS["internal"] if "баланс" in via else "платежная система"), src, is_first, deliver_sec)
     if is_first:
         await send_first_purchase_gift(buyer_id, buyer_uname)
     await check_wallet_and_adjust_markup()
@@ -4804,6 +4882,7 @@ async def premium_create_invoice(event, state: FSMContext, data: dict, pay_metho
     track(user_id, "premium_invoice", pay_method)
     db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, ?, ?, ?)",
              (payment.id, user_id, invoice_rub, months, recipient, int(time.time()), chat_id, msg_id, pay_method, bp), commit=True)
+    order_stamp_price(payment.id, user_id, months, premium=True)
     await state.clear()
 
 # --- отзывы и рейтинг: после выдачи просим оценку 1–5, на главном экране «★ 4,9 · 312 отзывов» ---
