@@ -217,6 +217,7 @@ class DeskOrders extends Screen {
     if (o) {
       const ss = DESK_ST[o.st], prob = o.st === 'failed';
       s = { id: o.id, user: o.user, uid: o.uid, item: o.kind === 'topup' ? 'Пополнение' : o.item, to: o.to, pay: o.pay, sum: F.money(o.sum), status: ss[0], color: ss[1], tint: ss[2], time: F.time(o.created), pid: o.pid,
+        ...orderProfitVals(o),
         problem: prob, reason: o.reason || 'выдача не завершилась', hasTx: o.st === 'completed' && (o.tx || o.sec != null), dt: o.sec != null ? F.sec(o.sec) : '—', txText: o.tx ? 'TON tx: ' + o.tx : 'хэш транзакции не сохранился',
         border: prob ? 'rgba(255,105,97,0.35)' : 'rgba(255,255,255,0.06)' };
     }

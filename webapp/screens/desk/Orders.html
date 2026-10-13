@@ -112,6 +112,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </div>
 </template>
+<template data-if="s.hasProfit">
+<div style="border-radius: 14px; background: #1D1A21; border: 0.5px solid rgba(255,255,255,0.08); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; color: #9A949E">Чистая прибыль</span><span style="font-size: 18px; font-weight: 700; color: {{s.profitFg}}">{{s.profitText}}</span><span style="font-size: 12px; color: #9A949E; line-height: 1.45">{{s.profitSub}}</span></div>
+</template>
 <template data-if="s.hasTx">
 <div style="border-radius: 14px; background: rgba(50,215,75,0.08); border: 0.5px solid rgba(50,215,75,0.3); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 13px; color: #4CE06A; font-weight: 700">Выдано за {{s.dt}}</span><span style="font-family: ui-monospace, 'SF Mono', monospace; font-size: 12px; color: #9A949E; word-break: break-all">{{s.txText}}</span></div>
 </template>

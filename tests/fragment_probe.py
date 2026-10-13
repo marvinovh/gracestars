@@ -57,6 +57,9 @@ async def main():
     try:
         t0 = time.time(); p = await site.premium_order(uname, 3)
         print(f"  заявка premium 3 мес. за {time.time() - t0:.1f} с: {p['amount'] / 1e9} TON | {p['text']!r}")
+        print("    получатель TON:", Address(p["address"]).to_str(), "| совпадает с адресом premium из прошлых покупок:", Address(p["address"]) == Address(fd.FRAGMENT_PREMIUM_ADDRESS))
+        try: fd.check_order(p, p["amount"] / 1e9, "Telegram Premium"); print("    проверка заявки premium перед подписью: пройдена")
+        except fd.DirectError as e: print("    проверка заявки premium: ОТКАЗ", e)
     except fd.DirectError as e:
         print("  заявка premium 3 мес.:", e, "| код", e.code)
     try: await site.stars_order("nonexistent_user_zzz_12345", 50)

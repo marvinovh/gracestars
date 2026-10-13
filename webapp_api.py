@@ -1304,6 +1304,30 @@ def _tx_for(row):
     r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
     return (r[0], r[1]) if r else (None, None)
 
+def _order_profit(row):
+    """чистая прибыль заказа: полная цена − себестоимость (star_costs этой выдачи) − рефбонус, начисленный за эту покупку.
+    комиссия платёжки не входит (как и во всей админке). None — заказ не выдан, это пополнение или нет записи о себестоимости"""
+    if row["st"] != "completed" or row["kind"] == "topup":
+        return None
+    prem = row["kind"] == "premium"
+    if isinstance(row["id"], str) and row["id"].startswith("T"):
+        tx = q1("SELECT id, amount_rub, created_at, user_id FROM transactions WHERE id = ?", (int(row["id"][1:]),))
+    else:
+        col = "premium_months" if prem else "stars"
+        tx = q1(f"SELECT id, amount_rub, created_at, user_id FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1",
+                (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
+    if not tx:
+        return None
+    _tid, price, ts, uid = tx
+    # себестоимость пишется сразу после продажи; берем ближайшую по времени запись на то же количество (у premium stars = 0)
+    cost = q1("SELECT cost_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
+              (0 if prem else row["stars"], ts - 180, ts + 180, ts))
+    if not cost:
+        return None
+    bonus = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
+    profit = price - cost[0] - bonus
+    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "margin": round(profit / price * 100, 1) if price else 0}
+
 PER_PAGE = 15
 ORDER_GROUP_ST = {"all": None, "failed": ("failed",), "work": ("paid", "fulfilling", "pending"), "completed": ("completed",), "canceled": ("canceled",)}
 
@@ -1334,6 +1358,7 @@ async def admin_orders(request):
     rows = rows[(page - 1) * per: page * per]
     for r in rows:
         r["tx"], r["sec"] = _tx_for(r)
+        r["profit"] = _order_profit(r)
     return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)
 
 async def admin_order(request):
@@ -1342,6 +1367,7 @@ async def admin_order(request):
     if not o:
         return err("заказ не найден", 404)
     o["tx"], o["sec"] = _tx_for(o)
+    o["profit"] = _order_profit(o)
     pb = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
     o["problem"] = bool(pb)
     return ok(**o)

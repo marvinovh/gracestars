@@ -37,6 +37,13 @@ function pagerVals(page, pages, found, per, go) {
 }
 const PAGER_HTML = '<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>';
 
+/* чистая прибыль заказа для карточки (мини-апп и десктоп): цена − себестоимость − рефбонус, без комиссии платёжки */
+function orderProfitVals(o) {
+  const p = o && o.profit;
+  if (!p) return { hasProfit: false, profitText: '', profitSub: '', profitFg: '#FFFFFF' };
+  return { hasProfit: true, profitFg: p.profit >= 0 ? '#4CE06A' : '#FF8A84', profitText: (p.profit >= 0 ? '+' : '−') + F.money(Math.abs(p.profit)) + ' ₽ · ' + F.num(p.margin, 1) + '%',
+    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + ' · без комиссии платёжки' };
+}
 function orderTitle(o) {
   if (o.kind === 'topup') return 'Пополнение баланса';
   const to = !o.to || o.to === '—' ? '' : (String(o.to).toLowerCase() === String(o.user).toLowerCase() ? 'себе' : o.to);
@@ -267,6 +274,7 @@ class AdminOrder extends Screen {
       forText: (to ? 'для ' + to + ' · ' : '') + F.money(o.sum) + ' ₽',
       userHref: 'User.dc.html?id=' + o.uid, initial: F.initial(o.user), user: o.user, uid: o.uid,
       paidLabel: o.paid_at ? 'Оплачен' : 'Создан', paidText: F.time(o.paid_at || o.created) + ' · ' + F.ago(o.paid_at || o.created),
+      ...orderProfitVals(o),
       hasReason: !!o.reason, reason: o.reason, hasTx: !o.problem && (!!o.tx || o.sec != null), txLabel: o.sec != null ? 'Выдано за ' + F.sec(o.sec) : 'Выдано', tx: o.tx ? 'TON tx: ' + o.tx : '',
       problem: o.problem, busyOp: this.state.busy ? '0.6' : '1', redeliverText: this.state.busy ? 'Выполняем…' : 'Выдать повторно',
       redeliver() { self.act('redeliver', 'Выдать заказ повторно? Fragment спишет TON. Если звёзды уже дошли — получатель получит их дважды.'); },

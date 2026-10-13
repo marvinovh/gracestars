@@ -12,6 +12,9 @@ from pytoniq_core.crypto.signature import sign_message
 TONCENTER = "https://toncenter.com/api/v2"
 # адрес, на который fragment принимает оплату: тот же во всех прошлых выдачах. перевод на любой другой адрес не подписываем
 FRAGMENT_TON_ADDRESS = "EQCFJEP4WZ_mpdo0_kMEmsTgvrMHG7K_tWY16pQhKHwoOoy2"
+# у premium свой адрес приема: на него ушли все три настоящие покупки premium (08.10 ×2 и 13.10, комментарий «Telegram Premium for …»),
+# и его же fragment присылает в заявке. 13.10 прямой путь отказался подписывать перевод на него и ушел на резерв — выдача шла 50 с вместо 3
+FRAGMENT_PREMIUM_ADDRESS = "EQBAjaOyi2wGWlk-EDkSabqqnF-MrrwMadnwqrurKpkla9nE"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 
 class DirectError(Exception):
@@ -343,7 +346,9 @@ class DirectResult:
 def check_order(order: dict, expected_ton: float, what: str, tolerance: float = 0.06) -> None:
     """не подписываем перевод, который не похож на нашу покупку: чужая сумма или чужой комментарий"""
     ton = order["amount"] / 1e9
-    if Address(order["address"]) != Address(FRAGMENT_TON_ADDRESS):
+    # адрес строго по виду покупки: звезды — на адрес звезд, premium — на адрес premium (не «любой из известных»)
+    known = FRAGMENT_PREMIUM_ADDRESS if "premium" in what.lower() else FRAGMENT_TON_ADDRESS
+    if Address(order["address"]) != Address(known):
         raise DirectError(f"fragment прислал незнакомый адрес оплаты {order['address'][:12]}… — перевод не подписан", code="ADDRESS_MISMATCH")
     if expected_ton <= 0 or abs(ton - expected_ton) / expected_ton > tolerance:
         raise DirectError(f"fragment запросил {ton:.4f} TON при ожидаемых {expected_ton:.4f} — перевод не подписан", code="PRICE_MISMATCH")
