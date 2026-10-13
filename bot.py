@@ -5287,16 +5287,32 @@ async def purchase_reminder_scheduler():
 
 # --- статистика по промокодам ---
 
+def tx_real_cost(stars: int, premium_months: int, bonus_stars: int, ts: int):
+    """себестоимость продажи по записи star_costs этой выдачи (ближайшая по времени, ±180 с); None — записи нет (старые продажи)"""
+    r = db_query("SELECT cost_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
+                 (0 if premium_months else int(stars or 0) + int(bonus_stars or 0), ts - 180, ts + 180, ts), fetchone=True)
+    return r[0] if r else None
+
 async def promo_stats(code: str) -> dict:
+    """окупаемость промокода: что купили активировавшие его после активации. прибыль — по настоящей себестоимости каждой продажи
+    (раньше была «звезды × текущая цена»: premium шел с нулевой себестоимостью и завышал прибыль в разы) минус рефбонусы за эти покупки"""
     rows = db_query("SELECT user_id, COALESCE(used_at, 0), COALESCE(is_new, 0) FROM promo_uses WHERE code = ?", (code,), fetchall=True)
-    revenue = stars = orders = 0
-    buyers = 0
-    for uid, ts, _ in rows:
-        r = db_query("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE user_id = ? AND created_at >= ?", (uid, ts), fetchone=True)
-        revenue += r[0]; stars += r[1]; orders += r[2]
-        buyers += 1 if r[2] else 0
+    revenue = cost = bonuses = 0.0
+    orders = buyers = est = 0
     unit_cost = await current_star_cost_rub()
-    profit = revenue - stars * unit_cost
+    for uid, ts, _ in rows:
+        txs = db_query("SELECT amount_rub, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), created_at FROM transactions WHERE user_id = ? AND created_at >= ?", (uid, ts), fetchall=True)
+        buyers += 1 if txs else 0
+        for amt, stars, pm, bn, tts in txs:
+            orders += 1; revenue += amt
+            c = tx_real_cost(stars, pm, bn, tts)
+            if c is None:   # записи себестоимости нет — оцениваем: звезды по текущей цене, premium по его наценке
+                c = (amt / (1 + PREMIUM_MARKUP / 100.0)) if pm else (int(stars or 0) + int(bn or 0)) * unit_cost
+                est += 1
+            cost += c
+        if txs:
+            bonuses += db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at >= ?", (uid, ts), fetchone=True)[0] or 0
+    profit = revenue - cost - bonuses
     promo = db_query("SELECT type, value, used_count FROM promocodes WHERE code = ?", (code,), fetchone=True)
     ptype, val, used = promo if promo else ("", 0, 0)
     if ptype == "balance":
@@ -5304,16 +5320,16 @@ async def promo_stats(code: str) -> dict:
     elif ptype == "stars":
         spent = val * used * unit_cost
     else:
-        spent = 0.0  # скидка: расход зависит от покупки, не считаем
+        spent = 0.0  # скидка уже сидит в цене покупок (выручка меньше) — отдельным расходом не считается
     return {"users": len(rows), "new_users": sum(r[2] for r in rows), "buyers": buyers, "orders": orders,
-            "revenue": revenue, "profit": profit, "spent": spent, "type": ptype, "net": profit - spent}
+            "revenue": revenue, "cost": cost, "ref_bonuses": bonuses, "estimated": est, "profit": profit, "spent": spent, "type": ptype, "net": profit - spent}
 
 async def promo_stats_text(code: str) -> str:
     st = await promo_stats(code)
-    note = " (скидка — расход не считается)" if st["type"] == "discount" else ""
+    note = " (скидка уже учтена в цене покупок)" if st["type"] == "discount" else ""
     return (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> привел людей: <b>{st['users']}</b> (новых в боте: {st['new_users']}, купили: {st['buyers']})\n"
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> принесли денег: <b>{st['revenue']:.2f} руб.</b> ({st['orders']} заказов)\n"
-            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> прибыль с них (оценка): <b>{st['profit']:.2f} руб.</b>\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> прибыль с них: <b>{st['profit']:.2f} руб.</b> (себестоимость {st['cost']:.2f}" + (f", рефбонусы {st['ref_bonuses']:.2f}" if st['ref_bonuses'] else "") + ")\n"
             f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> раздали по промокоду: <b>{st['spent']:.2f} руб.</b>{note}\n"
             f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> итого: <b>{st['net']:+.2f} руб.</b>")
 

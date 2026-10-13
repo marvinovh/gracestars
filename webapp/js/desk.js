@@ -329,11 +329,12 @@ class DeskMarketing extends Screen {
       { label: 'купили', value: F.int(pst.buyers), color: '#FFFFFF' },
       { label: 'заказов', value: F.int(pst.orders), color: '#FFFFFF' },
       { label: 'оборот', value: money(pst.revenue), color: '#FFFFFF' },
-      { label: 'прибыль (оценка)', value: money(pst.profit), color: '#FFFFFF' },
-      { label: 'раздали', value: pst.type === 'discount' ? 'не считается' : money(pst.spent), color: '#FFFFFF' },
+      { label: 'себестоимость', value: money(pst.cost), color: '#FFFFFF' },
+      { label: 'прибыль', value: money(pst.profit), color: '#FFFFFF' },
+      { label: 'раздали', value: pst.type === 'discount' ? 'в цене' : money(pst.spent), color: '#FFFFFF' },
       { label: 'итого', value: (pst.net > 0 ? '+' : '') + money(pst.net), color: pst.net < 0 ? '#FF8A84' : '#FFC46B' },
     ] : [];
-    const pNote = pst ? (pst.type === 'discount' ? 'скидка: расход не считается, итого = прибыль с привлечённых' : 'прибыль — оценка по текущей себестоимости звёзд; итого = прибыль минус раздано') : '';
+    const pNote = pst ? ('оборот — сколько заплатили привлечённые после активации; прибыль = оборот − себестоимость выдач' + (pst.ref_bonuses ? ' − рефбонусы ' + money(pst.ref_bonuses) : '') + (pst.type === 'discount' ? '. скидка уже в цене покупок' : '; итого = прибыль − раздано по промокоду') + (pst.estimated ? '. у ' + pst.estimated + ' старых продаж себестоимость оценена' : '') + '. без комиссии платёжки') : '';
     return Object.assign(sidebarVals(), {
       promos: d.promos.map(pRow), promosDeleted: d.promos_deleted.map(pRow), hasDeleted: d.promos_deleted.length > 0,
       pShow: !!sel, pLoading: !!sel && !ps, pReady: !!ps, pCode: sel ? String(sel).toUpperCase() : '', pVal: ps ? promoVal(ps) : '',
