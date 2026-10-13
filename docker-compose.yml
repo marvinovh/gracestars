@@ -7,6 +7,11 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    # dns по умолчанию у docker на этом сервере — 1.1.1.1 первым, а он отсюда часто не отвечает (670 таймаутов за 2 суток против 9 у 8.8.8.8)
+    dns:
+      - 8.8.8.8
+      - 9.9.9.9
+      - 1.1.1.1
     ports:
       - "127.0.0.1:8095:8095"
     volumes:
@@ -18,6 +23,10 @@ services:
     build: ./scraper
     container_name: grace_scraper
     restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 9.9.9.9
+      - 1.1.1.1
     volumes:
       - ./scraper_data:/data
       - ./comp_prices:/out

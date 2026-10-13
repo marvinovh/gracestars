@@ -87,6 +87,10 @@ GIFT_BEAR_ID = os.getenv("GIFT_BEAR_ID", "5170233102089322756")
 
 Configuration.account_id = YOO_SHOP_ID
 Configuration.secret_key = YOO_SECRET
+# у sdk юkassa таймаут запроса по умолчанию 1800 с (30 минут) и 3 повтора: один зависший запрос (сбой dns/сети) держал поток полчаса.
+# 13.10.2026 из-за этого опрос оплат встал, и оплаченный заказ #223 выдали через 256 с — когда клиент сам нажал «проверить»
+Configuration.timeout = 8
+Configuration.max_attempts = 2
 
 class RetrySession(AiohttpSession):
     """лимит telegram (429 «retry after N») — это отказ без выполнения запроса, поэтому его безопасно повторить после паузы.
@@ -3076,23 +3080,33 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
 
 # --- планировщики ---
 
+WATCH_CHECK_TIMEOUT = 12   # с: предел на один запрос статуса счета в платежке
+
 async def auto_payment_watcher_scheduler():
     """фоновая задача: проверяет счета в ЮKassa и автоматически выдает звезды без нажатия кнопки.
     свежие счета (до 10 минут, юзер как раз платит) — каждые 1.5 с, более старые — реже, чтобы не нагружать api"""
     global WATCH_WIDE
     cycle = 0
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(6)
+    flying: set = set()            # счета, по которым запрос к платежке еще идет: их не спрашиваем повторно и не ждем
+    warn = {"ts": 0.0, "n": 0}
 
     async def check(o):
-        async with sem:
-            try:
-                payment = await check_yookassa_payment(o[1])
-                if payment.status == "succeeded":
-                    cap = getattr(payment, "captured_at", None)
-                    logging.info(f"⏱ заказ #{o[0]}: оплата обнаружена (captured_at={cap})")
-                    asyncio.create_task(process_successful_order(o[:9], payment_paid_ts(payment)))
-            except Exception:
-                pass
+        try:
+            async with sem:
+                # жесткий предел на один запрос: зависшая проверка одного счета не должна задерживать остальные
+                payment = await asyncio.wait_for(check_yookassa_payment(o[1]), WATCH_CHECK_TIMEOUT)
+            if payment.status == "succeeded":
+                cap = getattr(payment, "captured_at", None)
+                logging.info(f"⏱ заказ #{o[0]}: оплата обнаружена (captured_at={cap})")
+                asyncio.create_task(process_successful_order(o[:9], payment_paid_ts(payment)))
+        except Exception as e:
+            warn["n"] += 1
+            if time.time() - warn["ts"] > 60:   # не молчим, но и не заливаем лог: раз в минуту с числом сбоев
+                logging.warning(f"опрос оплат: {warn['n']} сбоев за минуту, последний по заказу #{o[0]}: {type(e).__name__} {str(e)[:120]}")
+                warn.update(ts=time.time(), n=0)
+        finally:
+            flying.discard(o[1])
 
     while True:
         cycle += 1
@@ -3102,14 +3116,12 @@ async def auto_payment_watcher_scheduler():
                 "SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id, created_at FROM orders WHERE status = 'pending' AND created_at > ?",
                 (now - (3 * 86400 if WATCH_WIDE else 900),), fetchall=True
             )
-            todo = []
             for o in recent_orders:
-                if o[1] in payment_locks:
+                if o[1] in payment_locks or o[1] in flying:
                     continue
                 if now - o[9] <= 600 or WATCH_WIDE or cycle % 5 == 0:
-                    todo.append(o)
-            if todo:
-                await asyncio.gather(*(check(o) for o in todo))
+                    flying.add(o[1])
+                    asyncio.create_task(check(o))   # не ждем завершения: следующий проход через 1.5 с идет в любом случае
             WATCH_WIDE = False
         except Exception as e:
             logging.error(f"Error in auto_payment_watcher: {e}")

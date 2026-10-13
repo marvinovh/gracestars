@@ -325,5 +325,31 @@ async def main():
     check("лог продажи: есть «выдано за 3 сек», нет «сэкономил» и «без скидки»", "выдано за: <b>3 сек</b>" in lg and "сэконом" not in lg and "без скидки" not in lg and "применена скидка: <b>5%</b> (рулетка)" in lg, lg[-260:])
     lg2 = B.sale_log_text("x", "50 звезд", "@x", 70.0, RG, "@w", "сбп", "bot")
     check("лог ручной выдачи (время неизвестно): строки про время нет", "выдано за" not in lg2)
+
+    print("\n=== 8. опрос оплат не встает из-за одного зависшего запроса")
+    from yookassa import Configuration as _YC
+    check("таймаут sdk юkassa 8 с вместо 1800", _YC.timeout == 8 and _YC.max_attempts == 2, f"{_YC.timeout} / {_YC.max_attempts}")
+    B.db_query("UPDATE orders SET status = 'canceled_test' WHERE status = 'pending'", commit=True)
+    nowi = int(time.time())
+    for pid in ("hang-1", "paid-1", "err-1"):
+        B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, 70, 50, '@x', 'stars', 'pending', ?, 0, ?, 0)", (pid, USER, nowi, USER), commit=True)
+    calls, done_orders = collections.Counter() if False else {}, []
+    class _P: status = "succeeded"; captured_at = None
+    async def _chk(pid):
+        calls[pid] = calls.get(pid, 0) + 1
+        if pid == "hang-1": await asyncio.sleep(3600)
+        if pid == "err-1": raise RuntimeError("dns timeout")
+        return _P()
+    async def _proc(o, paid_ts=None): done_orders.append(o[1]); B.db_query("UPDATE orders SET status = 'paid' WHERE payment_id = ?", (o[1],), commit=True)
+    B.check_yookassa_payment, B.process_successful_order, B.payment_paid_ts = _chk, _proc, (lambda p: time.time())
+    B.WATCH_CHECK_TIMEOUT = 2; B.WATCH_WIDE = False
+    logging.disable(logging.NOTSET); import io as _io; buf = _io.StringIO(); hnd = logging.StreamHandler(buf); logging.getLogger().addHandler(hnd)
+    task = asyncio.create_task(B.auto_payment_watcher_scheduler())
+    await asyncio.sleep(1.0)
+    check("оплаченный счет подхвачен за секунду, хотя соседний запрос висит", done_orders == ["paid-1"], str(done_orders))
+    await asyncio.sleep(4.5)
+    check("зависший запрос обрывается по пределу и повторяется, сбойный — тоже повторяется", calls.get("hang-1", 0) >= 2 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
+    check("сбои опроса пишутся в лог (раньше молчали)", "опрос оплат" in buf.getvalue(), buf.getvalue()[:120])
+    task.cancel(); logging.getLogger().removeHandler(hnd); logging.disable(logging.CRITICAL)
     print(f"\n=== ИТОГО автоматизация: провалов {len(fails)}" + (": " + "; ".join(fails) if fails else ""))
 asyncio.run(main())
