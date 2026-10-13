@@ -112,6 +112,9 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </div>
 </template>
+<template data-if="s.hasReview">
+<div style="border-radius: 14px; background: #1D1A21; border: 0.5px solid rgba(255,255,255,0.08); padding: 12px 14px; display: flex; flex-direction: column; gap: 5px"><span style="font-size: 12px; color: #9A949E">Оценка клиента</span><span style="font-size: 16px; font-weight: 700; color: {{s.reviewFg}}">{{s.reviewStars}}</span><template data-if="s.reviewText"><span data-raw style="font-size: 14px; line-height: 1.45; color: #E7E2E9; overflow-wrap: anywhere; white-space: pre-wrap">{{s.reviewText}}</span></template></div>
+</template>
 <template data-if="s.hasWhy">
 <div style="border-radius: 14px; background: #1D1A21; border: 0.5px solid rgba(255,255,255,0.08); padding: 12px 14px; display: flex; flex-direction: column; gap: 5px"><span style="font-size: 12px; color: #9A949E">Почему такая цена</span><template data-if="s.whyHead"><span style="font-size: 14px; font-weight: 700; line-height: 1.4">{{s.whyHead}}</span></template><template data-for="s.whyLines" data-as="w"><span style="font-size: 13px; color: #C9C3CC; line-height: 1.45">· {{w.t}}</span></template></div>
 </template>

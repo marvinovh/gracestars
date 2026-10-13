@@ -1379,6 +1379,23 @@ def _order_profit(row):
     profit = price - cost[0] - bonus
     return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "margin": round(profit / price * 100, 1) if price else 0}
 
+def _order_review(row):
+    """оценка и отзыв клиента по этому заказу (reviews привязаны к продаже): {rating, text, asked} или None, если вопрос не задавали"""
+    if row["st"] != "completed" or row["kind"] == "topup":
+        return None
+    if isinstance(row["id"], str) and row["id"].startswith("T"):
+        tid = int(row["id"][1:])
+    else:
+        col = "premium_months" if row["kind"] == "premium" else "stars"
+        t = q1(f"SELECT id FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
+        if not t:
+            return None
+        tid = t[0]
+    r = q1("SELECT rating, text, rated_at, created_at FROM reviews WHERE tx_id = ?", (tid,))
+    if not r:
+        return None
+    return {"rating": r[0], "text": r[1] or "", "ts": r[2] or r[3]}
+
 def _order_why(row):
     """почему у заказа такая цена: состав наценки на момент покупки (снимок из orders/transactions.price_info) и скидка клиента"""
     if row["kind"] == "topup":
@@ -1424,6 +1441,7 @@ async def admin_orders(request):
         r["tx"], r["sec"] = _tx_for(r)
         r["profit"] = _order_profit(r)
         r["why"] = _order_why(r)
+        r["review"] = _order_review(r)
     return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)
 
 async def admin_order(request):
@@ -1434,6 +1452,7 @@ async def admin_order(request):
     o["tx"], o["sec"] = _tx_for(o)
     o["profit"] = _order_profit(o)
     o["why"] = _order_why(o)
+    o["review"] = _order_review(o)
     pb = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
     o["problem"] = bool(pb)
     return ok(**o)
