@@ -1078,6 +1078,8 @@ def _bounds(p: str):
 async def admin_summary(request):
     p = request.query.get("p", "7")
     users = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0), COALESCE(SUM(stars_bought), 0), COALESCE(SUM(orders_count), 0), COALESCE(SUM(total_spent), 0) FROM users")
+    # итоги «за всё время» — по таблице продаж, а не по счетчикам в профилях: счетчики расходятся с продажами и пропадают при удалении аккаунта
+    sold_all = q1("SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions")
     sub_total = q1("SELECT COUNT(*) FROM sub_checks")[0] or 0
     sub_passed = q1("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'")[0] or 0
     price = await B.get_unit_price()
@@ -1125,8 +1127,8 @@ async def admin_summary(request):
         r, oc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, a + 86400))
         days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
-        profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=users[2], orders_total=users[3],
-        turnover=users[4], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
+        profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=sold_all[0], orders_total=sold_all[1],
+        turnover=sold_all[2], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
         price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,

@@ -6067,6 +6067,18 @@ def wallet_runway(balance_ton: float) -> tuple[float | None, float]:
     """(дней запаса, звезд/день); None — продаж нет, прогноз невозможен"""
     rate = sales_rate_stars_per_day()
     need_per_day = rate * get_star_cost_ton_db()
+    # расход кошелька считаем по всем выдачам в рублях себестоимости (звезды, premium, призы): у premium в star_costs звезд 0,
+    # и «звезды в день × цена звезды» его не видел, хотя один premium на 3 месяца — это ~8,7 TON, как 800 звезд
+    try:
+        now = int(time.time()); days = 7
+        first = db_query("SELECT MIN(created_at) FROM star_costs", fetchone=True)[0] or now
+        window = max(1.0, min(days, (now - first) / 86400.0))
+        spent_rub = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ?", (now - days * 86400,), fetchone=True)[0] or 0
+        ton_rub = float(_setting("last_ton_rub", 0) or 0)
+        if ton_rub > 0 and spent_rub > 0:
+            need_per_day = max(need_per_day, spent_rub / window / ton_rub)
+    except Exception as e:
+        logging.warning(f"wallet_runway: {e}")
     if need_per_day <= 0:
         return None, rate
     return max(0.0, balance_ton - 0.05) / need_per_day, rate
@@ -6700,7 +6712,7 @@ async def problem_auto_check():
             if prior:
                 await _problem_delivered(None, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку автоматически")
                 res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
-                await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
+                await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
                 await log_to_group(
                     f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>автопроверка: заказ #{oid} на самом деле выдан</b>\n\n"
                     f"{what} для {html.escape(str(o['recipient']))}, покупатель {buyer} (<code>{o['user_id']}</code>)\n"
@@ -6845,7 +6857,7 @@ async def pb_premium_fix(callback: types.CallbackQuery):
             return await callback.answer("оплаты в кошельке не нашел — зафиксировать нечего", show_alert=True)
         await callback.answer()
         res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
-        asyncio.create_task(record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
+        asyncio.create_task(record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
         await _problem_delivered(callback, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку админом")
     finally:
         payment_locks.discard(lock)
@@ -6878,7 +6890,7 @@ async def mark_problem_done(o: dict, admin_id: int, src: str = "") -> str:
     prior = await find(o.get("send", o["stars"]), t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
     await _problem_delivered(None, oid, o, {"tx_hash": prior[2] if prior else None}, f"помечен выполненным админом {admin_id}{src}")
     res = SimpleNamespace(cost_ton=prior[1], commission_ton=0) if prior else None
-    await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
+    await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
     what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
     cost_note = (f"себестоимость по кошельку: {prior[1]:.4f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a>" if prior
                  else "отправку в кошельке не нашел — себестоимость записана по текущей цене")
@@ -7483,9 +7495,8 @@ async def process_admin_panel(callback: types.CallbackQuery):
     users = db_query("SELECT COUNT(*), SUM(balance), SUM(stars_bought), SUM(orders_count), SUM(total_spent) FROM users", fetchone=True)
     total_users = users[0] or 0
     total_balance = users[1] or 0
-    total_stars = users[2] or 0
-    total_orders = users[3] or 0
-    total_spent = users[4] or 0
+    sold = db_query("SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions", fetchone=True)
+    total_stars, total_orders, total_spent = sold[0] or 0, sold[1] or 0, sold[2] or 0
     
     total_sub_checks = db_query("SELECT COUNT(*) FROM sub_checks", fetchone=True)[0] or 0
     passed_sub_checks = db_query("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'", fetchone=True)[0] or 0
@@ -8422,9 +8433,9 @@ async def admin_user_search(message: types.Message, state: FSMContext):
     await render_screen(message, f"найдено: {len(found)}. выберите пользователя:", InlineKeyboardMarkup(inline_keyboard=rows))
 
 def _referral_income_estimate(ref_uid: int) -> float:
-    """оценка бонуса, который реферер получил с покупок этого реферала: 15% с первой покупки, 5% с остальных"""
-    txs = db_query("SELECT amount_rub FROM transactions WHERE user_id = ? ORDER BY created_at", (ref_uid,), fetchall=True)
-    return sum(a * (REF_FIRST_PCT if i == 0 else REF_NEXT_PCT) / 100.0 for i, (a,) in enumerate(txs))
+    """сколько реферер реально получил с покупок этого реферала — по начислениям в referral_bonuses.
+    раньше была оценка «15% с первой покупки, 5% с остальных» по всем покупкам: она считала и premium (с него бонуса нет), и придержанные бонусы"""
+    return float(db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ?", (ref_uid,), fetchone=True)[0] or 0)
 
 @dp.callback_query(F.data.regexp(r"^ucard_role_\d+$"))
 async def ucard_role_menu(callback: types.CallbackQuery):
@@ -8543,7 +8554,7 @@ async def render_user_card(event, uid: int):
         f"быстрая покупка: {'вкл' if fast_buy else 'выкл'}" + (f" · оповещение о цене: ниже {alert[0]:.2f} руб." if alert else ""),
         "",
         f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> пришел по реферальной ссылке от: {ref_line}",
-        f"привел друзей: <b>{refs_cnt or 0}</b>" + (f" · реф. доход (оценка): {refs_income:.2f} руб." if refs_cnt else ""),
+        f"привел друзей: <b>{refs_cnt or 0}</b>" + (f" · реф. доход: {refs_income:.2f} руб." if refs_cnt else ""),
     ]
     text = "\n".join(l for l in lines if l is not None)
     is_adm = uid in ADMIN_IDS
@@ -8603,7 +8614,7 @@ async def ucard_refs(callback: types.CallbackQuery):
     for r_uid, r_name, r_orders, r_stars, r_created in refs:
         inc = _referral_income_estimate(r_uid)
         income += inc
-        lines.append(f"{html.escape(_uname(r_name))} (<code>{r_uid}</code>) · с {_fmt_dt(r_created)[:10] if r_created else '—'} · {r_orders} зак., {r_stars} ⭐ · бонус ≈ {inc:.2f} руб.")
+        lines.append(f"{html.escape(_uname(r_name))} (<code>{r_uid}</code>) · с {_fmt_dt(r_created)[:10] if r_created else '—'} · {r_orders} зак., {r_stars} ⭐ · бонус {inc:.2f} руб.")
     u = get_user(uid)
     text = (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>рефералы: {html.escape(_uname(u[1] if u else None))}</b> (<code>{uid}</code>)\n"
             f"всего привел: {total}" + (f" (показаны последние 30) · бонус ≈ {income:.2f} руб." if total else "") + "\n\n"
