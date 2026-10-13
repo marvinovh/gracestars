@@ -350,7 +350,7 @@ async def stars_price(uid: int, amount: int):
     else:
         price = amount * await B.get_dynamic_star_price()
     price *= B.volume_factor(amount, uid)
-    d, src = B.current_discount_info(uid)
+    d, src = B.current_discount_info(uid, amount)   # скидка с условием на объем действует только от нужного количества
     if d > 0:
         price *= (1 - d / 100.0)
     return price, d, src
@@ -397,7 +397,9 @@ async def shop(request):
         prem.append({"m": m, "price": p})
     fl = B.flash_best(uid)
     row = B.get_user(uid)
-    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(),
+    ppct, psrc = B.personal_discount_info(uid)
+    cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
+    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -539,7 +541,7 @@ async def pay(request):
         else:
             prev_discount = user[8] if len(user) > 8 and user[8] else 0
             prev_exp = B.discount_expires_at(uid)
-            eff_pct, eff_src = B.current_discount_info(uid)
+            eff_pct, eff_src = B.current_discount_info(uid, amount)
             flash_wins = bool(eff_src and str(eff_src).startswith("акция"))
             B.track(uid, "invoice", "balance", via="miniapp"); B.track(uid, "paid", "balance", via="miniapp")
             B.remember_pay_method(uid, "internal")
@@ -547,7 +549,8 @@ async def pay(request):
                 B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
             else:
                 B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
-                qc("UPDATE users SET discount = 0 WHERE user_id = ?", (uid,))
+                if eff_pct:   # сгорает только примененная скидка
+                    qc("UPDATE users SET discount = 0 WHERE user_id = ?", (uid,))
             asyncio.create_task(_job_stars(jid, uid, {"amount": amount, "recipient": recipient}, price, prev_discount, prev_exp, eff_pct, eff_src))
         return ok(order=f"j{jid}", method=method)
 
@@ -890,6 +893,12 @@ def _web_label(t, v) -> str:
     if t == "spin": return "спин"
     if t == "vpn_std": return "VPN"
     if t == "vpn_bypass": return "VPN LTE"
+    if t == "discount_fast": return f"{v:g}%·{B.DISC_FAST_HOURS}ч"
+    if t == "discount_min": return f"{v:g}%·{B.DISC_MIN_STARS}"
+    if t == "bonus_stars": return f"+{v:g}★"
+    if t == "friend": return "другу"
+    if t == "gift_bear": return "мишка"
+    if t == "gift_heart": return "сердце"
     return "пусто"
 
 def _roulette_state(uid):
@@ -938,9 +947,9 @@ async def _roulette_spin(request, uid):
     u_row = B.get_user(uid)
     ptype, pval = B.roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
     qc("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (uid, ptype, pval, int(time.time())))
-    plog = f"подписка richvpn ({B.VPN_TIERS[ptype][1]})" if ptype in B.VPN_TIERS else f"{pval} {ptype}"
+    plog = B.prize_name(ptype, pval)
     await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {uid} (@{username}) выиграл в рулетке (мини-апп): {plog}", B.TOPIC_ROULETTE)
-    title, text, link = "Пусто", "Не повезло — попробуйте завтра", None
+    title, text, link, link_text = "Пусто", "Не повезло — попробуйте завтра", None, None
     if ptype == "spin":
         qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
         title, text = "Бонусный спин", "Крутите ещё раз прямо сейчас"
@@ -949,6 +958,44 @@ async def _roulette_spin(request, uid):
         title = f"Скидка {pval:g}%"
         text = (f"Применится к следующей покупке, действует {B.DISCOUNT_TTL_DAYS} дн." if granted
                 else f"У вас уже есть скидка {final_pct:g}% — она больше, оставляем её")
+    elif ptype == "discount_fast":
+        final_pct, granted = B.grant_discount(uid, pval, f"рулетка · {B.DISC_FAST_HOURS} ч", ttl=B.DISC_FAST_HOURS * 3600)
+        title = f"Скидка {pval:g}% на {B.DISC_FAST_HOURS} часа"
+        text = (f"Действует только {B.DISC_FAST_HOURS} часа — успейте купить, потом сгорит" if granted
+                else f"У вас уже есть скидка {final_pct:g}% — она больше, оставляем её")
+    elif ptype == "discount_min":
+        cur = (B.get_user(uid) or [0] * 9)[8] or 0
+        title = f"Скидка {pval:g}% от {B.DISC_MIN_STARS} звёзд"
+        if cur:   # действующую скидку без условия не меняем на условную
+            text = f"У вас уже есть скидка {cur:g}% — оставляем её"
+        else:
+            B.grant_discount(uid, pval, f"рулетка · от {B.DISC_MIN_STARS} ⭐")
+            text = f"Сработает на заказ от {B.DISC_MIN_STARS} звёзд, действует {B.DISCOUNT_TTL_DAYS} дн."
+    elif ptype == "bonus_stars":
+        B.give_bonus_stars(uid, int(pval))
+        total = B.bonus_stars_of(uid)
+        title = f"+{pval:g} звёзд к покупке"
+        text = "Придут вместе со следующей покупкой звёзд" + (f" · всего накоплено {total}" if total > pval else "")
+    elif ptype == "friend":
+        code, plink = B.make_friend_promo(uid, pval)
+        title = f"Скидка {pval:g}% для друга"
+        text = "Отправьте ссылку тому, кто ещё не покупал, — скидка на его первую покупку. Ссылка также в чате с ботом"
+        link = "https://t.me/share/url?url=" + urllib.parse.quote(plink, safe="") + "&text=" + urllib.parse.quote(f"дарю скидку {pval:g}% на первую покупку telegram stars")
+        link_text = "Отправить другу"
+        try:
+            await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>скидка {pval:g}% для друга</b>\n\nперешлите эту ссылку тому, кто еще не покупал у нас, — скидка сработает на его первую покупку (один раз):\n{plink}")
+        except Exception as ex:
+            logging.info(f"friend promo message {uid}: {ex}")
+    elif ptype in B.ROULETTE_GIFTS:
+        gid, gname = B.ROULETTE_GIFTS[ptype]
+        res = await B.send_telegram_gift(uid, gid, "", reason="рулетка")   # подарок без подписи
+        if res == "failed":   # telegram отказал — без приза не оставляем
+            qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
+            qc("UPDATE roulette_history SET prize_type = 'spin', prize_val = 1 WHERE id = (SELECT MAX(id) FROM roulette_history WHERE user_id = ?)", (uid,))
+            ptype, pval, title, text = "spin", 1, "Бонусный спин", "Подарок не отправился — крутите ещё раз"
+        else:
+            title = f"Подарок: {gname}"
+            text = "Уже в вашем профиле Telegram" if res == "sent" else "Отправим чуть позже — подарок в очереди"
     elif ptype in B.VPN_TIERS:
         tier, tier_name = B.VPN_TIERS[ptype]
         got = B.take_vpn_coupon(tier, uid)
@@ -985,7 +1032,7 @@ async def _roulette_spin(request, uid):
         else:
             title, text = f"{pval} звёзд", "Ошибка отправки — напишите в поддержку, мы выдадим вручную"
     left, bonus = _roulette_state(uid)
-    return ok(type=ptype, val=pval, label=_web_label(ptype, pval), title=title, text=text, link=link, free=left == 0, free_in=left, bonus=bonus,
+    return ok(type=ptype, val=pval, label=_web_label(ptype, pval), title=title, text=text, link=link, link_text=link_text, free=left == 0, free_in=left, bonus=bonus,
               lock=B.roulette_discount_lock(uid))
 
 
@@ -1313,17 +1360,17 @@ def _order_profit(row):
         return None
     prem = row["kind"] == "premium"
     if isinstance(row["id"], str) and row["id"].startswith("T"):
-        tx = q1("SELECT id, amount_rub, created_at, user_id FROM transactions WHERE id = ?", (int(row["id"][1:]),))
+        tx = q1("SELECT id, amount_rub, created_at, user_id, COALESCE(bonus_stars, 0) FROM transactions WHERE id = ?", (int(row["id"][1:]),))
     else:
         col = "premium_months" if prem else "stars"
-        tx = q1(f"SELECT id, amount_rub, created_at, user_id FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1",
+        tx = q1(f"SELECT id, amount_rub, created_at, user_id, COALESCE(bonus_stars, 0) FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1",
                 (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
     if not tx:
         return None
-    _tid, price, ts, uid = tx
+    _tid, price, ts, uid, gift_n = tx   # gift_n — бонусные звезды из рулетки, ушедшие этим же переводом: себестоимость записана на сумму с ними
     # себестоимость пишется сразу после продажи; берем ближайшую по времени запись на то же количество (у premium stars = 0)
     cost = q1("SELECT cost_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
-              (0 if prem else row["stars"], ts - 180, ts + 180, ts))
+              (0 if prem else int(row["stars"]) + int(gift_n or 0), ts - 180, ts + 180, ts))
     if not cost:
         return None
     bonus = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
@@ -1425,7 +1472,7 @@ async def admin_order_action(request):
             prior = await B._prior_payment(o)   # оплата заказа уже есть в кошельке — fragment, скорее всего, выдал: повторная покупка спишет TON второй раз
             if prior:
                 return err(f"повторно не выдаю: в кошельке уже есть оплата этого заказа ({prior[1]:.2f} TON, tonviewer.com/transaction/{prior[2]}). проверьте у клиента; если дошло — закройте в боте: «проблемные заказы» → «выдать повторно» → «уже выдан — зафиксировать»")
-            okk = await (B.issue_premium_via_fragment if prem else B.issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+            okk = await (B.issue_premium_via_fragment if prem else B.issue_stars_via_fragment)(o["recipient"], o.get("send", o["stars"]), fctx)
             if not okk:
                 return err("fragment не выдал: " + str(fctx.get("err_text", "неизвестная ошибка"))[:150])
             # продажа, статистика, рефералка, лог в топик покупок, уведомление и оценка — как в боте
@@ -1663,8 +1710,8 @@ def _seg_counts():
     return {k: len(B.get_filtered_users_for_broadcast(k)) for k in ("all", "0", "1", "2plus")}
 
 async def admin_marketing(request):
-    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL ORDER BY rowid DESC")]
-    promos_deleted = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4], "deleted_at": r[5]} for r in qa("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")]
+    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL AND owner_id IS NULL ORDER BY rowid DESC")]
+    promos_deleted = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4], "deleted_at": r[5]} for r in qa("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE deleted_at IS NOT NULL AND owner_id IS NULL ORDER BY deleted_at DESC")]
     now = int(time.time())
     flashes = []
     for r in qa("SELECT id, title, pct, segment, starts_at, ends_at, active FROM flash_sales ORDER BY id DESC LIMIT 8"):

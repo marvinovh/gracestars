@@ -351,5 +351,29 @@ async def main():
     check("зависший запрос обрывается по пределу и повторяется, сбойный — тоже повторяется", calls.get("hang-1", 0) >= 2 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
     check("сбои опроса пишутся в лог (раньше молчали)", "опрос оплат" in buf.getvalue(), buf.getvalue()[:120])
     task.cancel(); logging.getLogger().removeHandler(hnd); logging.disable(logging.CRITICAL)
+
+    print("\n=== 9. бонусные звезды из рулетки уходят со следующей покупкой")
+    BU = USER + 9001
+    B.db_query("INSERT OR REPLACE INTO users (user_id, username, orders_count, balance) VALUES (?, '@bonus', 2, 0)", (BU,), commit=True)
+    async def _n2(*a, **k): return None
+    B.render_screen = _n2; B.register_purchase_day = _n2; B.send_first_purchase_gift = _n2; B.check_surge = _n2; B.check_wallet_and_adjust_markup = _n2; B.record_star_cost = _n2
+    B.give_bonus_stars(BU, 10); reset()
+    okd = await B.execute_star_delivery(None, {"amount": 50, "recipient": "@bonus"}, BU, 70.0, paid_ts=time.time())
+    tx = B.db_query("SELECT stars, COALESCE(bonus_stars, 0) FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (BU,), fetchone=True)
+    check("покупка 50 ⭐ с бонусом 10: одним переводом ушло 60, бонус списан, в продаже 50 + 10 бонусных", bought == [("@bonus", 60)] and B.bonus_stars_of(BU) == 0 and tx == (50, 10), f"{bought} {tx}")
+    check("в логе продажи видно «+ 10 бонусных (рулетка)»", any("50 звезд + 10 бонусных (рулетка)" in t for t in logs), str([t[:80] for t in logs][-2:]))
+    B.give_bonus_stars(BU, 10); reset(); MODE["ok"] = False
+    await B.execute_star_delivery(None, {"amount": 50, "recipient": "@bonus"}, BU, 70.0, refund_discount=0, paid_ts=time.time())
+    check("выдача не прошла (точный отказ): бонус возвращен и ждет следующей покупки", B.bonus_stars_of(BU) == 10 and bought == [("@bonus", 60)])
+    reset(); MODE.update(ok=False, ambiguous=True)
+    await B.execute_star_delivery(None, {"amount": 50, "recipient": "@bonus"}, BU, 70.0, refund_discount=0, paid_ts=time.time())
+    check("таймаут (звезды могли уйти): бонус не возвращается, чтобы не выдать его дважды", B.bonus_stars_of(BU) == 0)
+    MODE.update(ok=True, ambiguous=False)
+    B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, paid_at, chat_id, msg_id, delivery_status, bonus_stars) VALUES ('bn-1', ?, 105, 75, '@bonus', 'stars', 'paid', ?, ?, ?, 0, 'failed', 10)", (BU, int(time.time()) - 7200, int(time.time()) - 7200, BU), commit=True)
+    po = next((o for o in B.find_problem_orders() if o["user_id"] == BU and o["stars"] == 75), {})
+    check("проблемный заказ с бонусом: в кошельке ищем и повторно выдаем 85, а не 75", po.get("send") == 85, str(po.get("send")))
+    c1, _ = B.make_friend_promo(BU, 5); c2, _ = B.make_friend_promo(BU, 5)
+    check("коды «для друга» уникальны и не попадают в общий список промокодов админки", c1 != c2 and not B.db_query("SELECT 1 FROM promocodes WHERE code = ? AND owner_id IS NULL", (c1,), fetchone=True))
+    check("метка условной скидки читается только у условных", B.discount_min_of("рулетка · от 300 ⭐") == 300 and B.discount_min_of("рулетка") == 0 and B.discount_min_of("промокод x") == 0 and B.discount_min_of(None) == 0)
     print(f"\n=== ИТОГО автоматизация: провалов {len(fails)}" + (": " + "; ".join(fails) if fails else ""))
 asyncio.run(main())

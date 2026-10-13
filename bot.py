@@ -447,6 +447,13 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN balance_part REAL DEFAULT 0")  # оплата «баланс + доплата»: столько списать с баланса при оплате счета (счет — на остаток)
     except sqlite3.OperationalError: pass
+    for _ddl in ("users ADD COLUMN bonus_stars INTEGER DEFAULT 0",          # приз рулетки «+N ⭐ к следующей покупке»: ждут покупки
+                 "orders ADD COLUMN bonus_stars INTEGER DEFAULT 0",         # сколько бонусных звезд ушло с этим заказом (в кошельке сумма больше)
+                 "transactions ADD COLUMN bonus_stars INTEGER DEFAULT 0",
+                 "promocodes ADD COLUMN owner_id INTEGER",                  # промокод «для друга» из рулетки: чей он
+                 "promocodes ADD COLUMN new_only INTEGER DEFAULT 0"):       # только тем, кто еще не покупал
+        try: cursor.execute("ALTER TABLE " + _ddl)
+        except Exception: pass
     for _t in ("orders", "transactions"):   # из чего сложилась цена заказа на момент покупки (json): для карточки «почему такая цена»
         try: cursor.execute(f"ALTER TABLE {_t} ADD COLUMN price_info TEXT")
         except Exception: pass
@@ -683,9 +690,21 @@ def flash_best(uid: int):
             best = (pct, title, ends, sid)
     return best
 
-def current_discount_info(user_id: int):
-    """(процент, источник) итоговой скидки: большая из личной и акции"""
+DISC_MIN_STARS = 300        # приз рулетки «скидка на заказ от N ⭐»
+DISC_FAST_HOURS = 2         # приз рулетки «скидка на N часов»
+
+def discount_min_of(src) -> int:
+    """условная скидка помечена в источнике: «рулетка · от 300 ⭐» → 300; у обычных скидок 0"""
+    m = re.search(r"от (\d+) ⭐$", str(src or ""))
+    return int(m.group(1)) if m else 0
+
+def current_discount_info(user_id: int, amount: int | None = None):
+    """(процент, источник) итоговой скидки: большая из личной и акции.
+    личная скидка с условием на объем действует только когда объем известен и он не меньше условия (в таблицах цен без объема ее не показываем)"""
     ppct, psrc = personal_discount_info(user_id)
+    mn = discount_min_of(psrc) if ppct else 0
+    if mn and (amount is None or int(amount) < mn):
+        ppct, psrc = 0, None
     fl = flash_best(user_id)
     if fl and fl[0] > (ppct or 0):
         return fl[0], f"акция «{fl[1]}»"
@@ -697,15 +716,46 @@ def discount_log_line(paid_rub: float, pct, src) -> str:
         return ""
     return f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))})"
 
-def grant_discount(user_id: int, pct: float, src: str = "рулетка"):
+def grant_discount(user_id: int, pct: float, src: str = "рулетка", ttl: int | None = None):
     """выдает скидку на DISCOUNT_TTL_DAYS дней, но не затирает уже действующую большую; возвращает (итоговая скидка, выдана ли новая)"""
     user = get_user(user_id)  # заодно сжигает просроченную
     cur = user[8] if user and len(user) > 8 and user[8] else 0
     if cur >= pct:
         return cur, False
     db_query("UPDATE users SET discount = ?, discount_expires = ?, discount_src = ? WHERE user_id = ?",
-             (pct, int(time.time()) + DISCOUNT_TTL_DAYS * 86400, src, user_id), commit=True)
+             (pct, int(time.time()) + (ttl or DISCOUNT_TTL_DAYS * 86400), src, user_id), commit=True)
     return pct, True
+
+# --- бонусные звезды из рулетки: доезжают вместе со следующей покупкой звезд, одним переводом ---
+def bonus_stars_of(user_id: int) -> int:
+    r = db_query("SELECT COALESCE(bonus_stars, 0) FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return int(r[0]) if r else 0
+
+def take_bonus_stars(user_id: int) -> int:
+    n = bonus_stars_of(user_id)
+    if n:
+        db_query("UPDATE users SET bonus_stars = 0 WHERE user_id = ?", (user_id,), commit=True)
+    return n
+
+def give_bonus_stars(user_id: int, n: int):
+    if n:
+        db_query("UPDATE users SET bonus_stars = COALESCE(bonus_stars, 0) + ? WHERE user_id = ?", (int(n), user_id), commit=True)
+
+def tx_set_bonus(user_id: int, n: int):
+    if n:
+        db_query("UPDATE transactions SET bonus_stars = ? WHERE id = (SELECT MAX(id) FROM transactions WHERE user_id = ?)", (int(n), user_id), commit=True)
+
+def bonus_stars_line(n: int) -> str:
+    return f"\n<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> +{n} бонусных звезд из рулетки" if n else ""
+
+def make_friend_promo(owner_id: int, pct: float) -> tuple[str, str]:
+    """личный промокод «скидка другу на первую покупку»: один раз, только тому, кто еще не покупал, не самому владельцу"""
+    for _ in range(20):
+        code = "fr" + "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(6))
+        if not db_query("SELECT 1 FROM promocodes WHERE code = ?", (code,), fetchone=True):
+            break
+    db_query("INSERT INTO promocodes (code, type, value, uses_left, used_count, owner_id, new_only) VALUES (?, 'discount', ?, 1, 0, ?, 1)", (code, pct, owner_id), commit=True)
+    return code, f"https://t.me/{BOT_USERNAME}?start=promo_{code}"
 
 def discount_until_text(user_id: int) -> str:
     exp = discount_expires_at(user_id)
@@ -1298,7 +1348,7 @@ async def gift_pick(gift_id: str) -> tuple[str, int | None]:
 
 async def gift_send_api(user_id: int, gift_id: str, text: str) -> str | None:
     """sendGift: None при успехе, иначе текст ошибки telegram"""
-    _, err = await tg_api("sendGift", {"user_id": user_id, "gift_id": gift_id, "text": text})
+    _, err = await tg_api("sendGift", {"user_id": user_id, "gift_id": gift_id, **({"text": text} if text else {})})
     return err
 
 async def check_bot_star_balance():
@@ -1834,9 +1884,9 @@ def home_rich_message(html_text: str) -> dict:
         msg["media"] = [{"id": HOME_PHOTO_ID, "media": {"type": "photo", "media": _home_photo["file_id"]}}]
     return msg
 
-def get_user_discount(user_id: int) -> float:
+def get_user_discount(user_id: int, amount: int | None = None) -> float:
     """итоговая скидка пользователя: большая из личной (рулетка/серия/промокод) и действующей акции"""
-    return float(current_discount_info(user_id)[0] or 0)
+    return float(current_discount_info(user_id, amount)[0] or 0)
 
 def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float = 0.0, user_id: int | None = None) -> str:
     unit_price = unit_price * (1 - discount / 100.0)
@@ -3020,8 +3070,9 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             await process_premium_paid(oid, user_id, amount_rub, int(stars), recipient, chat_id, msg_id, paid_ts, kb)
 
         elif pay_type == "stars":
-            d0 = db_query("SELECT discount_src FROM orders WHERE id = ?", (oid,), fetchone=True)
-            if not (d0 and d0[0] and str(d0[0]).startswith("акция")):  # скидка по акции не «сжигает» личную скидку
+            d0 = db_query("SELECT discount_src, discount_pct FROM orders WHERE id = ?", (oid,), fetchone=True)
+            # личная скидка сгорает, только если заказ прошел по ней: акция ее не трогает, условная («от 300 ⭐») не сгорает на мелком заказе
+            if d0 and d0[1] and not str(d0[0] or "").startswith("акция"):
                 db_query("UPDATE users SET discount = 0 WHERE user_id = ?", (user_id,), commit=True)
             # сообщение «оплата получена» и запрос во fragment идут параллельно, а не друг за другом
             what = order_what("stars", stars, recipient)
@@ -3030,7 +3081,13 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
             
             is_first_purchase = user_before and user_before[3] == 0
             fctx = {}
-            success = await issue_stars_via_fragment(recipient, stars, fctx)
+            gift_n = take_bonus_stars(user_id)   # приз рулетки «+N ⭐ к следующей покупке»: уходят этим же переводом
+            if gift_n:
+                db_query("UPDATE orders SET bonus_stars = ? WHERE id = ?", (gift_n, oid), commit=True)
+            success = await issue_stars_via_fragment(recipient, stars + gift_n, fctx)
+            if not success and gift_n and not fctx.get("ambiguous"):   # точно не ушло — бонус ждет следующей покупки; при таймауте не возвращаем (могло уйти)
+                give_bonus_stars(user_id, gift_n)
+                db_query("UPDATE orders SET bonus_stars = 0 WHERE id = ?", (oid,), commit=True)
             slow.cancel()
             await notice  # финальное сообщение должно прийти строго после «оплата получена»
             
@@ -3040,9 +3097,10 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (user_id, amount_rub, stars, int(time.time()), recipient, fctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), d_row[0] if d_row else None, d_row[1] if d_row else None), commit=True)
                 tx_paid_from_balance(user_id, bp)
+                tx_set_bonus(user_id, gift_n)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
                 try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
-                    await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + delivery_time_line(deliver_sec), kb)
+                    await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec), kb)
                 except Exception as e:
                     logging.warning(f"сообщение о выдаче не отправлено: {e}")
                 ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
@@ -3051,7 +3109,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 asyncio.create_task(check_surge())
                 asyncio.create_task(ask_review(user_id, chat_id or user_id, via=order_via(oid)))
                 logging.info(f"⏱ заказ #{oid}: от оплаты до выдачи {deliver_sec:.1f} с")
-                log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд", recipient, amount_rub, user_id, buyer_uname,
+                log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{stars} звезд" + (f" + {gift_n} бонусных (рулетка)" if gift_n else ""), recipient, amount_rub, user_id, buyer_uname,
                                          order_pay_label(oid), order_via(oid), discount_log_line(amount_rub, d_row[0] if d_row else None, d_row[1] if d_row else None), is_first_purchase, deliver_sec)
                 attach_purchase_log(user_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
@@ -3631,7 +3689,13 @@ async def cmd_start(message: types.Message, state: FSMContext):
     if len(args) > 1 and args[1].startswith("promo_"):
         promo_code = args[1].replace("promo_", "", 1).lower()
         promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ? AND deleted_at IS NULL", (promo_code,), fetchone=True)
-        if promo and db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, message.from_user.id), fetchone=True):
+        friend = db_query("SELECT owner_id, COALESCE(new_only, 0) FROM promocodes WHERE code = ?", (promo_code,), fetchone=True) if promo else None
+        me_row = get_user(message.from_user.id)
+        if promo and friend and friend[0] and friend[0] == message.from_user.id:
+            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> это ваш промокод для друга — перешлите ссылку тому, кто еще не покупал.\n\n"
+        elif promo and friend and friend[1] and me_row and (me_row[3] or 0) > 0:
+            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> этот промокод только для первой покупки, а вы уже покупали.\n\n"
+        elif promo and db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, message.from_user.id), fetchone=True):
             promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вы уже активировали этот промокод.\n\n"
         elif promo and promo[2] > 0:
             p_type, p_val, p_uses = promo
@@ -3845,11 +3909,43 @@ def roulette_label(prize_type: str, prize_val: int) -> str:
     if prize_type == 'spin': return "спин"
     if prize_type == 'vpn_std': return "vpn"
     if prize_type == 'vpn_bypass': return "vpn\u00a0lte"
+    if prize_type not in ('nothing', None): return prize_name(prize_type, prize_val)
     return "пусто"
 
 # шансы в процентах: скидки 3/5/7 — основные, 10 и 15 — редкие, 50⭐ только тем, кто уже покупал
-ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
-                         ('vpn_std', 1, 5), ('vpn_bypass', 1, 1), ('stars', 50, 2)]
+ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount_fast', 7, 5), ('discount_min', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
+                         ('vpn_std', 1, 5), ('vpn_bypass', 1, 1), ('stars', 50, 2),
+                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('gift_bear', 15, 0.5), ('gift_heart', 15, 0.5)]
+# новые призы (13.10.2026): discount_fast — скидка на DISC_FAST_HOURS часов; discount_min — скидка на заказ от DISC_MIN_STARS ⭐;
+# bonus_stars — «+N ⭐ к следующей покупке»; friend — промокод на скидку другу (первая покупка); gift_* — подарок telegram без подписи (только покупавшим)
+GIFT_HEART_ID = os.getenv("GIFT_HEART_ID", "5170145012310081615")
+ROULETTE_GIFTS = {"gift_bear": (GIFT_BEAR_ID, "мишка"), "gift_heart": (GIFT_HEART_ID, "сердечко")}
+
+def prize_name(t, v) -> str:
+    """название приза рулетки для админки и логов"""
+    if t == 'discount': return f"скидка {v:g}%"
+    if t == 'discount_fast': return f"скидка {v:g}% на {DISC_FAST_HOURS} ч"
+    if t == 'discount_min': return f"скидка {v:g}% на заказ от {DISC_MIN_STARS} ⭐"
+    if t == 'bonus_stars': return f"+{v:g} ⭐ к следующей покупке"
+    if t == 'friend': return f"скидка {v:g}% для друга"
+    if t in ROULETTE_GIFTS: return f"подарок «{ROULETTE_GIFTS[t][1]}»"
+    if t in VPN_TIERS: return f"подписка richvpn ({VPN_TIERS[t][1]})"
+    if t == 'stars': return f"{v:g} ⭐"
+    if t == 'spin': return "бонусный спин"
+    return "ничего"
+
+def roulette_migrate_v2():
+    """один раз: в сохраненные шансы (settings) добавляем новые призы, обычную скидку 7% превращаем в «7% на 2 часа»"""
+    if _setting("roulette_prizes_v2"):
+        return
+    odds = [(("discount_fast" if (t == "discount" and float(v) == 7) else t), v, c) for t, v, c in ROULETTE_ODDS]
+    have = {t for t, _, _ in odds}
+    for t, v, c in ROULETTE_ODDS_DEFAULT:
+        if t not in have and t in ("discount_min", "bonus_stars", "friend", "gift_bear", "gift_heart") and sum(x[2] for x in odds) + c <= 100:
+            odds.append((t, v, c))
+    ROULETTE_ODDS[:] = odds
+    _save_odds()
+    _set_setting("roulette_prizes_v2", "1")
 
 # подписки richvpn: купоны лежат в таблице vpn_coupons (по тарифам), выдаются по одному
 VPN_URL = "https://t.me/richvpn1_bot"
@@ -3879,6 +3975,8 @@ def roll_roulette_prize(has_purchase: bool):
                 return ('spin', 1) if random.random() < 0.5 else ('discount', 7)
             if ptype in VPN_TIERS and vpn_stock(VPN_TIERS[ptype][0]) <= 0:
                 return 'spin', 1   # купоны закончились — вместо подписки бонусный спин
+            if ptype in ROULETTE_GIFTS and not has_purchase:
+                return 'spin', 1   # подарок стоит звезд с баланса бота: без покупок его не выдаем (иначе фермы аккаунтов)
             return ptype, val
     return 'nothing', 0
 
@@ -3895,6 +3993,9 @@ def roulette_discount_lock(user_id: int) -> str | None:
     user = get_user(user_id)
     cur = user[8] if user and len(user) > 8 and user[8] else 0
     if cur and discount_expires_at(user_id):
+        mn = discount_min_of(personal_discount_info(user_id)[1])
+        if mn:
+            return f"у вас уже есть скидка {cur:g}% на заказ от {mn} ⭐{discount_until_text(user_id)}. используйте ее — после этого рулетка снова будет доступна."
         return f"у вас уже есть скидка {cur:g}%{discount_until_text(user_id)}. используйте ее при покупке — после этого рулетка снова будет доступна."
     return None
 
@@ -4005,7 +4106,7 @@ async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, 
     for st_ in ("buy_open", "amount", "recipient", "pay_method"):  # быстрый путь «проходит» все шаги разом
         track(user_id, st_, "fast")
     if discount is None:
-        discount = current_discount_info(user_id)[0]
+        discount = current_discount_info(user_id, amount)[0]
     price_rub = amount * (get_star_cost_ton_db() * (await get_rates())[0]) * (1 + (get_markup_percent(user_id) / 100.0)) * volume_factor(amount, user_id)
     if price_rub <= 0:
         price_rub = amount * await get_dynamic_star_price()
@@ -4164,7 +4265,7 @@ async def choose_payment_method(event, state: FSMContext, user_id: int, track_st
     amount = data.get('amount')
     user = get_user(user_id)
     balance = user[2] if user else 0
-    discount, discount_src_label = current_discount_info(user_id)
+    discount, discount_src_label = current_discount_info(user_id, amount)
     
     current_star_cost_ton = get_star_cost_ton_db()
     ton_rub_rate, _ = await get_rates()
@@ -4269,7 +4370,7 @@ async def execute_internal_payment(callback: types.CallbackQuery, state: FSMCont
     prev_discount = user[8] if len(user) > 8 and user[8] else 0
     prev_discount_exp = discount_expires_at(callback.from_user.id)
     pay_click_ts = time.time()
-    eff_pct, eff_src = current_discount_info(callback.from_user.id)
+    eff_pct, eff_src = current_discount_info(callback.from_user.id, data['amount'])
     flash_wins = bool(eff_src and str(eff_src).startswith("акция"))  # скидка по акции не «сжигает» личную скидку
     track(callback.from_user.id, "invoice", "balance"); track(callback.from_user.id, "paid", "balance")
     remember_pay_method(callback.from_user.id, "internal")
@@ -4277,7 +4378,8 @@ async def execute_internal_payment(callback: types.CallbackQuery, state: FSMCont
         balance_change(callback.from_user.id, -data['final_price'], "purchase", f"{data['amount']} ⭐ для {data['recipient']}")
     else:
         balance_change(callback.from_user.id, -data['final_price'], "purchase", f"{data['amount']} ⭐ для {data['recipient']}")
-        db_query("UPDATE users SET discount = 0 WHERE user_id = ?", (callback.from_user.id,), commit=True)
+        if eff_pct:   # сгорает только скидка, которая применилась (условная «от 300 ⭐» на мелком заказе остается)
+            db_query("UPDATE users SET discount = 0 WHERE user_id = ?", (callback.from_user.id,), commit=True)
     
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
     notice = asyncio.create_task(render_screen(callback, progress_text(order_what("stars", data['amount'], data['recipient']), 3, "оплата с баланса получена — отправляем", sending_note("stars")), kb))
@@ -4363,7 +4465,7 @@ async def execute_yoo_payment_creation(event, state: FSMContext, data: dict, pay
     msg_id = sent_msg.message_id if sent_msg else 0
     
     track(user_id, "invoice", pay_method)
-    d_pct, d_src = current_discount_info(user_id)
+    d_pct, d_src = current_discount_info(user_id, data['amount'])
     db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?, ?, ?, ?)",
              (payment.id, user_id, invoice_rub, data['amount'], data['recipient'], "stars", int(time.time()), chat_id, msg_id, d_pct or None, d_src, pay_method, bp), commit=True)
     order_stamp_price(payment.id, user_id, int(data['amount']))
@@ -4390,7 +4492,10 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
     log_src = applied_src if applied_pct is not None else discount_src
     
     ctx = {}
-    success = await issue_stars_via_fragment(data['recipient'], data['amount'], ctx)
+    gift_n = take_bonus_stars(buyer_id)   # приз рулетки «+N ⭐ к следующей покупке»
+    success = await issue_stars_via_fragment(data['recipient'], int(data['amount']) + gift_n, ctx)
+    if not success and gift_n and not ctx.get("ambiguous"):
+        give_bonus_stars(buyer_id, gift_n)
     if notice is not None:
         await notice  # «оплата успешна» должна отрисоваться раньше итогового экрана
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
@@ -4400,8 +4505,9 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_pct, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (buyer_id, price_rub, data['amount'], int(time.time()), data['recipient'], ctx.get("tx_hash"), int(paid_ts), round(deliver_sec, 1), log_pct or None, log_src), commit=True)
         tx_paid_from_balance(buyer_id, price_rub)   # execute_star_delivery — только оплата с баланса (бот и мини-апп)
+        tx_set_bonus(buyer_id, gift_n)
         try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
-            await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + delivery_time_line(deliver_sec), kb)
+            await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec), kb)
         except Exception as e:
             logging.warning(f"сообщение о выдаче не отправлено: {e}")
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])
@@ -4410,7 +4516,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         asyncio.create_task(check_surge())
         asyncio.create_task(ask_review(buyer_id, via="miniapp" if event is None else "bot"))
         
-        log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{data['amount']} звезд", data['recipient'], price_rub, buyer_id, buyer_uname,
+        log_text = sale_log_text("<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>", f"{data['amount']} звезд" + (f" + {gift_n} бонусных (рулетка)" if gift_n else ""), data['recipient'], price_rub, buyer_id, buyer_uname,
                                  PAY_LABELS["internal"], "miniapp" if event is None else "bot", discount_log_line(price_rub, log_pct, log_src), is_first_purchase, deliver_sec)
         attach_purchase_log(buyer_id, await log_to_group(log_text, TOPIC_BUY), log_text)
 
@@ -5215,7 +5321,7 @@ async def promo_stats_text(code: str) -> str:
 async def admin_promo_stats(callback: types.CallbackQuery):
     if not is_staff(callback.from_user.id):
         return await callback.answer("нет доступа", show_alert=True)
-    codes = db_query("SELECT code, deleted_at FROM promocodes", fetchall=True)
+    codes = db_query("SELECT code, deleted_at FROM promocodes WHERE owner_id IS NULL", fetchall=True)
     lines = []
     for c, deleted_at in codes:
         st = await promo_stats(c)
@@ -6422,7 +6528,7 @@ PB_PER_PAGE = 5
 def find_problem_orders() -> list[dict]:
     """оплаченные заказы на звезды, которым не нашлось выдачи (transactions) и которые не закрыты вручную"""
     now = int(time.time())
-    paid = db_query("SELECT id, user_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type "
+    paid = db_query("SELECT id, user_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type, COALESCE(bonus_stars, 0) "
                     "FROM orders WHERE pay_type IN ('stars', 'premium') AND status = 'paid' ORDER BY COALESCE(paid_at, created_at)", fetchall=True)
     txs = db_query("SELECT id, user_id, stars, created_at, COALESCE(premium_months, 0) FROM transactions ORDER BY created_at", fetchall=True)
     by_user: dict[int, list] = {}
@@ -6430,7 +6536,7 @@ def find_problem_orders() -> list[dict]:
         by_user.setdefault(t[1], []).append(t)   # сопоставляем только с продажами того же покупателя, а не со всей таблицей
     used: set[int] = set()
     out = []
-    for oid, uid, amt, stars, recip, created, paid_at, dstatus, freason, resolved, resolution, pid, ptype in paid:
+    for oid, uid, amt, stars, recip, created, paid_at, dstatus, freason, resolved, resolution, pid, ptype, obonus in paid:
         prem = ptype == "premium"
         match = next((t for t in by_user.get(uid, ()) if t[0] not in used and ((t[4] == stars) if prem else (t[2] == stars and not t[4])) and paid_at - 5 <= t[3] <= paid_at + 12 * 3600), None)
         if match:
@@ -6439,7 +6545,7 @@ def find_problem_orders() -> list[dict]:
         if resolved:
             continue
         if dstatus == "failed" or now - paid_at > PROBLEM_GRACE_SEC:
-            out.append({"id": oid, "user_id": uid, "amount": amt, "stars": stars, "recipient": recip, "created": created, "paid_at": paid_at,
+            out.append({"id": oid, "user_id": uid, "amount": amt, "stars": stars, "send": stars + (0 if prem else (obonus or 0)), "recipient": recip, "created": created, "paid_at": paid_at,
                         "status": dstatus, "reason": freason, "provider": "platega" if str(pid).startswith("platega:") else "cryptobot" if str(pid).startswith("cryptobot:") else "юkassa", "premium": prem})
     return out
 
@@ -6516,7 +6622,7 @@ async def pb_redeliver_ask(callback: types.CallbackQuery):
 async def _prior_payment(o: dict):
     """есть ли в кошельке оплата этого проблемного заказа (значит fragment уже выдал, повторная покупка была бы второй)"""
     t_from = float(o.get("paid_at") or 0) - 30
-    return await (find_premium_payment(o["stars"], t_from) if o.get("premium") else find_stars_payment(o["stars"], t_from))
+    return await (find_premium_payment(o["stars"], t_from) if o.get("premium") else find_stars_payment(o.get("send", o["stars"]), t_from))
 
 async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str = "выдано повторно админом"):
     """заказ из «проблемных» выдан (повторной покупкой или подтвержден по кошельку): статистика, транзакция, уведомление, лог"""
@@ -6572,7 +6678,7 @@ async def problem_auto_check():
         try:
             t0 = float(o["paid_at"])
             find = find_premium_payment if o.get("premium") else find_stars_payment
-            prior = await find(o["stars"], t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
+            prior = await find(o.get("send", o["stars"]), t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
             what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
             buyer = html.escape(_uname((get_user(o["user_id"]) or [0, None])[1]))
             if prior:
@@ -6653,7 +6759,7 @@ async def problem_auto_retry():
                 logging.warning(f"автоповтор #{oid}: в кошельке уже есть оплата — не покупаю, жду автопроверку")
                 continue
             fctx: dict = {}
-            okk = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+            okk = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o.get("send", o["stars"]), fctx)
             if okk:
                 await _problem_delivered(None, oid, o, fctx, "выдано автоповтором")
                 await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>автоповтор: заказ #{oid} выдан</b>\n\n{what} для {html.escape(str(o['recipient']))}, "
@@ -6699,7 +6805,7 @@ async def pb_redeliver_do(callback: types.CallbackQuery):
             return await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>повторно не выдаю: в кошельке уже есть оплата этого заказа</b>\n\n"
                                        f"{prior[1]:.2f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a> после оплаты заказа #{oid}. fragment, скорее всего, уже выдал заказ — повторная покупка спишет TON второй раз.\n\n"
                                        "проверьте в fragment/у клиента, что premium или звезды дошли. если да — нажмите «зафиксировать»: заказ закроется как выданный, клиенту уйдет уведомление, оплата привяжется к продаже.", kb_p)
-        ok = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o["stars"], fctx)
+        ok = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o.get("send", o["stars"]), fctx)
         back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
         if not ok:
             err = html.escape(str(fctx.get("err_text", "неизвестная ошибка"))[:200])
@@ -6753,7 +6859,7 @@ async def mark_problem_done(o: dict, admin_id: int, src: str = "") -> str:
     уведомление клиенту, себестоимость (по отправке из кошелька сразу после оплаты, если нашлась, иначе по текущей цене). возвращает текст для админа"""
     oid, t0 = o["id"], float(o["paid_at"])
     find = find_premium_payment if o.get("premium") else find_stars_payment
-    prior = await find(o["stars"], t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
+    prior = await find(o.get("send", o["stars"]), t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
     await _problem_delivered(None, oid, o, {"tx_hash": prior[2] if prior else None}, f"помечен выполненным админом {admin_id}{src}")
     res = SimpleNamespace(cost_ton=prior[1], commission_ton=0) if prior else None
     await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o["stars"], res))
@@ -7048,9 +7154,9 @@ async def cfg_hours_reset(callback: types.CallbackQuery, state: FSMContext):
 
 # шансы рулетки
 def _odds_name(t, v) -> str:
-    if t == 'discount': return f"скидка {v:g}%"
     if t in VPN_TIERS: return f"подписка richvpn ({VPN_TIERS[t][1]}) — купонов: {vpn_stock(VPN_TIERS[t][0])}"
-    return f"{v:g} ⭐ (после первой покупки)"
+    if t == 'stars' or t in ROULETTE_GIFTS: return prize_name(t, v) + " (после первой покупки)"
+    return prize_name(t, v)
 
 def roulette_cfg_text() -> str:
     total = sum(c for _, _, c in ROULETTE_ODDS)
@@ -7474,11 +7580,7 @@ async def process_admin_roulette_history(callback: types.CallbackQuery):
     text = f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>история рулетки (стр. {page + 1})</b>\n\n"
     for h in history: 
         dt = datetime.datetime.fromtimestamp(h[4], MSK).strftime('%d.%m %H:%M')
-        prize_name = " ⭐️" if h[2] == 'stars' else ("% скидка" if h[2] == 'discount' else "")
-        if h[2] in VPN_TIERS:
-            win_text = f"<b>подписка richvpn ({VPN_TIERS[h[2]][1]})</b>"
-        else:
-            win_text = f"<b>{h[3]}{prize_name}</b>" if h[3] > 0 else "<b>ничего</b>"
+        win_text = f"<b>{prize_name(h[2], h[3] or 0)}</b>"
         text += f"▪ {dt} | id: <code>{h[1]}</code> | выиграл: {win_text}\n"
         
     kb_buttons = []
@@ -7766,7 +7868,7 @@ async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     
-    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL", fetchall=True)
+    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL AND owner_id IS NULL", fetchall=True)   # личные коды «для друга» из рулетки в списке не показываем
     kb_buttons = [[InlineKeyboardButton(text="создать промокод", callback_data="promo_add", icon_custom_emoji_id="5323449209901326661"),
                    InlineKeyboardButton(text="статистика", callback_data="admin_promo_stats", icon_custom_emoji_id="5321210703011422112")]]
     
@@ -9022,6 +9124,7 @@ async def main():
     await refresh_fragment_price()
     await backfill_star_costs()
     cfg_apply_all()
+    roulette_migrate_v2()
     backfill_events()
     backfill_referral_bonuses()
     backfill_balance_rub()

@@ -59,8 +59,10 @@ class MainScreen extends Screen {
       toSelf() { UI.haptic('select'); self.setState({ to: 'self' }); },
       toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
-      who: isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе',
-      hasDisc: d.discount > 0, discPct: F.num(d.discount), discTitle: 'скидка' + (d.discount_src ? ' · ' + d.discount_src : ''),
+      who: (isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе') + (d.bonus_stars && !prem ? ' · +' + d.bonus_stars + ' ★ бонусом' : ''),
+      hasDisc: d.discount > 0 || !!d.cond_discount, discPct: d.discount > 0 ? F.num(d.discount) : (d.cond_discount ? F.num(d.cond_discount.pct) : ''),
+      discBadge: d.discount > 0 ? '−' + F.num(d.discount) + '%' : (d.cond_discount ? '−' + F.num(d.cond_discount.pct) + '% от ' + d.cond_discount.min + ' ★' : ''),
+      discTitle: d.discount > 0 ? 'скидка' + (d.discount_src ? ' · ' + d.discount_src : '') : (d.cond_discount ? 'на заказ от ' + d.cond_discount.min + ' звёзд' : ''),
       prems, buyText: st.busy ? 'Оформляем…' : 'Купить ' + (prem ? 'Premium ' + prem + ' мес' : F.money(stars) + ' ★'),
       buyOp: st.busy ? '0.7' : '1', total: prem && !PP[prem] ? '…' : F.money(total),
       async buy() {
@@ -417,10 +419,12 @@ const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'V
 
 class RouletteScreen extends Screen {
   constructor(p) { super(p); this.state = { seq: this.makeSeq(null), pos: 5, anim: false, phase: 'ready', res: null }; }
-  async load() { this.d = await api('/roulette'); this.every(30000, () => this.refresh()); this.tickLeft(); }
+  async load() { this.d = await api('/roulette'); this.syncLabels(); this.setState({ seq: this.makeSeq(null) }); this.every(30000, () => this.refresh()); this.tickLeft(); }
+  // подписи ячеек барабана — из настоящего списка призов (он меняется в настройках), плюс «спин» и «пусто»
+  syncLabels() { const l = [...new Set((this.d.odds || []).map(o => o.label).concat(['спин', 'пусто']))]; if (l.length > 3) R_LABELS.splice(0, R_LABELS.length, ...l); }
   // вернулся из канала — проверяем подписку сразу и еще пару раз
   waitSub() { [1500, 4000, 8000].forEach(ms => this.later(ms, () => this.refresh())); }
-  async refresh() { if (this.state.phase === 'spinning') return; try { this.d = await api('/roulette'); App.schedule(); } catch (e) { } }
+  async refresh() { if (this.state.phase === 'spinning') return; try { this.d = await api('/roulette'); this.syncLabels(); App.schedule(); } catch (e) { } }
   tickLeft() { this.every(1000, () => { if (this.d && this.d.free_in > 0) { this.d.free_in--; if (this.d.free_in === 0) this.d.free = true; App.schedule(); } }); }
   makeSeq(target) {
     const L = R_LABELS, seq = [];
@@ -472,8 +476,11 @@ class RouletteScreen extends Screen {
     const SUBS = { 'VPN': 'стандартный тариф', 'VPN LTE': 'обход глушилок' };
     const prizes = d.odds.map(o => {
       const lbl = o.label === 'VPN LTE' ? 'LTE' : o.label;
-      const title = o.type === 'discount' ? 'Скидка ' + o.label : o.type === 'stars' ? o.val + ' звёзд на аккаунт' : o.type.indexOf('vpn') === 0 ? 'Подписка richvpn на месяц' : o.type === 'spin' ? 'Бонусный спин' : o.label;
-      const sub = o.type === 'stars' ? 'после первой покупки; новичкам — бонусный спин или скидка 7%' : (SUBS[o.label] || '');
+      const T2 = { discount_fast: 'Скидка ' + F.num(o.val) + '% на 2 часа', discount_min: 'Скидка ' + F.num(o.val) + '% на заказ от 300 звёзд', bonus_stars: '+' + F.num(o.val) + ' звёзд к следующей покупке',
+        friend: 'Скидка ' + F.num(o.val) + '% для друга', gift_bear: 'Подарок Telegram: мишка', gift_heart: 'Подарок Telegram: сердечко' };
+      const S2 = { discount_fast: 'сгорает через 2 часа', discount_min: 'действует 3 дня', bonus_stars: 'придут вместе с покупкой', friend: 'промокод на первую покупку друга', gift_bear: 'после первой покупки', gift_heart: 'после первой покупки' };
+      const title = T2[o.type] ? T2[o.type] : o.type === 'discount' ? 'Скидка ' + o.label : o.type === 'stars' ? o.val + ' звёзд на аккаунт' : o.type.indexOf('vpn') === 0 ? 'Подписка richvpn на месяц' : o.type === 'spin' ? 'Бонусный спин' : o.label;
+      const sub = S2[o.type] ? S2[o.type] : o.type === 'stars' ? 'после первой покупки; новичкам — бонусный спин или скидка 7%' : (SUBS[o.label] || '');
       return { label: lbl, title, sub, hasSub: !!sub, pct: F.num(o.chance) + '%', bg: 'rgba(255,140,39,0.16)', fg: '#FFC46B' };
     });
     prizes.push({ label: '—', title: 'Пустой сектор', sub: '', hasSub: false, pct: F.num(d.empty) + '%', bg: '#1A181D', fg: '#6F6A73' });
@@ -487,7 +494,7 @@ class RouletteScreen extends Screen {
       note: st.phase === 'spinning' ? 'крутим…' : st.phase === 'done' ? 'выпало!' : 'испытайте удачу',
       hasResult: st.phase === 'done' && !!res,
       resLabel: res ? (res.label === 'VPN LTE' ? 'LTE' : res.label) : '', resTitle: res ? res.title : '', resText: res ? res.text : '',
-      resLink: !!(res && res.link), resOpen() { UI.haptic('light'); UI.open(res.link); },
+      resLink: !!(res && res.link), resLinkText: (res && res.link_text) || 'Активировать купон', resOpen() { UI.haptic('light'); UI.open(res.link); },
       resBg: empty ? '#1A181D' : 'linear-gradient(140deg, #FF8C27, #FCB825)', resFg: empty ? '#C9C3CC' : '#1A0E00',
       canSpin, disabled: !canSpin && d.sub, btnText, btnTwo, btnOne: !btnTwo,
       btnBg: canSpin || !d.sub ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#221F26', btnFg: canSpin || !d.sub ? '#1A0E00' : '#9A949E',
