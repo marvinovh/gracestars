@@ -1313,11 +1313,14 @@ def _pay_name(pid, method):
 def _orders_rows(limit=300, uid=None):
     problems = {o["id"]: o for o in B.find_problem_orders()}
     where, args = ("WHERE o.user_id = ?", (uid,)) if uid else ("", ())
-    rows = qa(f"SELECT o.id, o.user_id, u.username, o.amount_rub, o.stars, o.recipient, o.pay_type, o.status, o.created_at, COALESCE(o.delivery_status, ''), o.payment_id, COALESCE(o.pay_method, ''), COALESCE(o.paid_at, 0), COALESCE(o.fail_reason, ''), COALESCE(o.resolved, 0) "
+    rows = qa(f"SELECT o.id, o.user_id, u.username, o.amount_rub, o.stars, o.recipient, o.pay_type, o.status, o.created_at, COALESCE(o.delivery_status, ''), o.payment_id, COALESCE(o.pay_method, ''), COALESCE(o.paid_at, 0), COALESCE(o.fail_reason, ''), COALESCE(o.resolved, 0), COALESCE(o.balance_part, 0) "
               f"FROM orders o LEFT JOIN users u ON u.user_id = o.user_id {where} ORDER BY o.created_at DESC LIMIT ?", args + (limit,))
     out = []
     now = time.time()
-    for oid, ouid, un, amt, stars, recip, ptype, status, created, dst, pid, pm, paid_at, freason, resolved in rows:
+    for oid, ouid, un, amt, stars, recip, ptype, status, created, dst, pid, pm, paid_at, freason, resolved, bpart in rows:
+        # сумма заказа — полная цена: счёт оплачивает только остаток, часть с баланса лежит в balance_part
+        # (баланс — отдельный кошелёк клиента, покупка с него — обычная продажа по полной цене)
+        bpart = round(bpart or 0, 2)
         if ptype == "topup":
             item, to = "Пополнение", "—"
         elif ptype == "premium":
@@ -1337,7 +1340,7 @@ def _orders_rows(limit=300, uid=None):
         reason = ""
         if oid in problems:
             reason = problems[oid]["reason"] or ("выдача не завершилась (бот перезапускался или не получил ответ)" if problems[oid]["status"] != "failed" else "fragment отказал")
-        out.append({"id": oid, "uid": ouid, "user": uname_of(un, ouid), "item": item, "to": to, "sum": amt, "st": st, "pay": _pay_name(pid, pm),
+        out.append({"id": oid, "uid": ouid, "user": uname_of(un, ouid), "item": item, "to": to, "sum": round(amt + bpart, 2), "bal": bpart, "invoice": round(amt, 2), "st": st, "pay": _pay_name(pid, pm) + (" + баланс" if bpart else ""),
                     "created": created, "paid_at": paid_at, "pid": pid, "reason": reason, "kind": ptype, "stars": stars})
     if not uid:
         for tid, tu, un, amt, stars, recip, created, h, pm, dsec in qa(

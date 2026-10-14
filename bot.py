@@ -5985,7 +5985,8 @@ def _fmt_dt(ts: int) -> str:
 def build_order_history(user_id: int) -> list[dict]:
     """единая история: выдачи звезд (из transactions) + пополнения + неоплаченные/зависшие счета (из orders)"""
     txs = db_query("SELECT id, amount_rub, stars, created_at, recipient, tx_hash, COALESCE(premium_months, 0) FROM transactions WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
-    orders = db_query("SELECT id, payment_id, amount_rub, stars, recipient, pay_type, status, created_at FROM orders WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
+    # сумма заказа — полная цена: по счёту (amount_rub) + часть, списанная с баланса (баланс — отдельный кошелёк клиента)
+    orders = db_query("SELECT id, payment_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, pay_type, status, created_at FROM orders WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
     used_tx: set[int] = set()
     items: list[dict] = []
     now = int(time.time())
@@ -7557,7 +7558,7 @@ async def process_admin_orders(callback: types.CallbackQuery):
     count_res = db_query("SELECT COUNT(*) FROM orders", fetchone=True)
     total_orders = count_res[0] if count_res else 0
     
-    orders = db_query("SELECT id, user_id, amount_rub, stars, recipient, pay_type, status, created_at FROM orders ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset), fetchall=True)
+    orders = db_query("SELECT id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, COALESCE(balance_part, 0) FROM orders ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, offset), fetchall=True)
     
     if not orders and page > 0:
         return await callback.answer("больше заказов нет.", show_alert=True)
@@ -7565,7 +7566,7 @@ async def process_admin_orders(callback: types.CallbackQuery):
     text = f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>история всех заказов юкассы (стр. {page + 1})</b>\nвсего счетов: {total_orders}\n\n"
     
     for o in orders:
-        oid, uid, amt, strs, recip, ptype, status, ts = o
+        oid, uid, amt, strs, recip, ptype, status, ts, bpart = o
         dt = datetime.datetime.fromtimestamp(ts, MSK).strftime('%d.%m %H:%M')
         
         st_icon = "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> оплачен" if status == "paid" else "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> ожидает"
@@ -7576,7 +7577,7 @@ async def process_admin_orders(callback: types.CallbackQuery):
             f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> <b>заказ #{oid}</b> | {dt}\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> id пользователя: <code>{uid}</code>\n"
             f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> тип: {type_str}\n"
-            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: {amt:.2f} ₽\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: {amt + bpart:.2f} ₽" + (f" ({bpart:.2f} с баланса + {amt:.2f} по счёту)" if bpart else "") + "\n"
             f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> статус: {st_icon}\n\n"
         )
         

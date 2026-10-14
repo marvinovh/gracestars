@@ -276,7 +276,7 @@ class AdminOrder extends Screen {
       glow: o.problem ? 'rgba(255,69,58,0.2)' : s.glow,
       bBg: o.problem ? 'rgba(255,105,97,0.16)' : s.tint, bFg: o.problem ? '#FF8A84' : s.color, bDot: o.problem ? '#FF453A' : s.color, bText: badge,
       head: 'Заказ #' + o.id + ' · ' + o.pay, big: top ? F.money(o.sum) + ' ₽' : prem ? o.item : F.money(o.stars),
-      forText: (to ? 'для ' + to + ' · ' : '') + F.money(o.sum) + ' ₽',
+      forText: (to ? 'для ' + to + ' · ' : '') + F.money(o.sum) + ' ₽' + (o.bal ? ' (' + F.money(o.bal) + ' ₽ с баланса + ' + F.money(o.invoice) + ' ₽ по счёту)' : ''),
       userHref: 'User.dc.html?id=' + o.uid, initial: F.initial(o.user), user: o.user, uid: o.uid,
       paidLabel: o.paid_at ? 'Оплачен' : 'Создан', paidText: F.time(o.paid_at || o.created) + ' · ' + F.ago(o.paid_at || o.created),
       ...orderProfitVals(o),
