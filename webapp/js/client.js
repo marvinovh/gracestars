@@ -61,7 +61,7 @@ class MainScreen extends Screen {
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
       who: (isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе') + (d.bonus_stars && !prem ? ' · +' + d.bonus_stars + ' ★ бонусом' : ''),
       hasDisc: d.discount > 0 || !!d.cond_discount, discPct: d.discount > 0 ? F.num(d.discount) : (d.cond_discount ? F.num(d.cond_discount.pct) : ''),
-      discBadge: d.discount > 0 ? '−' + F.num(d.discount) + '%' : (d.cond_discount ? '−' + F.num(d.cond_discount.pct) + '% от ' + d.cond_discount.min + ' ★' : ''),
+      discBadge: d.discount > 0 ? '−' + F.num(d.discount) + '%' : (d.cond_discount ? '−' + F.num(d.cond_discount.pct) + '% от ' + d.cond_discount.min + '★' : ''),
       discTitle: d.discount > 0 ? 'скидка' + (d.discount_src ? ' · ' + d.discount_src : '') : (d.cond_discount ? 'на заказ от ' + d.cond_discount.min + ' звёзд' : ''),
       prems, buyText: st.busy ? 'Оформляем…' : 'Купить ' + (prem ? 'Premium ' + prem + ' мес' : F.money(stars) + ' ★'),
       buyOp: st.busy ? '0.7' : '1', total: prem && !PP[prem] ? '…' : F.money(total),

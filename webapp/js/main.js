@@ -172,6 +172,9 @@ function fitText(root) {
     el.style.fontSize = el._fitBase;
     el._fitSet = el.style.fontSize;
     el.style.whiteSpace = 'nowrap';
+    // data-fit-hide: второстепенный текст — если сильно ужимать, лучше спрятать совсем
+    const hide = el.hasAttribute('data-fit-hide');
+    if (hide) el.style.display = '';
     const box = el.closest('[data-fit-box]') || el.parentNode;
     if (!box || !box.clientWidth) return;
     const cs = getComputedStyle(box);
@@ -188,6 +191,7 @@ function fitText(root) {
     const w = Math.max(el.scrollWidth, el.offsetWidth);
     if (room <= 0 || w <= room) return;
     const base = parseFloat(getComputedStyle(el).fontSize);
+    if (hide && room / w < 0.85) { el.style.display = 'none'; return; }
     const min = base * 0.62;
     let fs = Math.max(min, Math.floor(base * room / w * 10) / 10);
     el.style.fontSize = fs + 'px';
