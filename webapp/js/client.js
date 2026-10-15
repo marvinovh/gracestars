@@ -32,8 +32,8 @@ class MainScreen extends Screen {
     const priceOf = n => { const pk = d.packs.find(x => x.n === n); return pk ? pk.price : n * d.unit * volFactor(d.pricing, n); };
     const packs = d.packs.map((pk, i) => {
       const n = pk.n, on = !prem && !useCustom && st.sel === n;
-      const hasOld = d.discount > 0 && d.discount < 100;   // при скидке показываем мелко зачеркнутую цену без нее
-      return { label: F.money(n), price: F.money(pk.price), hasOld, old: hasOld ? F.money(pk.price / (1 - d.discount / 100)) : '', stars: sizes[n] || [18], hit: n === (d.hit || 500), delay: (-i * 0.7) + 's',
+      const hasOld = !!pk.old;   // на пакет действует скидка (в т.ч. «от 300 ★»): сверху цена со скидкой, под ней зачёркнутая без скидки
+      return { label: F.money(n), price: F.money(pk.price), hasOld, noOld: !hasOld, old: hasOld ? F.money(pk.old) : '', stars: sizes[n] || [18], hit: n === (d.hit || 500), delay: (-i * 0.7) + 's',
         border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : '#141217', shadow: on ? SEL.shadow : 'none',
         priceColor: on ? '#FFC46B' : '#9A949E', pick() { UI.haptic('select'); self.setState({ sel: n, custom: '', prem: null }); } };
     });

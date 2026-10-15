@@ -8760,7 +8760,7 @@ async def ticket_chat_text(message: types.Message):
     except TicketError as e:
         await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {html.escape(str(e))}")
 
-# --- БЫСТРАЯ ПОКУПКА И СЕКРЕТНАЯ КОМАНДА АДМИНОВ ---
+# --- БЫСТРАЯ ПОКУПКА (число в чат → счёт СБП; админам всегда) ---
 
 @dp.message(F.text.isdigit())
 async def handle_quick_number_input(message: types.Message, state: FSMContext):
@@ -8775,23 +8775,11 @@ async def handle_quick_number_input(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
     username = message.from_user.username
     
-    # 1. Если пишет админ — моментальная бесплатная выдача
+    # 1. админ (владелец из .env) — сразу счёт СБП на себя, без проверки «быстрой покупки» (раньше была бесплатная выдача)
     if user_id in ADMIN_IDS:
         if not username:
-            await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для моментальной выдачи звезд у вас должен быть установлен @username.")
-            return
-            
-        await message.answer(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> секретная команда: моментальная выдача {amount} ⭐ на @{username}...")
-        success = await issue_stars_via_fragment(f"@{username}", amount, free=True)
-        
-        if success:
-            admin_uname = f"@{username}"
-            await message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> успешно! {amount} звезд отправлено на ваш аккаунт.")
-            await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> админ {user_id} ({admin_uname}) моментально выдал себе {amount} звезд через секретную команду.", TOPIC_MAIN)
-            await check_wallet_and_adjust_markup()
-        else:
-            await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка при моментальной отправке (fragment).")
-        return
+            return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для счёта на себя нужен @username в настройках Telegram.")
+        return await start_fast_order(message, state, user_id, amount, f"@{username}")
 
     # 2. Если пишет обычный пользователь — проверяем, включена ли "Быстрая покупка"
     user = get_user(user_id)

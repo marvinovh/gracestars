@@ -619,7 +619,7 @@ async def main():
         "оповещение о цене": [("c", "price_alert_set", None, USER), ("m", "price_alert_threshold", "1,3", USER)],
         "/lite и /rich": [("m", "cmd_lite", "/lite", USER), ("m", "cmd_rich", "/rich", USER)],
         "быстрый ввод числа клиентом": [("m", "handle_quick_number_input", "100", USER)],
-        "секретная выдача админу": [("m", "handle_quick_number_input", "50", ADMIN)],
+        "число от админа → счёт СБП": [("m", "handle_quick_number_input", "50", ADMIN)],
         "админ: цена конкурента": [("c", "admin_comp_set", "comp_set_0", ADMIN), ("m", "admin_comp_price", "1,45", ADMIN)],
         "админ: настройка MIN_STARS": [("c", "cfg_edit_start", "cfg_edit_MIN_STARS", ADMIN), ("m", "cfg_edit_value", str(bot.MIN_STARS), ADMIN)],
         "админ: наценка по часам": [("c", "cfg_hours_edit", None, ADMIN), ("m", "cfg_hours_value", "18-18 1", ADMIN)],

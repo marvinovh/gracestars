@@ -389,8 +389,9 @@ async def shop(request):
     pp = pricing_params(uid)
     packs = []
     for n in PACKS:
-        price, _, _ = await stars_price(uid, n)
-        packs.append({"n": n, "price": round(price, 2)})
+        price, pd, _ = await stars_price(uid, n)
+        # old — цена пакета без скидки (для зачёркнутой цены в плитке); скидка «от N ⭐» действует только на подходящие пакеты
+        packs.append({"n": n, "price": round(price, 2), "disc": pd, "old": round(price / (1 - pd / 100.0), 2) if 0 < pd < 100 else None})
     prem = []
     for m in B.PREMIUM_MONTHS:
         p = await B.premium_price_rub(m)
