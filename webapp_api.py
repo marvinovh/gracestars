@@ -378,6 +378,12 @@ def hit_pack() -> int:
     _hit_cache["ts"] = time.time()
     return _hit_cache["n"]
 
+def _hit_buyers() -> int:
+    """сколько разных покупателей взяли хитовый пакет за 90 дней (для карточки «хит» на сводке десктопа)"""
+    adm = ",".join(str(int(a)) for a in B.ADMIN_IDS) or "0"
+    r = q1(f"SELECT COUNT(DISTINCT user_id) FROM transactions WHERE stars = ? AND user_id NOT IN ({adm}) AND created_at > ?", (hit_pack(), int(time.time()) - 90 * 86400))
+    return int(r[0]) if r else 0
+
 async def shop(request):
     uid = uid_of(request)
     # главный экран мини-аппа = «купить»: открытие пишем в воронку не чаще раза в 30 мин на человека
@@ -1129,7 +1135,7 @@ async def admin_summary(request):
         days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=sold_all[0], orders_total=sold_all[1],
-        turnover=sold_all[2], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
+        hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
         price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,
@@ -1259,20 +1265,8 @@ async def admin_heatmap(request):
     return ok(days=days, grid=grid, total=sum(map(sum, grid)))
 
 async def admin_hours_suggest(request):
-    """предложение расписания наценки по часам из реальных покупок за 30 дней (мск). сглаживаем соседними часами, чтобы не гнаться за шумом;
-    час, где покупают вдвое чаще среднего, получает +2, где почти не покупают — до −3. применяет админ сам, здесь только расчет"""
-    since = int(time.time()) - 30 * 86400
-    cnt = [0] * 24
-    for (ts,) in qa("SELECT created_at FROM transactions WHERE created_at >= ? AND user_id NOT IN " + B.NOT_ADMIN, (since,)):
-        cnt[datetime.datetime.fromtimestamp(ts, B.MSK).hour] += 1
-    total = sum(cnt)
-    cur = [B.HOUR_MARKUP_ADJ.get(h, 0) for h in range(24)]
-    if total < 100:
-        return ok(enough=False, total=total, need=100, current=cur)
-    sm = [(cnt[h - 1] + 2 * cnt[h] + cnt[(h + 1) % 24]) / 4 for h in range(24)]
-    avg = sum(sm) / 24
-    hours = [max(-3, min(2, round((sm[h] / avg - 1) * 2.5))) for h in range(24)]
-    return ok(enough=True, total=total, hours=hours, current=cur, changed=sum(1 for a, b in zip(hours, cur) if a != b), counts=cnt)
+    """предложение расписания наценки по часам из реальных покупок за 30 дней (расчёт — B.hours_suggest_calc, тот же, что в ночной автонастройке). применяет админ сам"""
+    return ok(auto=B.hours_auto_on(), **B.hours_suggest_calc())
 
 async def admin_funnel_toggle(request):
     on = B._setting("funnel_nudges", "1") == "1"
@@ -1625,7 +1619,8 @@ def user_insights(uid: int, money: bool = True) -> dict:
         st, text = ("active", "активный") if since <= exp * 1.5 + 1 else ("sleep", "засыпает") if since <= exp * 3 + 3 else ("lost", "потерян")
     out["seg"] = {"status": st, "text": text, "avg_check": round(rev / n, 2) if n else 0, "med_days": round(med, 1) if med is not None else None,
                   "since_days": round(since, 1) if since is not None else None,
-                  "next_ts": int(txs[-1][3] + med * 86400) if n >= 3 and med else None}
+                  "next_ts": int(txs[-1][3] + med * 86400) if n >= 3 and med else None,
+                  "overdue_days": round(max(0, now - (txs[-1][3] + med * 86400)) / 86400.0, 1) if n >= 3 and med else None}
 
     # --- прибыль с клиента (как в карточке заказа: цена − себестоимость записи − рефбонус за покупку; плюс бесплатные зачисления ему)
     if money:
@@ -2028,7 +2023,7 @@ async def admin_settings(request):
                ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_CARD_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
     return ok(fields=fields, base=B.get_base_markup(), hours=hours, hours_default=[B.HOUR_MARKUP_ADJ_DEFAULT.get(h, 0) for h in range(24)],
               comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * ton_rub, methods=methods, paused=B.fragment_paused(),
-              low_balance=B.get_low_balance_mode())
+              low_balance=B.get_low_balance_mode(), hours_auto=B.hours_auto_on())
 
 async def admin_settings_save(request):
     d = await body(request)
@@ -2048,6 +2043,9 @@ async def admin_settings_save(request):
             B.set_markup_percent(nb); B.set_saved_markup_percent(nb); changed.append("base")
         except ValueError:
             errors.append("базовая наценка: от 1 до 100")
+    if "hours_auto" in d:
+        B._set_setting("hours_auto", "1" if d["hours_auto"] else "0")
+        changed.append("hours_auto")
     if "hours" in d:
         hs = d["hours"]
         if isinstance(hs, list) and len(hs) == 24 and all(isinstance(x, (int, float)) and -10 <= x <= 10 for x in hs):

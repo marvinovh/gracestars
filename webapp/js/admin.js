@@ -387,7 +387,7 @@ function showUserInsights(u) {
   if (i.n) {
     h += row('Средний чек', F.money0(sg.avg_check) + ' ₽') + row('Последняя покупка', ago(sg.since_days));
     if (sg.med_days != null) h += row('Обычно покупает раз в', sg.med_days < 1 ? 'меньше суток' : F.num(sg.med_days) + ' дн.');
-    if (sg.next_ts) h += row('Ждём следующую примерно', F.dm(sg.next_ts));
+    if (sg.next_ts) h += sg.overdue_days > 0.5 ? row('Должен был купить', F.dm(sg.next_ts) + ' · опаздывает на ' + (sg.overdue_days < 1 ? 'меньше суток' : F.int(sg.overdue_days) + ' дн.'), '#FFC46B') : row('Ждём следующую примерно', F.dm(sg.next_ts));
     if (i.habits.hours) h += row('Любимое время', i.habits.hours);
   }
   if (i.profit) {
@@ -691,6 +691,12 @@ class AdminSettings extends Screen {
     return {
       baseLabel: cfgFmt(d.base) + '%', priceNow: F.num(d.price, 3),
       editBase() { open({ kind: 'base', title: 'Базовая наценка', min: 1, max: 100, step: 0.5, unit: '%', cur: d.base }); },
+      autoText: d.hours_auto ? 'Авто в 00:00: вкл' : 'Авто в 00:00: выкл', autoColor: d.hours_auto ? '#4CE06A' : '#9A949E',
+      async toggleAuto() {
+        const on = !d.hours_auto;
+        if (on && !(await UI.confirm('Каждую ночь в 00:00 по москве расписание наценки по часам будет пересчитываться по покупкам за 30 дней (если их не меньше 100). Ручные правки расписания перезапишутся. Включить?'))) return;
+        try { await saveSettings({ hours_auto: on }); d.hours_auto = on; self.showToast(on ? 'Автонастройка включена' : 'Автонастройка выключена'); self.refresh(); } catch (er) { UI.err(er); }
+      },
       async suggestHours() {
         let r; try { r = await api('/admin/hours_suggest'); } catch (er) { return UI.err(er); }
         if (!r.enough) return UI.toast('мало данных: ' + r.total + ' покупок за 30 дней, нужно ' + r.need, 'err');

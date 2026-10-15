@@ -143,7 +143,7 @@ class DeskDashboard extends Screen {
         { label: 'Продано звёзд', value: F.int(per.stars) + ' ★', sub: 'по ' + F.num(d.price, 3) + ' ₽', subColor: '#9A949E' },
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет', subColor: d.problems.length ? '#FF8A84' : '#4CE06A' },
         { label: 'Пользователи', value: F.int(per.new_users), sub: 'новых · на балансах ' + F.money0(d.balances) + ' ₽', subColor: '#9A949E' },
-        { label: 'Подписка на канал', value: per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—', sub: F.int(per.sub_passed) + ' из ' + F.int(per.sub_total), subColor: '#9A949E' },
+        { label: 'Хитовый пакет', value: F.int(d.hit) + ' ★', sub: d.hit_buyers ? F.int(d.hit_buyers) + ' ' + F.plural(d.hit_buyers, 'покупатель', 'покупателя', 'покупателей') + ' за 90 дней' : 'за 90 дней', subColor: '#9A949E' },
       ],
       hv: st.hv != null && st.hv < n, hvX: n > 1 && st.hv != null ? (st.hv / (n - 1) * 100) + '%' : '0%',
       hvY1: st.hv != null && pts[st.hv] ? (pts[st.hv][1] / 220 * 100) + '%' : '0%', hvY2: st.hv != null && pp[st.hv] ? (pp[st.hv][1] / 220 * 100) + '%' : '0%',
@@ -439,6 +439,12 @@ class DeskSettings extends Screen {
       baseBorder: baseBad ? '#FF6961' : st.base !== snap.base ? 'rgba(255,165,58,0.8)' : 'rgba(255,165,58,0.35)',
       priceNow: F.num(d.price, 3), cost: F.num(d.cost, 4),
       hours, hourLabel: 'Час ' + String(st.hsel).padStart(2, '0') + ':00', hourVal: (hv > 0 ? '+' : hv < 0 ? '−' : '') + Math.abs(hv) + ' п.п.',
+      autoText: d.hours_auto ? 'Авто в 00:00: вкл' : 'Авто в 00:00: выкл', autoColor: d.hours_auto ? '#4CE06A' : '#9A949E',
+      async toggleAuto() {
+        const on = !d.hours_auto;
+        if (on && !(await UI.confirm('Каждую ночь в 00:00 по москве расписание наценки по часам будет пересчитываться по покупкам за 30 дней (если их не меньше 100). Ручные правки расписания перезапишутся. Включить?'))) return;
+        try { await api('/admin/settings', { body: { hours_auto: on } }); d.hours_auto = on; UI.toast(on ? 'автонастройка включена' : 'автонастройка выключена'); App.schedule(); } catch (er) { UI.err(er); }
+      },
       async suggestHours() {
         let r; try { r = await api('/admin/hours_suggest'); } catch (e) { return UI.err(e); }
         if (!r.enough) return UI.toast('мало данных: ' + r.total + ' покупок за 30 дней, нужно ' + r.need, 'err');

@@ -3550,12 +3550,54 @@ async def send_monthly_report(next_run: datetime.datetime):
         return
     await log_to_group(text, TOPIC_MAIN)
 
+def hours_suggest_calc() -> dict:
+    """расписание наценки по часам из реальных покупок за 30 дней (мск, без админов): сглаживаем соседними часами, чтобы не гнаться за шумом;
+    час, где покупают вдвое чаще среднего, получает +2, где почти не покупают — до −3. меньше 100 покупок — enough=False"""
+    since = int(time.time()) - 30 * 86400
+    cnt = [0] * 24
+    for (ts,) in db_query("SELECT created_at FROM transactions WHERE created_at >= ? AND user_id NOT IN " + NOT_ADMIN, (since,), fetchall=True):
+        cnt[datetime.datetime.fromtimestamp(ts, MSK).hour] += 1
+    total = sum(cnt)
+    cur = [HOUR_MARKUP_ADJ.get(h, 0) for h in range(24)]
+    if total < 100:
+        return {"enough": False, "total": total, "need": 100, "current": cur}
+    sm = [(cnt[h - 1] + 2 * cnt[h] + cnt[(h + 1) % 24]) / 4 for h in range(24)]
+    avg = sum(sm) / 24
+    hours = [max(-3, min(2, round((sm[h] / avg - 1) * 2.5))) for h in range(24)]
+    return {"enough": True, "total": total, "hours": hours, "current": cur, "changed": sum(1 for a, b in zip(hours, cur) if a != b), "counts": cnt}
+
+def hours_auto_on() -> bool:
+    return _setting("hours_auto", "1") != "0"
+
+async def hours_auto_apply():
+    """00:00 мск: расписание наценки по часам пересчитывается по статистике покупок за 30 дней (выключатель settings.hours_auto, по умолчанию вкл).
+    мало данных (<100 покупок) — ничего не меняет; каждое изменение — строка в инфо"""
+    if not hours_auto_on():
+        return
+    r = hours_suggest_calc()
+    if not r["enough"]:
+        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> автонаценка по часам: мало данных ({r['total']} покупок за 30 дней, нужно {r['need']}) — расписание не менялось", TOPIC_MAIN)
+        return
+    if not r["changed"]:
+        return
+    old = r["current"]
+    HOUR_MARKUP_ADJ.clear(); HOUR_MARKUP_ADJ.update({h: int(x) for h, x in enumerate(r["hours"]) if int(x)})
+    _set_setting(_cfg_key("HOUR_MARKUP_ADJ"), json.dumps({str(h): x for h, x in HOUR_MARKUP_ADJ.items()}))
+    _unit_price_cache["ts"] = 0.0
+    fmt = lambda v: f"{v:+d}" if v else "0"
+    lines = ", ".join(f"{h:02d}:00 {fmt(old[h])}→{fmt(r['hours'][h])}" for h in range(24) if old[h] != r["hours"][h])
+    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> автонаценка по часам по {r['total']} покупкам за 30 дней: изменилось {r['changed']} ч — {lines}", TOPIC_MAIN)
+
 async def daily_stats_scheduler():
     while True:
         now_msk = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=3)))
         next_run = now_msk.replace(hour=0, minute=0, second=0, microsecond=0)
         if now_msk >= next_run: next_run += datetime.timedelta(days=1)
         await asyncio.sleep((next_run - now_msk).total_seconds())
+        try:
+            await hours_auto_apply()   # до отчёта: в отчёте и дальше уже новое расписание
+        except Exception as e:
+            logging.error(f"daily_stats_scheduler: автонаценка по часам: {e}")
         try:
             await send_daily_report()
         except Exception as e:
