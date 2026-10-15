@@ -371,6 +371,8 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_notified INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN discount_notified INTEGER DEFAULT 0")   # discount_expires, о котором уже напомнили
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN last_roulette_spin INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN fast_buy INTEGER DEFAULT 0")
@@ -4099,6 +4101,42 @@ async def roulette_ready_scheduler():
         except Exception as e:
             logging.error(f"roulette_ready_scheduler: {e}")
         await asyncio.sleep(300)
+
+DISCOUNT_WARN_HOURS = 6              # за сколько часов до сгорания напоминаем о скидке
+DISCOUNT_WARN_MIN_LEFT = 3600        # меньше часа до конца — уже не напоминаем (не успеет)
+DISCOUNT_WARN_HOURS_OK = range(10, 23)   # напоминаем только днём по мск
+
+def _msk_when(ts: int) -> str:
+    now = datetime.datetime.now(MSK); dt = datetime.datetime.fromtimestamp(ts, MSK)
+    day = "сегодня" if dt.date() == now.date() else "завтра" if dt.date() == (now + datetime.timedelta(days=1)).date() else dt.strftime("%d.%m")
+    return f"{day} в {dt.strftime('%H:%M')}"
+
+async def discount_expiry_scheduler():
+    """напоминание «скидка сгорает»: у скидки из рулетки/серии срок 3 дня и многие её теряют. за DISCOUNT_WARN_HOURS часов до конца одно сообщение
+    с кнопкой «купить» (users.discount_notified = срок, о котором уже напомнили). скидки на 2 часа не трогаем, заблокированным не шлём"""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            now = int(time.time())
+            if datetime.datetime.now(MSK).hour in DISCOUNT_WARN_HOURS_OK:
+                rows = db_query("SELECT user_id, discount, discount_expires, COALESCE(discount_src, '') FROM users WHERE discount > 0 AND discount_expires IS NOT NULL "
+                                "AND discount_expires BETWEEN ? AND ? AND COALESCE(discount_notified, 0) != discount_expires LIMIT 30",
+                                (now + DISCOUNT_WARN_MIN_LEFT, now + DISCOUNT_WARN_HOURS * 3600), fetchall=True)
+                kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("купить со скидкой", "buy", "buy_menu", "5323490746530050167")]])
+                for uid, pct, exp, src in rows:
+                    db_query("UPDATE users SET discount_notified = ? WHERE user_id = ?", (exp, uid), commit=True)
+                    if f"{DISC_FAST_HOURS} ч" in src or block_reason(uid) is not None:
+                        continue
+                    mn = discount_min_of(src)
+                    try:
+                        await bot.send_message(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скидка {pct:g}%{f' на заказ от {mn} ⭐' if mn else ''} скоро сгорит</b>\n\n"
+                                                    f"она действует до {_msk_when(exp)} — потом пропадёт. успейте купить звезды по сниженной цене.", reply_markup=kb)
+                    except Exception as e:
+                        logging.info(f"discount notify {uid}: {e}")
+                    await asyncio.sleep(0.05)
+        except Exception as e:
+            logging.error(f"discount_expiry_scheduler: {e}")
+        await asyncio.sleep(600)
 
 # --- автопродолжение после подписки на канал: бот сам видит подписку и продолжает с того же места ---
 
@@ -9211,6 +9249,7 @@ async def main():
     asyncio.create_task(flash_sale_scheduler())
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
+    asyncio.create_task(discount_expiry_scheduler())
     asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())

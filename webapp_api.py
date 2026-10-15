@@ -384,6 +384,43 @@ def _hit_buyers() -> int:
     r = q1(f"SELECT COUNT(DISTINCT user_id) FROM transactions WHERE stars = ? AND user_id NOT IN ({adm}) AND created_at > ?", (hit_pack(), int(time.time()) - 90 * 86400))
     return int(r[0]) if r else 0
 
+async def _again_and_recents(uid: int, username):
+    """«как обычно» — последняя покупка одним тапом (звёзды или premium, себе или в подарок, цена на сегодня) и недавние получатели-друзья"""
+    own = ("@" + username).lower() if username else None
+    last = q1("SELECT stars, COALESCE(premium_months, 0), recipient FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+    again = None
+    if last:
+        stars, pm, recip = last
+        other = bool(recip) and str(recip).lower() != own
+        to = str(recip).lstrip("@") if other else "self"
+        if pm:
+            price = await B.premium_price_rub(pm)
+            if price:
+                again = {"kind": "premium", "months": pm, "to": to, "price": round(price, 2), "item": f"premium {pm} мес"}
+        elif B.MIN_STARS <= (stars or 0) <= B.MAX_STARS:
+            price, _, _ = await stars_price(uid, int(stars))
+            again = {"kind": "stars", "amount": int(stars), "to": to, "price": round(price, 2), "item": f"{int(stars):,} ★".replace(",", " ")}
+        if again:
+            again["who"] = ("в подарок @" + to) if other else "себе"
+    rows = qa("SELECT recipient FROM transactions WHERE user_id = ? AND recipient IS NOT NULL AND recipient != '' GROUP BY LOWER(recipient) ORDER BY MAX(id) DESC LIMIT 12", (uid,))
+    recents = [str(r[0]).lstrip("@") for r in rows if str(r[0]).lower() != own][:5]
+    return again, recents
+
+async def saved_with_grace(uid: int) -> dict:
+    """сколько клиент сэкономил у нас: скидки (точно, по записям продаж) + разница с конкурентами (оценка: сегодняшние цены конкурентов к нашей базовой цене на 500 ★, применённая к его покупкам звёзд по цене без скидки)"""
+    rows = qa("SELECT amount_rub, COALESCE(discount_pct, 0), COALESCE(premium_months, 0), stars FROM transactions WHERE user_id = ?", (uid,))
+    disc = sum(a / (1 - d / 100.0) - a for a, d, pm, st in rows if 0 < d < 100)
+    list_rev = sum((a / (1 - d / 100.0) if 0 < d < 100 else a) for a, d, pm, st in rows if not pm and (st or 0) > 0)
+    now = time.time()
+    comp = sorted(float(a["price"]) for h, a in B.load_auto_prices().items() if h in B.COMPETITORS and h not in B.COMP_PAUSED and a.get("price") and now - a.get("ts", 0) < B.COMP_AUTO_FRESH_SEC)
+    market = 0.0
+    if comp and list_rev:
+        med = comp[len(comp) // 2]
+        ours = await B.get_unit_price() * B.volume_factor(500)
+        if ours > 0 and med > ours:
+            market = list_rev * (med / ours - 1)
+    return {"disc": round(disc, 2), "market": round(market, 2), "total": round(disc + market, 2), "n": len(rows)}
+
 async def shop(request):
     uid = uid_of(request)
     # главный экран мини-аппа = «купить»: открытие пишем в воронку не чаще раза в 30 мин на человека
@@ -406,7 +443,8 @@ async def shop(request):
     row = B.get_user(uid)
     ppct, psrc = B.personal_discount_info(uid)
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
-    return ok(unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    again, recents = await _again_and_recents(uid, request["user"].get("username"))
+    return ok(again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -810,7 +848,7 @@ async def profile(request):
     streak = B.current_streak(uid)
     ub = B.get_user(uid)
     al = B.get_price_alert(uid)
-    return ok(fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
+    return ok(saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
               min_topup=B.MIN_TOPUP, max_topup=B.MAX_TOPUP, first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)

@@ -54,6 +54,19 @@ class MainScreen extends Screen {
       packs, custom: st.custom,
       customBorder: useCustom ? SEL.border : 'rgba(255,255,255,0.07)',
       onCustom(e) { self.setState({ custom: e.target.value.replace(/[^\d ]/g, ''), prem: null }); },
+      hasRecents: !!(d.recents && d.recents.length), recents: (d.recents || []).map(n => { const on = n.toLowerCase() === u.toLowerCase(); return { name: n, border: on ? 'rgba(255,165,58,0.8)' : 'rgba(255,255,255,0.08)', bg: on ? 'rgba(255,140,39,0.16)' : '#141217', fg: on ? '#FFC46B' : '#C9C3CC', pick() { UI.haptic('select'); self.setState({ username: n }); } }; }),
+      hasAgain: !!d.again, againOp: st.busy ? '0.6' : '1',
+      againText: d.again ? d.again.item + ' · ' + d.again.who : '', againPrice: d.again ? F.money(d.again.price) : '',
+      async again() {
+        const a = d.again; if (!a || st.busy) return;
+        if (d.paused) return UI.toast('продажи временно на паузе — fragment недоступен', 'err');
+        UI.haptic('medium'); self.setState({ busy: true });
+        try {
+          const q = await api('/checkout', { body: a.kind === 'premium' ? { kind: 'premium', months: a.months, to: a.to } : { kind: 'stars', amount: a.amount, to: a.to } });
+          App.go('Checkout', { quote: q });
+        } catch (e) { UI.err(e); }
+        if (self.alive) self.setState({ busy: false });
+      },
       isOther, username: st.username,
       onUser(e) { self.setState({ username: e.target.value.replace(/\s/g, '') }); },
       toSelf() { UI.haptic('select'); self.setState({ to: 'self' }); },
@@ -330,6 +343,7 @@ class ProfileScreen extends Screen {
       }),
       achDone: (d.achievements || []).filter(a => a.claimed).length + ' / ' + (d.achievements || []).length,
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
+      hasSaved: !!(d.saved && d.saved.total >= 1), savedTotal: d.saved ? F.money0(d.saved.total) : '', savedDisc: d.saved && d.saved.disc >= 1 ? F.money0(d.saved.disc) : '', savedMarket: d.saved && d.saved.market >= 1 ? F.money0(d.saved.market) : '',
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
       orders, noOrders: !orders.length, ordersCount: d.orders.length + ' ' + F.plural(d.orders.length, 'заказ', 'заказа', 'заказов'),
