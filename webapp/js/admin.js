@@ -368,6 +368,68 @@ function showUserRisk(u, reload) {
     });
   } });
 }
+// шторка «аналитика клиента»: прибыль, статус и ритм, оценки, воронка, привычки, что выдавали (общая для мини-аппа и десктопа)
+const INS_ST = { active: ['#4CE06A', 'rgba(50,215,75,0.14)'], new: ['#FFC46B', 'rgba(255,140,39,0.16)'], sleep: ['#FFC46B', 'rgba(255,140,39,0.16)'], lost: ['#FF8A84', 'rgba(255,105,97,0.14)'], none: ['#C9C3CC', '#141217'] };
+function insHead(u) {
+  const i = u.ins; if (!i) return { insText: 'Аналитика', insBg: '#141217', insFg: '#FFFFFF' };
+  const c = INS_ST[i.seg.status] || INS_ST.none;
+  return { insText: 'Аналитика · ' + i.seg.text + (i.profit ? ' · прибыль ' + (i.profit.profit > 0 ? '+' : '') + F.money0(i.profit.profit) + ' ₽' : ''), insBg: c[1], insFg: c[0] };
+}
+function showUserInsights(u) {
+  const i = u.ins; if (!i) return;
+  const sec = t => `<div style="font-size:12px;font-weight:700;color:#9A949E;margin:16px 0 6px">${F.esc(t)}</div>`;
+  const row = (a, b, c) => `<div style="display:flex;align-items:baseline;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0;color:#C9C3CC">${a}</span><span style="flex:none;max-width:60%;text-align:right;font-weight:700;color:${c || '#FFFFFF'}">${b}</span></div>`;
+  const note = t => `<div style="color:#9A949E;font-size:14px;padding:6px 2px">${F.esc(t)}</div>`;
+  const ago = d => d == null ? '—' : d < 1 ? 'сегодня' : F.int(d) + ' дн. назад';
+  const sg = i.seg, c = INS_ST[sg.status] || INS_ST.none;
+  let h = `<div style="padding-bottom:6px">`;
+  h += sec('Статус') + row('Сейчас', F.esc(sg.text), c[0]);
+  if (i.n) {
+    h += row('Средний чек', F.money0(sg.avg_check) + ' ₽') + row('Последняя покупка', ago(sg.since_days));
+    if (sg.med_days != null) h += row('Обычно покупает раз в', sg.med_days < 1 ? 'меньше суток' : F.num(sg.med_days) + ' дн.');
+    if (sg.next_ts) h += row('Ждём следующую примерно', F.dm(sg.next_ts));
+    if (i.habits.hours) h += row('Любимое время', i.habits.hours);
+  }
+  if (i.profit) {
+    const p = i.profit;
+    h += sec('Прибыль с клиента') + row('Чистая прибыль', (p.profit > 0 ? '+' : '') + F.money(p.profit) + ' ₽ · ' + F.num(p.margin) + '%', p.profit < 0 ? '#FF8A84' : '#4CE06A')
+      + row('Выручка', F.money(p.rev) + ' ₽') + row('Себестоимость звёзд', '−' + F.money(p.cost) + ' ₽') + row('Рефбонусы с его покупок', '−' + F.money(p.ref) + ' ₽');
+    if (p.free) h += row('Бесплатно начислено ему', '−' + F.money(p.free) + ' ₽');
+    if (p.neg) h += row('Убыточных покупок', p.neg + ' из ' + i.n, '#FF8A84');
+    if (p.unknown) h += note('у ' + p.unknown + ' старых покупок нет записи себестоимости — они не входят в прибыль');
+  }
+  const r = i.reviews;
+  h += sec('Оценки и отзывы');
+  if (r.n) {
+    h += row('Средняя оценка', '★ ' + F.num(r.avg) + ' · ' + r.n + ' из ' + r.asked + ' спрошенных', r.avg <= 3 ? '#FF8A84' : '#FFC46B');
+    h += r.last.map(x => row(F.time(x.ts) + (x.text ? '<br><span data-raw style="color:#FFFFFF;font-weight:400">' + F.esc(x.text) + '</span>' : ''), '★'.repeat(x.rating) + '☆'.repeat(5 - x.rating), x.rating <= 3 ? '#FF8A84' : '#FFC46B')).join('');
+  } else h += note(r.asked ? 'спрашивали ' + r.asked + ' раз, не ответил' : 'не спрашивали');
+  const f = i.funnel;
+  h += sec('Воронка');
+  h += row('Счетов выставлено · оплачено', f.invoices + ' · ' + f.paid, f.invoices > f.paid ? '#FFC46B' : '#FFFFFF');
+  if (f.stop) h += row('Последнее действие', F.esc(f.stop) + '<br><span style="color:#9A949E;font-weight:400;font-size:12px">' + F.time(f.stop_ts) + '</span>');
+  h += f.unpaid.map(x => row('Неоплаченный счёт #' + x.id + '<br><span style="color:#9A949E;font-size:12px">' + F.esc(x.item) + ' · ' + F.time(x.ts) + '</span>', F.money(x.sum) + ' ₽ ' + (x.open ? '· ждёт' : '· истёк'), x.open ? '#FFC46B' : '#9A949E')).join('');
+  if (f.nudges.length) h += f.nudges.map(x => row('Напоминание: ' + F.esc(x.name) + '<br><span style="color:#9A949E;font-size:12px">' + F.time(x.ts) + '</span>', x.bought ? 'купил' : 'не купил', x.bought ? '#4CE06A' : '#9A949E')).join('');
+  if (f.events.length) h += sec('Последние шаги') + f.events.map(e => row(F.esc(e.name) + (e.app ? ' <span style="color:#9A949E">· мини-апп</span>' : ''), F.time(e.ts), '#C9C3CC')).join('');
+  const b = i.habits;
+  h += sec('Привычки');
+  if (i.n) {
+    h += row('Как платит', b.pay.map(x => F.esc(x.name) + ' ×' + x.n).join(', ') || '—');
+    if (b.app + b.bot) h += row('Где покупает', 'бот ' + b.bot + ' · мини-апп ' + b.app);
+    if (b.packs.length) h += row('Любимые пакеты', b.packs.map(x => F.int(x.stars) + ' ★ ×' + x.n).join(', '));
+    h += row('Кому покупает', 'себе ' + b.self + ' · другим ' + b.other + (b.others_uniq ? ' (' + b.others_uniq + ' чел.)' : ''));
+    if (b.premium) h += row('Premium', b.premium + ' раз');
+  } else h += note('покупок нет');
+  const g = i.given;
+  h += sec('Что ему выдавали');
+  h += row('Рулетка', g.spins_all ? g.spins_all + ' спинов' : 'не крутил');
+  h += g.spins.map(x => row(F.esc(x.name), F.dm(x.ts), '#C9C3CC')).join('');
+  if (g.disc_n) h += row('Покупок со скидкой', g.disc_n + ' · сэкономил ≈ ' + F.money0(g.saved) + ' ₽');
+  if (g.bonus_stars) h += row('Бонусных звёзд получил', '+' + F.int(g.bonus_stars) + ' ★');
+  h += row('Достижения', g.ach.length + ' из ' + g.ach_total + (g.ach.length ? ' · ' + F.esc(g.ach.join(', ')) : ''));
+  h += g.free.map(x => row('Начислено на баланс · ' + F.esc(x.name), '+' + F.money(x.sum) + ' ₽ (' + x.n + ')', '#4CE06A')).join('');
+  UI.sheet({ title: 'Аналитика · ' + u.name, html: h + '</div>' });
+}
 function userCardActions(self, u, reload) {
   const rk = u.risk || { level: 'none', score: 0, holds: [], reasons: [] };
   return {
@@ -375,6 +437,8 @@ function userCardActions(self, u, reload) {
     riskBg: rk.level === 'high' ? 'rgba(255,105,97,0.14)' : rk.level === 'mid' || rk.holds.length ? 'rgba(255,140,39,0.16)' : '#141217',
     riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
     showRisk() { showUserRisk(u, reload); },
+    showIns() { showUserInsights(u); },
+    ...insHead(u),
     canManage: can('clients_manage'), canDanger: can('danger'), canRole: can('roles') && !u.is_admin && G.me && Number(G.me.id) !== Number(u.id),
     roleBtn: 'Роль в сервисе: ' + (u.role_name || 'нет'),
     async openRole() {

@@ -1594,6 +1594,117 @@ async def admin_team(request):
     roles = [{"key": k, "name": B.ROLES[k][0], "desc": B.ROLES[k][1], "perms": [B.PERMS[p] for p in B.ROLES[k][2]]} for k in ("owner",) + B.ASSIGNABLE_ROLES]
     return ok(team=team, roles=roles)
 
+# ---------------------------------------------------------------- аналитика клиента (шторка «аналитика» в карточке)
+
+INS_STEPS = {"start": "запустил бота", "buy_open": "открыл «купить»", "amount": "выбрал количество", "recipient": "выбрал получателя", "pay_method": "выбрал способ оплаты",
+             "invoice": "получил счёт", "paid": "оплатил", "delivered": "получил звёзды", "sub_gate": "уткнулся в подписку на канал", "sub_pass": "подписался на канал",
+             "premium_open": "открыл premium", "premium_pay": "выбрал оплату premium", "premium_invoice": "получил счёт на premium", "premium_delivered": "получил premium"}
+INS_NUDGES = {"cart": "брошенная корзина", "invoice": "неоплаченный счёт", "idle": "ничего не открыл"}
+INS_FREE = {"reward": "награды", "promo": "промокоды", "admin": "от админов"}
+
+def user_insights(uid: int, money: bool = True) -> dict:
+    """сводка по клиенту для админа: прибыль, статус и ритм покупок, оценки, воронка, привычки, что выдавали. money=False — без финансов (нет права «stats»)"""
+    now = int(time.time())
+    u = q1("SELECT username, created_at FROM users WHERE user_id = ?", (uid,)) or (None, 0)
+    own = ("@" + u[0]).lower() if u[0] else None
+    txs = qa("SELECT id, amount_rub, stars, created_at, recipient, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), COALESCE(discount_pct, 0) FROM transactions WHERE user_id = ? ORDER BY created_at", (uid,))
+    n = len(txs)
+    rev = sum(t[1] for t in txs)
+    out = {"n": n}
+
+    # --- статус и ритм покупок
+    gaps = [(txs[i][3] - txs[i - 1][3]) / 86400.0 for i in range(1, n)]
+    med = sorted(gaps)[len(gaps) // 2] if gaps else None
+    since = (now - txs[-1][3]) / 86400.0 if n else None
+    if not n:
+        st, text = "none", "не покупал" + (f" · с нами {int((now - (u[1] or now)) / 86400)} дн." if u[1] else "")
+    elif n == 1:
+        st, text = ("new", "новичок · одна покупка") if since <= 14 else ("lost", "купил один раз и пропал")
+    else:
+        exp = max(med, 1.0)
+        st, text = ("active", "активный") if since <= exp * 1.5 + 1 else ("sleep", "засыпает") if since <= exp * 3 + 3 else ("lost", "потерян")
+    out["seg"] = {"status": st, "text": text, "avg_check": round(rev / n, 2) if n else 0, "med_days": round(med, 1) if med is not None else None,
+                  "since_days": round(since, 1) if since is not None else None,
+                  "next_ts": int(txs[-1][3] + med * 86400) if n >= 3 and med else None}
+
+    # --- прибыль с клиента (как в карточке заказа: цена − себестоимость записи − рефбонус за покупку; плюс бесплатные зачисления ему)
+    if money:
+        cost = bonus = 0.0; unknown = neg = 0; rev_known = 0.0
+        for tid, amt, stars, ts, recip, pm, bn, dp in txs:
+            c = B.tx_real_cost(stars, pm, bn, ts)
+            rb = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
+            bonus += rb
+            if c is None:
+                unknown += 1; continue
+            cost += c; rev_known += amt
+            if amt - c - rb < 0: neg += 1
+        free = [(r[0], r[1]) for r in qa("SELECT reason, COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin') GROUP BY reason", (uid,))]
+        free_sum = sum(x[1] for x in free)
+        profit = rev_known - cost - bonus - free_sum
+        out["profit"] = {"profit": round(profit, 2), "rev": round(rev, 2), "cost": round(cost, 2), "ref": round(bonus, 2), "free": round(free_sum, 2),
+                         "free_parts": [{"name": INS_FREE.get(k, k), "sum": round(v, 2)} for k, v in free], "neg": neg, "unknown": unknown,
+                         "margin": round(profit / rev_known * 100, 1) if rev_known else 0}
+
+    # --- оценки
+    ra = q1("SELECT COUNT(*), COALESCE(AVG(rating), 0) FROM reviews WHERE user_id = ? AND rating IS NOT NULL", (uid,))
+    asked = q1("SELECT COUNT(*) FROM reviews WHERE user_id = ?", (uid,))[0]
+    out["reviews"] = {"n": ra[0], "avg": round(ra[1], 2) if ra[0] else None, "asked": asked,
+                      "last": [{"rating": r[0], "text": r[1] or "", "ts": r[2]} for r in qa("SELECT rating, text, COALESCE(rated_at, created_at) FROM reviews WHERE user_id = ? AND rating IS NOT NULL ORDER BY COALESCE(rated_at, created_at) DESC LIMIT 4", (uid,))]}
+
+    # --- воронка: где остановился, неоплаченные счета, напоминания
+    evs = qa("SELECT step, ts, via FROM events WHERE user_id = ? ORDER BY ts DESC LIMIT 8", (uid,))
+    unpaid = qa("SELECT id, amount_rub + COALESCE(balance_part, 0), stars, pay_type, created_at FROM orders WHERE user_id = ? AND status = 'pending' AND pay_type != 'topup' ORDER BY created_at DESC LIMIT 5", (uid,))
+    inv_all, inv_paid = q1("SELECT COUNT(*), COALESCE(SUM(status = 'paid'), 0) FROM orders WHERE user_id = ? AND pay_type != 'topup'", (uid,))
+    nudges = []
+    for kind, ts in qa("SELECT kind, ts FROM funnel_nudges WHERE user_id = ? ORDER BY ts DESC LIMIT 4", (uid,)):
+        bought = q1("SELECT COUNT(*) FROM transactions WHERE user_id = ? AND created_at BETWEEN ? AND ?", (uid, ts, ts + 48 * 3600))[0]
+        nudges.append({"name": INS_NUDGES.get(kind, kind), "ts": ts, "bought": bool(bought)})
+    last = evs[0] if evs else None
+    out["funnel"] = {
+        "events": [{"name": INS_STEPS.get(e[0], e[0]), "ts": e[1], "app": e[2] == "miniapp"} for e in evs],
+        "stop": None if not last else ("дошёл до конца" if last[0] in ("delivered", "premium_delivered") else INS_STEPS.get(last[0], last[0])),
+        "stop_ts": last[1] if last else None, "invoices": inv_all, "paid": int(inv_paid or 0),
+        "unpaid": [{"id": r[0], "sum": round(r[1], 2), "item": (f"premium {r[2]} мес" if r[3] == "premium" else f"{r[2]} ★"), "ts": r[4], "open": now - r[4] < 3600} for r in unpaid],
+        "nudges": nudges}
+
+    # --- привычки
+    paid = qa("SELECT payment_id, COALESCE(pay_method, ''), via FROM orders WHERE user_id = ? AND status = 'paid' AND pay_type != 'topup'", (uid,))
+    pm_cnt = {}
+    for pid, pm, via in paid:
+        k = _pay_name(pid, pm); pm_cnt[k] = pm_cnt.get(k, 0) + 1
+    if n > len(paid):
+        pm_cnt["Баланс"] = pm_cnt.get("Баланс", 0) + (n - len(paid))
+    packs = {}
+    for t in txs:
+        if not t[5]:
+            packs[t[2]] = packs.get(t[2], 0) + 1
+    selfn = sum(1 for t in txs if own and str(t[4] or "").lower() == own)
+    others = {str(t[4]).lower() for t in txs if t[4] and not (own and str(t[4]).lower() == own)}
+    hours = [0] * 24
+    for t in txs:
+        hours[int(((t[3] + 3 * 3600) % 86400) // 3600)] += 1
+    best = max(range(24), key=lambda h: hours[h] + hours[(h + 1) % 24] + hours[(h + 2) % 24]) if n >= 3 else None
+    out["habits"] = {
+        "pay": [{"name": k, "n": v} for k, v in sorted(pm_cnt.items(), key=lambda x: -x[1])],
+        "app": sum(1 for r in paid if r[2] == "miniapp"), "bot": sum(1 for r in paid if r[2] != "miniapp"),
+        "packs": [{"stars": k, "n": v} for k, v in sorted(packs.items(), key=lambda x: (-x[1], -x[0]))[:3]],
+        "self": selfn, "other": n - selfn, "others_uniq": len(others), "premium": sum(1 for t in txs if t[5]),
+        "hours": f"{best:02d}–{(best + 3) % 24:02d} мск" if best is not None else None}
+
+    # --- что выдавали
+    spins = qa("SELECT prize_type, prize_val, created_at FROM roulette_history WHERE user_id = ? ORDER BY created_at DESC LIMIT 8", (uid,))
+    sp_all = q1("SELECT COUNT(*) FROM roulette_history WHERE user_id = ?", (uid,))[0]
+    disc = [t for t in txs if t[7] > 0]
+    saved = sum(t[1] / (1 - t[7] / 100.0) - t[1] for t in disc if t[7] < 100)
+    ach = [r[0] for r in qa("SELECT key FROM user_achievements WHERE user_id = ?", (uid,))]
+    titles = {a["key"]: a["title"] for a in ACHIEVEMENTS}
+    out["given"] = {
+        "spins_all": sp_all, "spins": [{"name": B.prize_name(r[0], r[1]), "ts": r[2]} for r in spins],
+        "disc_n": len(disc), "saved": round(saved, 2), "bonus_stars": sum(t[6] for t in txs),
+        "ach": [titles.get(k, k) for k in ach], "ach_total": len(ACHIEVEMENTS),
+        "free": [{"name": INS_FREE.get(r[0], r[0]), "sum": round(r[1], 2), "n": r[2]} for r in qa("SELECT reason, COALESCE(SUM(delta), 0), COUNT(*) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin') GROUP BY reason", (uid,))]}
+    return out
+
 async def admin_user(request):
     uid = int(request.match_info["uid"])
     u = q1("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, COALESCE(source, '') FROM users WHERE user_id = ?", (uid,))
@@ -1617,7 +1728,7 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
+              ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
