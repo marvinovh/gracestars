@@ -3436,11 +3436,9 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     won = {t: n for t, n in spins}
 
     L = [f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>отчет за {title_dt.strftime('%d.%m.%Y')}</b>\n"]
-    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>{_delta(rev, prev_rev)}" + (f" (из них с баланса {_rub(bal_rub)})" if bal_rub > 0 else ""))
-    dp = _delta(profit, prev_profit).strip(" ()")
-    L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>" + (f" ({', '.join(x for x in ([f'маржа {profit / rev * 100:.1f}%'] if rev else []) + ([dp] if dp else []))})" if (rev or dp) else ""))
-    if ref_exp > 0.005 or abs(free_exp) > 0.005:
-        L.append(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(free_exp)}" if abs(free_exp) > 0.005 else ""))
+    L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>")
+    # 15.10.2026 по просьбе владельца убраны: динамика к пред. дню, «из них с баланса», маржа, строка «на бонусы», оценки за день и блок «сейчас»
+    L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
     L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
     if prem_rows:
@@ -3449,28 +3447,8 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
 
     L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
     L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
-    r_n, r_avg = q("SELECT COUNT(*), COALESCE(AVG(rating), 0) FROM reviews WHERE rating IS NOT NULL AND rated_at >= ? AND rated_at < ? AND user_id NOT IN " + NOT_ADMIN, (start_ts, end_ts))
-    if r_n:
-        t_avg, t_n = reviews_summary()
-        L.append(f"оценок за день: {r_n}, средняя {r_avg:.1f} · всего ★ {t_avg:.1f} ({t_n})".replace(".", ","))
     L.extend(referral_day_lines(start_ts, end_ts))
 
-    # состояние бота
-    L.append(f"\n<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>сейчас</b>")
-    try: unit = await get_unit_price() * volume_factor(500)
-    except Exception: unit = 0
-    L.append(f"цена {unit:.2f} ₽/⭐ · база {get_base_markup():g}% · курс TON {float(_setting('last_ton_rub', 0) or 0):.1f} ₽")
-    wal = float(_setting("last_wallet_ton", 0) or 0)
-    L.append(f"кошелек: {wal:.2f} TON, запас {runway_text(wal)}")
-    res, err = await tg_api("getMyStarBalance", {})
-    if res is not None and not err:
-        L.append(f"звезды на боте: {int(res.get('amount', 0))} ⭐")
-    now = int(time.time())
-    comp = [(h, a["price"]) for h, a in load_auto_prices().items() if a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC]
-    if comp and unit:
-        h, p = min(comp, key=lambda x: x[1])
-        diff = (unit - p) / p * 100
-        L.append(f"самый дешевый конкурент: {html.escape(h)} {p:.2f} ₽ — мы {'дороже' if diff > 0 else 'дешевле'} на {abs(diff):.1f}%")
     return "\n".join(L)
 
 async def send_daily_report():
@@ -5783,7 +5761,7 @@ async def ref_hold_action(callback: types.CallbackQuery):
 # --- конкуренты (цены: автоматически из scraper-контейнера, запасной вариант — вручную) ---
 
 COMPETITORS = ["@lamestarsbot", "@coltmarketbot", "@stars901_bot", "@npmpy_bot", "@FishStarsBot", "@starsovbot"]
-COMP_PAUSED = {"@lamestarsbot": "убрали оплату через СБП (12.10.2026), осталась только крипта"}   # парсинг на паузе: в сравнение цен и алерты не идут (то же в scraper/run.py PAUSED)
+COMP_PAUSED = {}   # lame с 15.10.2026 снова в сравнении — по цене оплаты криптой (СБП у них нет)   # парсинг на паузе: в сравнение цен и алерты не идут (то же в scraper/run.py PAUSED)
 COMP_AUTO_FILE = "/comp_prices/prices.json"
 COMP_AUTO_FRESH_SEC = 12 * 3600
 

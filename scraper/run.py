@@ -26,12 +26,12 @@ def parse_fish(t):   # кнопка «Pay 749.45 RUB»
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
 def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
     return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
-def parse_lame(t):   # с 09.10 ссылка «Оплатить» после «Создать заказ!» не приходит — цена с карточки «Проверь заказ перед оплатой»: «Стоимость — 732.95 ₽» (= сумма на странице оплаты)
-    for pat in (r"Стоимость\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽"):
+def parse_lame(t):   # с 15.10 СБП у них нет — цена с кнопки «Криптовалюта — 719.25 ₽» на экране выбора оплаты (заказ не создается). раньше: с 09.10 ссылка «Оплатить» после «Создать заказ!» не приходит — цена с карточки «Проверь заказ перед оплатой»: «Стоимость — 732.95 ₽» (= сумма на странице оплаты)
+    for pat in (r"Криптовалюта\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Стоимость\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽"):
         if re.search(pat, t):
             return last_num(pat, t)
     raise ValueError("сумма не найдена: " + re.sub(r"\s+", " ", t)[-160:])
-def parse_starsov(t):   # «SPB #2» → card.valtor.me: «Сумма платежа: 812,00 RUB»; при ошибке страницы — «Заказ # 12239667 812,00 RUB»; старый pally — «К оплате: 812 ₽»
+def parse_starsov(t):   # с 15.10 «SPB #2» нет, «SPB #1» → pally.info «К оплате: 812,00 ₽»; раньше «SPB #2» → card.valtor.me: «Сумма платежа: 812,00 RUB»; при ошибке страницы — «Заказ # 12239667 812,00 RUB»; старый pally — «К оплате: 812 ₽»
     for pat in (r"Сумма платежа:\s*([\d\s.,]+)\s*RUB", r"К оплате:\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
         if re.search(pat, t):
             return last_num(pat, t)
@@ -40,9 +40,9 @@ def parse_starsov(t):   # «SPB #2» → card.valtor.me: «Сумма плате
 BOTS = {
     "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
     "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
-    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\) #2", "url:Pay"], parse_starsov),
+    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\)", "url:Pay"], parse_starsov),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
-    "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе", "re:СБП"], parse_lame),
+    "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе"], parse_lame),
     "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
 }
 
@@ -58,7 +58,7 @@ def save(data):
     os.replace(tmp, OUT)
 
 PAUSE = {"lamestarsbot": (9, 12), "starsovbot": (8, 10)}
-PAUSED = {"@lamestarsbot"}   # не обходим: 12.10.2026 lame убрал оплату через СБП (осталась «Криптовалюта — N ₽»), сравнивать не с чем. вернуть — убрать отсюда и из COMP_PAUSED в bot.py   # lame режет частые нажатия — идем медленнее
+PAUSED = set()   # боты, которых не обходим (то же в COMP_PAUSED в bot.py). lame с 15.10 снова парсится — по цене крипты
 
 async def dismiss_popups(page):
     """закрывает модальные окна telegram («бот обрабатывает предыдущее действие…»), иначе они перекрывают кнопки"""
