@@ -1888,8 +1888,42 @@ def get_user_discount(user_id: int, amount: int | None = None) -> float:
     """итоговая скидка пользователя: большая из личной (рулетка/серия/промокод) и действующей акции"""
     return float(current_discount_info(user_id, amount)[0] or 0)
 
+def home_pack_prices(unit_price: float, user_id: int | None, packs) -> list:
+    """[(n, цена со скидкой, цена без скидки или None)] — скидка считается на каждый пакет отдельно:
+    «скидка от 300 ⭐» из рулетки действует только на пакеты от 300, обычная — на все"""
+    out = []
+    for n in packs:
+        base = n * unit_price * volume_factor(n, user_id)
+        d = float(current_discount_info(user_id, n)[0] or 0) if user_id else 0.0
+        out.append((n, base * (1 - d / 100.0), base if 0 < d < 100 else None))
+    return out
+
+def home_discount_lines(user_id: int | None, rich: bool = True) -> list:
+    """строки про личные плюшки на главном экране: скидка (с условием и сроком), бонусные звезды к следующей покупке.
+    акция показывается отдельным баннером. rich=False — без tg-time (упрощенный экран)"""
+    if not user_id:
+        return []
+    out = []
+    pct, src = personal_discount_info(user_id)
+    if pct:
+        mn = discount_min_of(src)
+        what = f"скидка {pct:g}%" + (f" на заказ от {mn} ⭐" if mn else "")
+        origin = re.sub(r"\s*·\s*от \d+ ⭐$", "", str(src or "")).strip()
+        exp = discount_expires_at(user_id)
+        if exp:
+            when = (f"<tg-time unix=\"{int(exp)}\" format=\"r\">скоро</tg-time>" if rich
+                    else datetime.datetime.fromtimestamp(exp, MSK).strftime("%d.%m в %H:%M"))
+            tail = f" — сгорит {when}" if rich else f" — действует до {when}"
+        else:
+            tail = ""
+        out.append(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>у вас {what}</b>"
+                   + (f" ({html.escape(origin)})" if origin else "") + tail)
+    bs = bonus_stars_of(user_id)
+    if bs:
+        out.append(f"<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> <b>+{bs} ⭐ к следующей покупке</b> — придут вместе с заказом")
+    return out
+
 def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float = 0.0, user_id: int | None = None) -> str:
-    unit_price = unit_price * (1 - discount / 100.0)
     fl = flash_best(user_id) if user_id else None
     if fl:
         banner = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(fl[1])}»: скидка {fl[0]:g}%</b> — "
@@ -1897,12 +1931,18 @@ def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float
         promo_msg = (banner + "<br>" + promo_msg) if promo_msg else banner
     last = last_purchase_stars(user_id) if user_id else None
     packs = sorted(set(LIVE_PACKS) | ({last} if last else set()))
+    # при скидке на пакет: старая цена зачеркнута, рядом цена со скидкой
     rows = "".join(
-        f"<tr><td>{STAR_EMOJI} {n}" + (" · ваша прошлая" if n == last and n not in LIVE_PACKS else "") + f"</td><td>{n * unit_price * volume_factor(n, user_id):.2f} ₽</td></tr>" for n in packs
+        f"<tr><td>{STAR_EMOJI} {n}" + (" · ваша прошлая" if n == last and n not in LIVE_PACKS else "") + "</td><td>"
+        + (f"<s>{old:.2f}</s> <b>{price:.2f} ₽</b>" if old else f"{price:.2f} ₽") + "</td></tr>"
+        for n, price, old in home_pack_prices(unit_price, user_id, packs)
     )
+    perks = home_discount_lines(user_id)
+    if perks:
+        promo_msg = (promo_msg.strip() + "<br>" if promo_msg.strip() else "") + "<br>".join(perks)
     promo_block = f"<p>{promo_msg.strip()}</p>" if promo_msg.strip() else ""
     photo_block = f'<img src="tg://photo?id={HOME_PHOTO_ID}"/>' if _home_photo["file_id"] else ""
-    discount_note = f" · скидка {discount:g}% учтена" if discount > 0 else ""
+    discount_note = " · скидка учтена" if any(o for _, _, o in home_pack_prices(unit_price, user_id, packs)) else ""
     return (
         f"{photo_block}"
         f"{promo_block}"
@@ -1919,8 +1959,9 @@ def build_home_rich_html(unit_price: float, promo_msg: str = "", discount: float
     )
 
 def _home_key(unit: float, user_id: int):
+    # скидка «от N ⭐» не видна без объема — в ключ кладем скидку на крупный пакет и бонусные звезды
     d = get_user_discount(user_id)
-    return (round(unit * (1 - d / 100.0), 2), d)
+    return (round(unit * (1 - d / 100.0), 2), d, get_user_discount(user_id, max(LIVE_PACKS)), discount_expires_at(user_id), bonus_stars_of(user_id))
 
 async def show_home_lite(event, promo_msg: str, kb):
     """упрощенный главный экран: фото + обычный текст со ценой (без rich, таблицы и живых обновлений)"""
@@ -1928,10 +1969,10 @@ async def show_home_lite(event, promo_msg: str, kb):
     chat_id = event.message.chat.id if is_cb else event.chat.id
     user_id = event.from_user.id
     unit = await get_unit_price(user_id)
-    d = get_user_discount(user_id)
-    price = unit * (1 - d / 100.0)
-    lines = "\n".join(f"{STAR_EMOJI} {n} — {n * price * volume_factor(n, user_id):.2f} ₽" for n in sorted(LIVE_PACKS))
-    text = home_plain_text(promo_msg) + f"\n\n<b>цены:</b>\n{lines}"
+    lines = "\n".join(f"{STAR_EMOJI} {n} — " + (f"<s>{old:.2f}</s> <b>{price:.2f} ₽</b>" if old else f"{price:.2f} ₽")
+                      for n, price, old in home_pack_prices(unit, user_id, sorted(LIVE_PACKS)))
+    perks = home_discount_lines(user_id, rich=False)
+    text = home_plain_text(promo_msg) + f"\n\n<b>цены:</b>\n{lines}" + ("\n\n" + "\n".join(perks) if perks else "")
     rows = list(kb.inline_keyboard) + [[InlineKeyboardButton(text="полная версия", callback_data="home_rich", icon_custom_emoji_id="5323266149805240687")]]
     kb2 = InlineKeyboardMarkup(inline_keyboard=rows)
     try:
@@ -1999,7 +2040,7 @@ async def show_home(event, promo_msg: str = ""):
 async def _update_live_home(chat_id: int, st: dict, unit: float):
     unit = await get_unit_price(st["user_id"])  # цена зависит от пользователя (у новичков фиксированная наценка)
     discount = get_user_discount(st["user_id"])
-    key = (round(unit * (1 - discount / 100.0), 2), discount)
+    key = _home_key(unit, st["user_id"])
     # принудительное обновление раз в минуту, но не чаще, чем позволяет бюджет: при тысячах открытых меню интервал растет (n / 5 в секунду)
     force = max(LIVE_FORCE_EDIT, len(live_home) / (LIVE_BATCH * 0.5))
     if st.get("key") == key and time.time() - st.get("edited_at", 0) < force:
