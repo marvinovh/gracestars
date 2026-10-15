@@ -384,24 +384,37 @@ def _hit_buyers() -> int:
     r = q1(f"SELECT COUNT(DISTINCT user_id) FROM transactions WHERE stars = ? AND user_id NOT IN ({adm}) AND created_at > ?", (hit_pack(), int(time.time()) - 90 * 86400))
     return int(r[0]) if r else 0
 
+AGAIN_MIN_REPEATS = 3   # «как обычно»: сколько раз одно и то же должно повториться среди последних 8 покупок
+
 async def _again_and_recents(uid: int, username):
-    """«как обычно» — последняя покупка одним тапом (звёзды или premium, себе или в подарок, цена на сегодня) и недавние получатели-друзья"""
+    """«как обычно» — самая частая покупка одним тапом (только если человек реально берет одно и то же) и недавние получатели-друзья"""
     own = ("@" + username).lower() if username else None
-    last = q1("SELECT stars, COALESCE(premium_months, 0), recipient FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,))
+    # «как обычно» показываем, только если человек реально берет одно и то же: среди последних 8 покупок один и тот же набор
+    # (звёзды: количество + получатель, premium: срок + получатель) встречается не меньше 3 раз и это не меньше половины покупок.
+    # берем самый частый набор (а не просто последнюю покупку), получателя — как он писал в последний раз
+    hist = qa("SELECT stars, COALESCE(premium_months, 0), recipient FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 8", (uid,))
     again = None
-    if last:
-        stars, pm, recip = last
-        other = bool(recip) and str(recip).lower() != own
-        to = str(recip).lstrip("@") if other else "self"
-        if pm:
-            price = await B.premium_price_rub(pm)
-            if price:
-                again = {"kind": "premium", "months": pm, "to": to, "price": round(price, 2), "item": f"premium {pm} мес"}
-        elif B.MIN_STARS <= (stars or 0) <= B.MAX_STARS:
-            price, _, _ = await stars_price(uid, int(stars))
-            again = {"kind": "stars", "amount": int(stars), "to": to, "price": round(price, 2), "item": f"{int(stars):,} ★".replace(",", " ")}
-        if again:
-            again["who"] = ("в подарок @" + to) if other else "себе"
+    if hist:
+        def key(h):
+            return (h[1], 0 if h[1] else int(h[0] or 0), str(h[2] or "").lower() if str(h[2] or "").lower() != own else "")
+        cnt = {}
+        for h in hist:
+            cnt[key(h)] = cnt.get(key(h), 0) + 1
+        top, n_top = max(cnt.items(), key=lambda kv: (kv[1], -min(i for i, h in enumerate(hist) if key(h) == kv[0])))
+        if n_top >= AGAIN_MIN_REPEATS and n_top / len(hist) >= 0.5:
+            stars, pm, recip = next(h for h in hist if key(h) == top)   # самая свежая покупка этого набора
+            other = bool(recip) and str(recip).lower() != own
+            to = str(recip).lstrip("@") if other else "self"
+            if pm:
+                price = await B.premium_price_rub(pm)
+                if price:
+                    again = {"kind": "premium", "months": pm, "to": to, "price": round(price, 2), "item": f"premium {pm} мес"}
+            elif B.MIN_STARS <= (stars or 0) <= B.MAX_STARS:
+                price, _, _ = await stars_price(uid, int(stars))
+                again = {"kind": "stars", "amount": int(stars), "to": to, "price": round(price, 2), "item": f"{int(stars):,} ★".replace(",", " ")}
+            if again:
+                again["who"] = ("в подарок @" + to) if other else "себе"
+                again["times"] = n_top
     rows = qa("SELECT recipient FROM transactions WHERE user_id = ? AND recipient IS NOT NULL AND recipient != '' GROUP BY LOWER(recipient) ORDER BY MAX(id) DESC LIMIT 12", (uid,))
     recents = [str(r[0]).lstrip("@") for r in rows if str(r[0]).lower() != own][:5]
     return again, recents
