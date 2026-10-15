@@ -2191,6 +2191,8 @@ def make_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw], client_max_size=256 * 1024)
     r = app.router
     r.add_get("/", index)
+    for _p in ("dashboard", "orders", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
+        r.add_get("/" + _p, index)
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)
     r.add_post("/api/logout", logout)

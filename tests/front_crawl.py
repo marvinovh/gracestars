@@ -108,6 +108,26 @@ async def main():
         DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit")
         for n in DESK:
             await visit(page, w, n, wait=2200)
+        print("=== десктоп: у каждой страницы свой адрес")
+        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/orders", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit"}
+        errs = []
+        for n, pth in PATHS.items():
+            await page.evaluate("n => App.go(n, {})", n); await page.wait_for_timeout(500)
+            got = await page.evaluate("() => location.pathname")
+            if got != pth: errs.append(f"{n}: адрес {got}, ждали {pth}")
+        # кнопка «назад»: возвращает на предыдущую страницу по адресу
+        await page.go_back(); await page.wait_for_timeout(1500)
+        got = await page.evaluate("() => [location.pathname, App.curName]")
+        if got != ["/support", "desk/Support"]: errs.append(f"«назад»: {got}")
+        # прямой заход по адресу и обновление страницы
+        await page.goto(BASE + "orders"); await page.wait_for_timeout(3000)
+        got = await page.evaluate("() => [location.pathname, App.curName]")
+        if got != ["/orders", "desk/Orders"]: errs.append(f"заход по /orders: {got}")
+        await page.reload(); await page.wait_for_timeout(3000)
+        got = await page.evaluate("() => [location.pathname, App.curName]")
+        if got != ["/orders", "desk/Orders"]: errs.append(f"обновление /orders: {got}")
+        errs += w.take()
+        RESULTS.append(("десктоп: адреса страниц", errs)); print(("  ok   " if not errs else "  FAIL ") + "десктоп: адреса страниц" + "".join("\n       " + e for e in errs))
         print("=== десктоп: повторное открытие (из кэша)")
         for n in DESK:
             await visit(page, w, n, wait=700)

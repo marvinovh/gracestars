@@ -205,6 +205,9 @@ window.addEventListener('resize', () => { if (App.el) fitText(App.el); });
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (App.el) fitText(App.el); });
 
 /* ---------------- приложение ---------------- */
+const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'orders', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Login': 'login' };
+const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Заказы', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Login': 'Вход' };
+const DESK_BY_PATH = Object.fromEntries(Object.entries(DESK_PATH).map(([k, v]) => [v, k]));
 const App = {
   stack: [], cur: null, curName: null, el: null, pending: false, seq: 0, snaps: {}, firstPaint: true,
   /* боковое меню десктопа: пункты, на которые у роли нет права, прячем (сервер всё равно не даст данные) */
@@ -292,11 +295,21 @@ const App = {
     if (name === 'desk/Dashboard' && !can('stats')) return [['orders_view', 'desk/Orders'], ['clients_view', 'desk/Clients'], ['support', 'desk/Support'], ['marketing', 'desk/Marketing'], ['audit', 'desk/Audit']].find(x => can(x[0]))?.[1] || name;
     return name;
   },
+  /* десктоп: у каждой страницы свой адрес (/orders, /clients …), работают кнопки «назад/вперёд» и обновление страницы */
+  syncUrl(name, opts) {
+    if (!G.desk || IN_TG || opts.nohistory) return;
+    const p = DESK_PATH[name]; if (!p) return;
+    const url = '/' + p;
+    document.title = (DESK_TITLE[name] ? DESK_TITLE[name] + ' · ' : '') + 'Grace Stars';
+    if (location.pathname === url) return;
+    try { history[opts.replace || !history.state ? 'replaceState' : 'pushState']({ n: name }, '', url); } catch (e) { }
+  },
   async go(name, params, opts) {
     opts = opts || {}; params = params || {};
     name = this.landing(name);
     if (!ROUTES[name]) return;
     const my = ++this.seq;
+    this.syncUrl(name, opts);
     const back = !!opts.back;
     if (back) { /* уже снят со стека */ }
     else if (TABS.has(name) && !opts.push) this.stack = [{ name, params }];
@@ -484,11 +497,21 @@ const App = {
     try { G.session = localStorage.getItem('grace_session'); } catch (e) { }
     if (G.session) {
       try { G.me = await api('/me'); } catch (e) { G.me = null; }
-      if (G.me && G.me.is_admin) { await this.go('desk/Dashboard'); setTimeout(() => this.prefetchAll(), 300); return; }
+      if (G.me && G.me.is_admin) {
+        const want = DESK_BY_PATH[location.pathname.replace(/^\/|\/$/g, '')];   // открыли /orders — попадаем сразу туда
+        await this.go(want && want !== 'desk/Login' ? want : 'desk/Dashboard', {}, { replace: true });
+        setTimeout(() => this.prefetchAll(), 300); return;
+      }
     }
-    this.go('desk/Login');
+    this.go('desk/Login', {}, { replace: true });
   },
 };
 
 window.App = App;
+// кнопки браузера «назад/вперёд» на десктопе
+window.addEventListener('popstate', () => {
+  if (!G.desk || IN_TG) return;
+  const name = DESK_BY_PATH[location.pathname.replace(/^\/|\/$/g, '')];
+  if (name && name !== 'desk/Login' && G.me && G.me.is_admin) App.go(name, {}, { nohistory: true });
+});
 App.start();
