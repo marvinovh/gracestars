@@ -68,7 +68,7 @@ async def main():
         quote = await page.evaluate("() => api('/checkout', { body: { kind: 'stars', amount: 100, to: 'self' } })")
         await visit(page, w, "Checkout", {"quote": quote}, need="способ оплаты")
         await visit(page, w, "Done", {"r": {"kind": "stars", "amount": 100, "recipient": "@tester", "status": "done", "tx": "abc", "sec": 12, "price": quote["price"]}})
-        for n in ("Profile", "Referrals", "Roulette", "Support"):
+        for n in ("Profile", "Referrals", "Roulette", "Plus", "Support"):
             await visit(page, w, n)
         prem = await page.evaluate("() => api('/checkout', { body: { kind: 'premium', months: 3, to: '@durov' } }).catch(e => ({ err: String(e.message || e) }))")
         w.take()   # отказ по premium для чужого аккаунта (уже есть подписка и т.п.) — не ошибка
@@ -84,7 +84,7 @@ async def main():
         tks = await api_get(page, "/admin/tickets")
         if tks.get("rows"): await visit(page, w, "admin/Ticket", {"id": tks["rows"][0]["id"]})
         print("=== мини-апп: повторное открытие (из кэша)")
-        for n in ("Main", "Profile", "Referrals", "Roulette", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
+        for n in ("Main", "Profile", "Referrals", "Roulette", "Plus", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
             await visit(page, w, n, wait=700)
         if oid: await visit(page, w, "admin/Order", {"id": oid})
         if uid:

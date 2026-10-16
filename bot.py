@@ -528,6 +528,14 @@ def init_db():
         try: cursor.execute("CREATE INDEX IF NOT EXISTS idx_" + ddl)
         except Exception as e: logging.error(f"индекс {ddl}: {e}")
     cursor.execute("CREATE TABLE IF NOT EXISTS funnel_nudges (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, ts INTEGER)")
+    # grace plus: подписка (до какого момента действует, привязанная карта, автопродление) и платежи за нее (отдельно от orders — это не заказ звезд)
+    cursor.execute("CREATE TABLE IF NOT EXISTS plus_subs (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, pm_id TEXT, card TEXT, auto INTEGER NOT NULL DEFAULT 0, "
+                   "price REAL, started_at INTEGER, fails INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, cancelled_at INTEGER, renewals INTEGER NOT NULL DEFAULT 0, "
+                   "warned_until INTEGER NOT NULL DEFAULT 0)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS plus_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, payment_id TEXT UNIQUE, amount REAL, days INTEGER, "
+                   "kind TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER, paid_at INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_status ON plus_payments (status, created_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_user ON plus_payments (user_id, created_at)")
     try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
     except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS pay_urls (payment_id TEXT PRIMARY KEY, url TEXT)")
@@ -699,11 +707,18 @@ def user_in_segment(uid: int, seg: str) -> bool:
         return n > 0 and (last or 0) < time.time() - 30 * 86400
     return False
 
+def flash_plus_head(starts: int, ends: int) -> int:
+    """на сколько секунд раньше остальных grace plus получает акцию: PLUS_FLASH_HEAD, но не больше четверти ее длительности"""
+    return int(min(PLUS_FLASH_HEAD, max(0, (ends - starts) // 4)))
+
 def flash_best(uid: int):
     """(процент, название, конец, id) лучшей действующей акции для пользователя или None"""
     now = int(time.time())
     best = None
-    for sid, title, pct, seg, ends in db_query("SELECT id, title, pct, segment, ends_at FROM flash_sales WHERE active = 1 AND starts_at <= ? AND ends_at > ?", (now, now), fetchall=True):
+    plus = is_plus(uid)
+    for sid, title, pct, seg, ends, starts in db_query("SELECT id, title, pct, segment, ends_at, starts_at FROM flash_sales WHERE active = 1 AND starts_at <= ? AND ends_at > ?", (now, now), fetchall=True):
+        if not plus and now < starts + flash_plus_head(starts, ends):
+            continue   # ранний доступ: grace plus видит акцию раньше остальных
         if (best is None or pct > best[0]) and user_in_segment(uid, seg):
             best = (pct, title, ends, sid)
     return best
@@ -800,6 +815,7 @@ def update_user_stats(user_id: int, amount_rub: float, stars: int):
     
     db_query("UPDATE users SET orders_count = orders_count + 1, stars_bought = stars_bought + ?, total_spent = total_spent + ? WHERE user_id = ?", 
              (stars, amount_rub, user_id), commit=True)
+    plus_cashback(user_id, amount_rub)   # grace plus: кэшбэк с покупки звезд на баланс (это единственное место, через которое проходят все выдачи звезд)
     
     if user_before and user_before[5]:
         bonus_pct = (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
@@ -830,10 +846,11 @@ def get_base_markup() -> float:
     res = db_query("SELECT value FROM settings WHERE key = 'markup_percent'", fetchone=True)
     return float(res[0]) if res and res[0] else 20.0
 
-def markup_adjust_now() -> int:
+def markup_adjust_now(user_id=None) -> int:
     if get_low_balance_mode():
         return 0  # при низком балансе кошелька действует фиксированная наценка
-    return HOUR_MARKUP_ADJ.get(datetime.datetime.now(MSK).hour, 0)
+    adj = HOUR_MARKUP_ADJ.get(datetime.datetime.now(MSK).hour, 0)
+    return min(0, adj) if is_plus(user_id) else adj   # grace plus: вечерняя надбавка не действует, ночная скидка — да
 
 SURGE_WINDOW = 30 * 60   # окно, за которое считаем заказы
 SURGE_MIN_ORDERS = 5     # столько продаж за окно = всплеск спроса
@@ -844,9 +861,9 @@ def evening_peak_now() -> bool:
     """вечерние часы, когда уже действует повышение наценки по времени суток (по москве)"""
     return HOUR_MARKUP_ADJ.get(datetime.datetime.now(MSK).hour, 0) > 0
 
-def surge_adjust_now() -> int:
-    if get_low_balance_mode() or evening_peak_now():
-        return 0  # вечером надбавка за спрос не применяется
+def surge_adjust_now(user_id=None) -> int:
+    if get_low_balance_mode() or evening_peak_now() or is_plus(user_id):
+        return 0  # вечером надбавка за спрос не применяется; у grace plus — никогда ("всегда базовая цена")
     try:
         until = float(_setting("surge_until", 0))
     except (TypeError, ValueError):
@@ -928,7 +945,7 @@ def volume_adj(amount: int, user_id=None) -> float:
     if has_fixed_markup(user_id) or get_low_balance_mode():
         return 0.0
     if amount <= VOL_SMALL_MAX:
-        return VOL_SMALL_ADJ
+        return min(0.0, VOL_SMALL_ADJ) if is_plus(user_id) else VOL_SMALL_ADJ   # grace plus: надбавки за мелкий заказ нет
     if amount >= VOL_BIG_MIN:
         return VOL_BIG_ADJ
     return 0.0
@@ -943,7 +960,7 @@ def get_markup_percent(user_id=None) -> float:
     для пользователей с 0 заказов — всегда фиксированная"""
     if has_fixed_markup(user_id):
         return newbie_markup() + newbie_test_extra()
-    normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
+    normal = max(1.0, get_base_markup() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
     return max(1.0, normal + comp_adjust_now(normal))
 
 def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
@@ -957,9 +974,9 @@ def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
         if has_fixed_markup(user_id):
             info.update(newbie=True, newbie_markup=newbie_markup(), ab=newbie_test_extra(), markup=get_markup_percent(user_id))
             return info
-        normal = max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())
+        normal = max(1.0, get_base_markup() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
         m = get_markup_percent(user_id)
-        info.update(newbie=False, hour=markup_adjust_now(), surge=surge_adjust_now(), comp=comp_adjust_now(normal), vol=volume_adj(stars, user_id),
+        info.update(newbie=False, plus=is_plus(user_id), hour=markup_adjust_now(user_id), surge=surge_adjust_now(user_id), comp=comp_adjust_now(normal), vol=volume_adj(stars, user_id),
                     markup=round(max(1.0, m + volume_adj(stars, user_id)), 2))
         return info
     except Exception as e:
@@ -2686,9 +2703,10 @@ def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, 
     until = until if until is not None else 1 << 40
     rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
-    return rev, cost, rev - cost - sum(bonus_expense(since, until))
+    plus = plus_income(since, until)[1]   # подписки grace plus: чистая выручка, себестоимости нет
+    return rev + plus, cost, rev + plus - cost - sum(bonus_expense(since, until))
 
-FREE_BALANCE_REASONS = ("reward", "promo", "admin")   # зачисления на баланс, за которые никто не платил
+FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")   # зачисления на баланс, за которые никто не платил
 
 def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, float]:
     """расход на бонусы за период: (реферальные бонусы, прочие бесплатные зачисления на баланс — награды, промокоды, выдачи админа).
@@ -3439,7 +3457,8 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
     prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts - 86400, start_ts))[0]
     ref_exp, free_exp = bonus_expense(start_ts, end_ts)
-    profit, prev_profit = rev - cost - ref_exp - free_exp, prev_rev - prev_cost - sum(bonus_expense(start_ts - 86400, start_ts))
+    plus_n, plus_sum = plus_income(start_ts, end_ts)
+    profit, prev_profit = rev + plus_sum - cost - ref_exp - free_exp, prev_rev + plus_income(start_ts - 86400, start_ts)[1] - prev_cost - sum(bonus_expense(start_ts - 86400, start_ts))
     month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
     m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (month_start, end_ts))[0]
@@ -3475,11 +3494,13 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>")
     # 15.10.2026 по просьбе владельца убраны: динамика к пред. дню, «из них с баланса», маржа, строка «на бонусы», оценки за день и блок «сейчас»
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
+    if plus_n:
+        L.append(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: <b>{plus_n}</b> оплат · {_rub(plus_sum)} (уже в прибыли)")
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
     L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
     if prem_rows:
         L.append(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> premium: <b>{sum(n for _, n in prem_rows)}</b> (" + ", ".join(f"{m} мес. × {n}" for m, n in prem_rows) + ")")
-    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev - m_cost - sum(bonus_expense(month_start, end_ts)))}")
+    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev + plus_income(month_start, end_ts)[1] - m_cost - sum(bonus_expense(month_start, end_ts)))}")
 
     L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
     L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
@@ -3515,7 +3536,8 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     p_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (pm_start, start_ts))[0]
     p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (pm_start, start_ts))[0]
     ref_exp, free_exp = bonus_expense(start_ts, end_ts)
-    profit, p_profit = rev - cost - ref_exp - free_exp, p_rev - p_cost - sum(bonus_expense(pm_start, start_ts))
+    plus_n, plus_sum = plus_income(start_ts, end_ts)
+    profit, p_profit = rev + plus_sum - cost - ref_exp - free_exp, p_rev + plus_income(pm_start, start_ts)[1] - p_cost - sum(bonus_expense(pm_start, start_ts))
     days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
                     + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
 
@@ -3546,6 +3568,8 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     L.append(f"\n<b>деньги</b>")
     L.append(f"выручка: <b>{_rub(rev)}</b>{_delta(rev, p_rev)}")
     L.append(f"чистая прибыль: <b>{_rub(profit)}</b>{_delta(profit, p_profit)}" + (f", маржа {profit / rev * 100:.1f}%" if rev else ""))
+    if plus_n:
+        L.append(f"grace plus: {plus_n} оплат · {_rub(plus_sum)} (уже в прибыли)")
     if ref_exp > 0.005 or abs(free_exp) > 0.005:
         L.append(f"на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(free_exp)}" if abs(free_exp) > 0.005 else ""))
     L.append(f"заказов: {n_tx} · средний чек {_rub(rev / n_tx if n_tx else 0)} · звёзд продано {stars}" + (f" · premium {prem_n}" if prem_n else ""))
@@ -4087,6 +4111,8 @@ def plain_to_rich_html(text: str) -> str:
 
 def roulette_discount_lock(user_id: int) -> str | None:
     """пока действует скидка из рулетки/серии (с таймером), крутить нельзя — иначе можно перекручивать до большой скидки"""
+    if is_plus(user_id):
+        return None   # grace plus: действующая скидка не блокирует прокрутку
     user = get_user(user_id)
     cur = user[8] if user and len(user) > 8 and user[8] else 0
     if cur and discount_expires_at(user_id):
@@ -4120,7 +4146,9 @@ async def roulette_ready_scheduler():
             now = int(time.time())
             if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
                 rows = db_query("SELECT user_id, last_roulette_spin FROM users WHERE last_roulette_spin > 0 AND COALESCE(roulette_notified, 0) != last_roulette_spin "
-                                "AND last_roulette_spin + 86400 <= ? AND last_roulette_spin + 86400 >= ? LIMIT 30", (now, now - ROULETTE_NOTIFY_LATE), fetchall=True)
+                                "AND last_roulette_spin + ? <= ? AND last_roulette_spin + 86400 >= ? LIMIT 60", (PLUS_ROULETTE_COOLDOWN, now, now - ROULETTE_NOTIFY_LATE), fetchall=True)
+                # у grace plus спин восстанавливается через 12 ч, у остальных через 24: тех, кому еще рано, пропускаем (метку не ставим — подойдем позже)
+                rows = [(u, t) for u, t in rows if t + (PLUS_ROULETTE_COOLDOWN if is_plus(u) else 86400) <= now][:30]
                 kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("крутить рулетку", "roulette", "roulette_menu", "5323561935612980423")]])
                 for uid, spin_ts in rows:
                     db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
@@ -4171,6 +4199,296 @@ async def discount_expiry_scheduler():
         except Exception as e:
             logging.error(f"discount_expiry_scheduler: {e}")
         await asyncio.sleep(600)
+
+# ---------------------------------------------------------------- grace plus: подписка 99 ₽ / 30 дней
+# преимущества: рулетка 2 раза в сутки и скидка не блокирует прокрутку (webapp_api._roulette_state, roulette_discount_lock), цена без надбавок
+# (markup_adjust_now / surge_adjust_now / volume_adj), кэшбэк на баланс (plus_cashback из update_user_stats), приоритет в поддержке (_ticket_label),
+# значок в профиле, ранний доступ к акциям (flash_best / broadcast_flash), мгновенное оповещение о цене (price_alert_scheduler).
+# платежи — ЮKassa с привязкой карты (save_payment_method), продления — списанием с сохраненной карты (payment_method_id) без участия клиента.
+PLUS_PRICE = 99.0              # ₽ за период; у действующей подписки цена продления — та, что была при подключении (plus_subs.price)
+PLUS_DAYS = 30
+PLUS_CASHBACK_PCT = 2.0        # % с каждой покупки звезд на баланс
+PLUS_ROULETTE_COOLDOWN = 12 * 3600   # два спина в сутки
+PLUS_FLASH_HEAD = 30 * 60      # на сколько раньше остальных plus видит акцию (но не больше четверти ее длительности)
+PLUS_RENEW_BEFORE = 3600       # продлеваем за час до конца периода
+PLUS_RETRY_EVERY = 86400       # неудачное списание повторяем раз в сутки
+PLUS_RETRY_MAX = 3             # столько неудач подряд — автопродление выключается
+PLUS_WARN_BEFORE = 3 * 86400   # без автопродления напоминаем за 3 дня
+
+_plus_cache: dict = {}
+_plus_locks: set = set()
+
+def plus_until(user_id) -> int:
+    """до какого момента действует grace plus (0 — нет подписки); кэш 15 с, сбрасывается при любом изменении подписки"""
+    if not user_id:
+        return 0
+    c = _plus_cache.get(user_id)
+    now = time.time()
+    if c and now - c[1] < 15:
+        return c[0]
+    r = db_query("SELECT until FROM plus_subs WHERE user_id = ?", (user_id,), fetchone=True)
+    u = int(r[0]) if r and r[0] else 0
+    _plus_cache[user_id] = (u, now)
+    return u
+
+def is_plus(user_id) -> bool:
+    return plus_until(user_id) > time.time()
+
+def plus_info(user_id: int) -> dict:
+    r = db_query("SELECT until, pm_id, card, auto, price, started_at, fails, cancelled_at, renewals FROM plus_subs WHERE user_id = ?", (user_id,), fetchone=True)
+    if not r:
+        return {"active": False, "until": 0, "auto": False, "card": None, "has_pm": False, "price": PLUS_PRICE, "started_at": 0, "fails": 0, "renewals": 0, "ever": False}
+    until, pm_id, card, auto, price, started, fails, cancelled, renewals = r
+    return {"active": (until or 0) > time.time(), "until": int(until or 0), "auto": bool(auto and pm_id), "card": card, "has_pm": bool(pm_id), "price": float(price or PLUS_PRICE),
+            "started_at": started or 0, "fails": fails or 0, "renewals": renewals or 0, "ever": True}
+
+def plus_cashback(user_id: int, amount_rub: float):
+    """кэшбэк % с покупки звезд на баланс; вызывается из update_user_stats (все выдачи звезд). в прибыли считается расходом (FREE_BALANCE_REASONS)"""
+    try:
+        if PLUS_CASHBACK_PCT > 0 and amount_rub > 0 and is_plus(user_id):
+            cb = round(amount_rub * PLUS_CASHBACK_PCT / 100.0, 2)
+            if cb >= 0.01:
+                balance_change(user_id, cb, "cashback", f"grace plus {PLUS_CASHBACK_PCT:g}% с {amount_rub:.2f} ₽")
+    except Exception as e:
+        logging.error(f"plus_cashback {user_id}: {e}")
+
+def plus_cashback_total(user_id: int) -> float:
+    return float(db_query("SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND reason = 'cashback'", (user_id,), fetchone=True)[0] or 0)
+
+def plus_income(since: int = 0, until: int | None = None) -> tuple[int, float]:
+    """(число оплат, сумма) за grace plus за период — выручка без себестоимости; комиссия юkassa, как везде, не вычитается"""
+    until = until if until is not None else 1 << 40
+    n, s = db_query("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM plus_payments WHERE status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (since, until), fetchone=True)
+    return int(n or 0), float(s or 0)
+
+def plus_activate(user_id: int, days: int, pm_id: str | None = None, card: str | None = None, price: float | None = None, kind: str = "first") -> int:
+    """продлевает подписку на days дней от конца текущего периода (или от сейчас); pm_id — сохраненная карта (включает автопродление). возвращает новый срок"""
+    now = int(time.time())
+    _plus_cache.pop(user_id, None)
+    row = db_query("SELECT until, pm_id FROM plus_subs WHERE user_id = ?", (user_id,), fetchone=True)
+    cur = int(row[0] or 0) if row else 0
+    until = max(cur, now) + int(days) * 86400
+    if row is None:
+        db_query("INSERT INTO plus_subs (user_id, until, pm_id, card, auto, price, started_at, renewals) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                 (user_id, until, pm_id, card, 1 if pm_id else 0, price or PLUS_PRICE, now), commit=True)
+    else:
+        sets, args = ["until = ?", "fails = 0", "next_try = 0"], [until]
+        if pm_id:
+            sets += ["pm_id = ?", "card = ?", "auto = 1"]; args += [pm_id, card]
+        if price:
+            sets.append("price = ?"); args.append(price)
+        if kind == "renew":
+            sets.append("renewals = renewals + 1")
+        if cur <= now:
+            sets.append("started_at = ?"); args.append(now)
+        db_query(f"UPDATE plus_subs SET {', '.join(sets)} WHERE user_id = ?", (*args, user_id), commit=True)
+    _plus_cache.pop(user_id, None)
+    return until
+
+def plus_revoke(user_id: int):
+    db_query("UPDATE plus_subs SET until = 0, auto = 0, cancelled_at = ? WHERE user_id = ?", (int(time.time()), user_id), commit=True)
+    _plus_cache.pop(user_id, None)
+
+def plus_set_auto(user_id: int, on: bool) -> str | None:
+    """включает/выключает автопродление; возвращает текст ошибки или None"""
+    r = db_query("SELECT pm_id, until FROM plus_subs WHERE user_id = ?", (user_id,), fetchone=True)
+    if not r:
+        return "подписки нет"
+    if on:
+        if not r[0]:
+            return "карта не привязана — подключите plus заново, оплатив картой"
+        db_query("UPDATE plus_subs SET auto = 1, fails = 0, next_try = 0, cancelled_at = NULL WHERE user_id = ?", (user_id,), commit=True)
+    else:
+        db_query("UPDATE plus_subs SET auto = 0, cancelled_at = ? WHERE user_id = ?", (int(time.time()), user_id), commit=True)
+    _plus_cache.pop(user_id, None)
+    return None
+
+def _plus_date(ts: int) -> str:
+    return datetime.datetime.fromtimestamp(ts, MSK).strftime("%d.%m.%Y")
+
+def _plus_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[app_btn("grace plus", "plus", "start_menu", "5323408381942212983")]])
+
+async def _plus_notify(user_id: int, text: str):
+    try:
+        await bot.send_message(user_id, text, reply_markup=_plus_kb())
+    except Exception as e:
+        logging.info(f"plus: не удалось написать {user_id}: {e}")
+
+def _plus_payment_desc(user_id: int) -> str:
+    return f"Grace Plus на {PLUS_DAYS} дней (ID {user_id})"
+
+async def plus_start_payment(user_id: int) -> str:
+    """ссылка на оплату первого периода: карта РФ с привязкой (save_payment_method) — на ней потом идут продления. незавершенный счет за последние 20 мин переиспользуем"""
+    now = int(time.time())
+    pend = db_query("SELECT payment_id FROM plus_payments WHERE user_id = ? AND kind = 'first' AND status = 'pending' AND created_at > ? ORDER BY id DESC LIMIT 1", (user_id, now - 1200), fetchone=True)
+    if pend:
+        u = db_query("SELECT url FROM pay_urls WHERE payment_id = ?", (pend[0],), fetchone=True)
+        if u:
+            return u[0]
+    price = PLUS_PRICE
+    def _create():
+        return Payment.create({
+            "amount": {"value": f"{price:.2f}", "currency": "RUB"},
+            "payment_method_data": {"type": "bank_card"},
+            "confirmation": {"type": "redirect", "return_url": f"https://t.me/{BOT_USERNAME}"},
+            "capture": True,
+            "save_payment_method": True,
+            "description": _plus_payment_desc(user_id),
+        }, uuid.uuid4())
+    payment = await _noted("yookassa", asyncio.to_thread(_create))
+    url = payment.confirmation.confirmation_url
+    db_query("INSERT OR REPLACE INTO pay_urls (payment_id, url) VALUES (?, ?)", (payment.id, url), commit=True)
+    db_query("INSERT INTO plus_payments (user_id, payment_id, amount, days, kind, status, created_at) VALUES (?, ?, ?, ?, 'first', 'pending', ?)", (user_id, payment.id, price, PLUS_DAYS, now), commit=True)
+    return url
+
+async def plus_on_paid(payment_id: str, payment=None):
+    """платеж за plus прошел: записываем оплату, продлеваем подписку, запоминаем карту (если юkassa ее сохранила), пишем клиенту. идемпотентно"""
+    if payment_id in _plus_locks:
+        return
+    _plus_locks.add(payment_id)
+    try:
+        row = db_query("SELECT id, user_id, amount, days, kind, status FROM plus_payments WHERE payment_id = ?", (payment_id,), fetchone=True)
+        if not row or row[5] != "pending":
+            return
+        pid, uid, amount, days, kind, _ = row
+        db_query("UPDATE plus_payments SET status = 'paid', paid_at = ? WHERE id = ?", (int(time.time()), pid), commit=True)
+        pm = getattr(payment, "payment_method", None) if payment is not None else None
+        pm_id = getattr(pm, "id", None) if pm is not None and getattr(pm, "saved", False) else None
+        card = None
+        c = getattr(pm, "card", None) if pm is not None else None
+        if c is not None and getattr(c, "last4", None):
+            card = f"•••• {c.last4}"
+        until = plus_activate(uid, days, pm_id=pm_id, card=card, price=amount if kind == "first" else None, kind=kind)
+        info = plus_info(uid)
+        track(uid, "plus_paid" if kind == "first" else "plus_renewed", f"{amount:g}")
+        if kind == "renew":
+            text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus продлён</b> до {_plus_date(until)}\n\n"
+                    f"списали {amount:g} ₽ с карты {info['card'] or ''}. отключить автопродление можно в любой момент в разделе plus.")
+        else:
+            auto = (f"автопродление включено: через {days} дней спишем {amount:g} ₽ с карты {info['card'] or ''}. отключить можно в любой момент в разделе plus — доступ сохранится до конца оплаченного периода."
+                    if info["auto"] else "карту сохранить не удалось, поэтому автопродления нет — продлить можно в разделе plus.")
+            text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus подключён!</b> действует до {_plus_date(until)}\n\n"
+                    f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
+                    f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
+                    f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
+                    f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене\n\n{auto}")
+        await _plus_notify(uid, text)
+        u = get_user(uid)
+        who = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
+        await log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: {'продление' if kind == 'renew' else 'новая подписка'} — {uid} ({who}), {amount:g} ₽, до {_plus_date(until)}", TOPIC_MAIN)
+    finally:
+        _plus_locks.discard(payment_id)
+
+async def plus_on_canceled(payment_id: str, payment=None):
+    row = db_query("SELECT id, user_id, kind, status FROM plus_payments WHERE payment_id = ?", (payment_id,), fetchone=True)
+    if not row or row[3] != "pending":
+        return
+    db_query("UPDATE plus_payments SET status = 'canceled' WHERE id = ?", (row[0],), commit=True)
+    if row[2] == "renew":
+        cd = getattr(payment, "cancellation_details", None) if payment is not None else None
+        await plus_renew_failed(row[1], str(getattr(cd, "reason", "") or ""))
+
+async def plus_renew_failed(user_id: int, reason: str = ""):
+    """продление не прошло (нет денег на карте, карта закрыта…): пробуем еще раз завтра, после PLUS_RETRY_MAX неудач выключаем автопродление"""
+    now = int(time.time())
+    r = db_query("SELECT fails, until FROM plus_subs WHERE user_id = ?", (user_id,), fetchone=True)
+    if not r:
+        return
+    fails = (r[0] or 0) + 1
+    last = fails >= PLUS_RETRY_MAX
+    db_query("UPDATE plus_subs SET fails = ?, next_try = ?, auto = ? WHERE user_id = ?", (fails, now + PLUS_RETRY_EVERY, 0 if last else 1, user_id), commit=True)
+    _plus_cache.pop(user_id, None)
+    until = int(r[1] or 0)
+    left = f" доступ сохранится до {_plus_date(until)}." if until > now else ""
+    if last:
+        text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>grace plus: не получилось списать оплату</b>\n\nпосле нескольких попыток автопродление отключено.{left} "
+                "чтобы продолжить, подключите plus заново в мини-аппе.")
+    else:
+        text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>grace plus: не получилось списать {PLUS_PRICE:g} ₽ с карты</b>\n\nпопробуем ещё раз завтра — проверьте, что на карте достаточно денег.{left}")
+    await _plus_notify(user_id, text)
+    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> grace plus: продление {user_id} не прошло ({fails} из {PLUS_RETRY_MAX}){': ' + reason if reason else ''}", TOPIC_MAIN)
+
+async def plus_check(row):
+    """один платеж за plus: спрашиваем юkassa и применяем результат"""
+    pid, payment_id, kind, created = row
+    payment = await asyncio.wait_for(check_yookassa_payment(payment_id), WATCH_CHECK_TIMEOUT)
+    if payment.status == "succeeded":
+        await plus_on_paid(payment_id, payment)
+    elif payment.status == "canceled":
+        await plus_on_canceled(payment_id, payment)
+    elif time.time() - created > 3 * 3600 and kind == "first":
+        db_query("UPDATE plus_payments SET status = 'expired' WHERE id = ? AND status = 'pending'", (pid,), commit=True)
+
+async def plus_payments_scheduler():
+    """опрос счетов за plus: свежие — каждые 3 с (человек как раз платит), старые — реже"""
+    cycle = 0
+    while True:
+        try:
+            cycle += 1
+            now = int(time.time())
+            for pid, payment_id, kind, created in db_query("SELECT id, payment_id, kind, created_at FROM plus_payments WHERE status = 'pending' AND created_at > ?", (now - 3 * 86400,), fetchall=True):
+                if now - created <= 900 or cycle % 20 == 0:
+                    try:
+                        await plus_check((pid, payment_id, kind, created))
+                    except Exception as e:
+                        logging.warning(f"plus: проверка платежа {payment_id}: {type(e).__name__} {str(e)[:100]}")
+        except Exception as e:
+            logging.error(f"plus_payments_scheduler: {e}")
+        await asyncio.sleep(3)
+
+async def plus_renew_pass():
+    now = int(time.time())
+    rows = db_query("SELECT user_id, until, pm_id, price, fails FROM plus_subs WHERE auto = 1 AND pm_id IS NOT NULL AND until <= ? AND until >= ? AND next_try <= ? LIMIT 20",
+                    (now + PLUS_RENEW_BEFORE, now - PLUS_RETRY_MAX * PLUS_RETRY_EVERY - 3600, now), fetchall=True)
+    for uid, until, pm_id, price, fails in rows:
+        if block_reason(uid) is not None:
+            continue
+        if db_query("SELECT 1 FROM plus_payments WHERE user_id = ? AND kind = 'renew' AND status = 'pending' AND created_at > ?", (uid, now - 6 * 3600), fetchone=True):
+            continue
+        amount = float(price or PLUS_PRICE)
+        db_query("UPDATE plus_subs SET next_try = ? WHERE user_id = ?", (now + 900, uid), commit=True)   # если дальше что-то упадет — повтор через 15 минут, а не каждые 5
+        key = f"plus-{uid}-{until}-{fails}"   # один и тот же ключ на одну попытку: повтор после сбоя сети не создаст второй платеж
+        def _charge():
+            return Payment.create({
+                "amount": {"value": f"{amount:.2f}", "currency": "RUB"},
+                "capture": True,
+                "payment_method_id": pm_id,
+                "description": _plus_payment_desc(uid),
+            }, key)
+        try:
+            payment = await _noted("yookassa", asyncio.to_thread(_charge))
+        except Exception as e:
+            logging.error(f"plus: списание продления {uid}: {e}")
+            continue
+        try:
+            db_query("INSERT INTO plus_payments (user_id, payment_id, amount, days, kind, status, created_at) VALUES (?, ?, ?, ?, 'renew', 'pending', ?)", (uid, payment.id, amount, PLUS_DAYS, now), commit=True)
+        except sqlite3.IntegrityError:
+            pass   # тот же платеж уже записан (повтор с тем же ключом)
+        if payment.status == "succeeded":
+            await plus_on_paid(payment.id, payment)
+        elif payment.status == "canceled":
+            await plus_on_canceled(payment.id, payment)
+        await asyncio.sleep(0.2)
+    # напоминания: без автопродления — за 3 дня до конца и когда закончилось (по разу)
+    for uid, until, warned in db_query("SELECT user_id, until, warned_until FROM plus_subs WHERE until > ? AND until <= ? AND (auto = 0 OR pm_id IS NULL) AND warned_until != until LIMIT 30", (now, now + PLUS_WARN_BEFORE), fetchall=True):
+        db_query("UPDATE plus_subs SET warned_until = ? WHERE user_id = ?", (until, uid), commit=True)
+        if block_reason(uid) is None:
+            await _plus_notify(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончится {_plus_date(until)}</b>\n\nавтопродления нет — продлите в разделе plus, чтобы не потерять рулетку x2, цену без надбавок и кэшбэк.")
+    for uid, until in db_query("SELECT user_id, until FROM plus_subs WHERE until > 0 AND until <= ? AND until > ? AND (auto = 0 OR pm_id IS NULL OR fails >= ?) AND warned_until != -until LIMIT 30", (now, now - 86400, PLUS_RETRY_MAX), fetchall=True):
+        db_query("UPDATE plus_subs SET warned_until = ? WHERE user_id = ?", (-until, uid), commit=True)
+        _plus_cache.pop(uid, None)
+        if block_reason(uid) is None:
+            await _plus_notify(uid, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончился</b>\n\nподключите заново в разделе plus — всё вернётся: рулетка x2, цена без надбавок, кэшбэк.")
+
+async def plus_renew_scheduler():
+    await asyncio.sleep(120)
+    while True:
+        try:
+            await plus_renew_pass()
+        except Exception as e:
+            logging.error(f"plus_renew_scheduler: {e}")
+        await asyncio.sleep(300)
 
 # --- автопродолжение после подписки на канал: бот сам видит подписку и продолжает с того же места ---
 
@@ -5487,7 +5805,7 @@ async def admin_promo_stats(callback: types.CallbackQuery):
 
 BAL_REASONS = {"ref": "реферальный бонус", "ref_release": "придержанный рефбонус начислен", "purchase": "покупка с баланса", "mix": "часть заказа с баланса",
                "refund": "возврат", "topup": "пополнение", "promo": "промокод", "reward": "награда за достижение", "admin": "изменено админом",
-               "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)"}
+               "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)", "cashback": "кэшбэк grace plus"}
 
 def balance_change(user_id: int, delta: float, reason: str, meta: str = "", actor: int | None = None) -> float:
     """единственный способ менять баланс: обновляет users.balance и пишет строку в журнал. возвращает новый баланс"""
@@ -6058,7 +6376,7 @@ async def price_alert_scheduler():
                     if eff > thr * 1.005:  # цена вышла выше порога — снова ждем падения
                         db_query("UPDATE price_alerts SET armed = 1 WHERE user_id = ?", (uid,), commit=True)
                     continue
-                if eff <= thr and now - (last_sent or 0) >= PRICE_ALERT_COOLDOWN and not fragment_paused():
+                if eff <= thr and now - (last_sent or 0) >= (0 if is_plus(uid) else PRICE_ALERT_COOLDOWN) and not fragment_paused():   # grace plus: мгновенно, без паузы 6 ч
                     db_query("UPDATE price_alerts SET armed = 0, last_sent = ? WHERE user_id = ?", (now, uid), commit=True)
                     kb = InlineKeyboardMarkup(inline_keyboard=[
                         [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
@@ -7140,8 +7458,10 @@ CFG_FIELDS = {
     "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
     "AB_NEWBIE_ON": ("тест наценки новичков (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
     "AB_NEWBIE_EXTRA": ("тест: добавка новичкам в тестовые сутки", float, 0, 3, 1, "п.п.", "markup"),
+    "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
+    "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
 }
-CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги"}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus"}
 
 def _cfg_key(name: str) -> str:
     return "cfg_" + name
@@ -7558,17 +7878,31 @@ async def fl_go(callback: types.CallbackQuery, state: FSMContext):
     await render_screen(callback, flash_card_text(sid) + ("\n\n<i>уведомления рассылаются…</i>" if notify else ""), InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def broadcast_flash(sid: int):
-    row = db_query("SELECT title, pct, segment, ends_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
+    row = db_query("SELECT title, pct, segment, ends_at, starts_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
     if not row:
         return
-    title, pct, seg, ends = row
+    title, pct, seg, ends, starts = row
+    head = flash_plus_head(starts, ends)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")]])
     text = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»: скидка {pct:g}%</b>\n\n"
             f"действует до {datetime.datetime.fromtimestamp(ends, MSK).strftime('%d.%m %H:%M')} по москве. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
     sent = 0
-    for (uid,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True):
-        if uid in ADMIN_IDS or not user_in_segment(uid, seg):
-            continue
+    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and user_in_segment(u, seg)]
+    plus_first = [u for u in people if is_plus(u)]
+    others = [u for u in people if not is_plus(u)]
+    # ранний доступ: grace plus получает акцию и уведомление сразу, остальные — через head секунд (скидка у них тоже включается с этого момента, см. flash_best)
+    text_plus = text + ("\n\n<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> вы получили акцию раньше остальных — это ранний доступ grace plus." if head else "")
+    for uid in plus_first:
+        try:
+            await bot.send_message(uid, text_plus, reply_markup=kb); sent += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+    if others and head:
+        await asyncio.sleep(head)
+        if not db_query("SELECT 1 FROM flash_sales WHERE id = ? AND active = 1", (sid,), fetchone=True):
+            others = []   # акцию успели закрыть — остальным не шлем
+    for uid in others:
         try:
             await bot.send_message(uid, text, reply_markup=kb); sent += 1
         except Exception:
@@ -9104,7 +9438,8 @@ TICKET_ICON = "5323305508885539743"
 def _ticket_label(uid: int) -> str:
     row = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
     name = (row[0] or "").lstrip("@") if row else ""
-    return f"@{name}" if re.fullmatch(r"[A-Za-z0-9_]{4,}", name) else f"id {uid}"
+    base = f"@{name}" if re.fullmatch(r"[A-Za-z0-9_]{4,}", name) else f"id {uid}"
+    return f"★ {base}" if is_plus(uid) else base   # ★ — клиент grace plus: приоритет в поддержке (видно в теме обращения и в списке)
 
 def ticket_latest(uid: int):
     return db_query("SELECT id, thread_id, status FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,), fetchone=True)
@@ -9131,7 +9466,7 @@ async def _ticket_open(uid: int, label: str, now: int):
     thread_id = topic.message_thread_id
     tid = db_insert("INSERT INTO tickets (user_id, thread_id, status, created_at, last_at) VALUES (?, ?, 'open', ?, ?)", (uid, thread_id, now, now))
     try:
-        await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку\n\n"
+        await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку{' — клиент grace plus, приоритет' if is_plus(uid) else ''}\n\n"
                                f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}", message_thread_id=thread_id)
     except Exception as e:
         logging.error(f"ticket announce error: {e}")
@@ -9172,7 +9507,7 @@ async def ticket_send_user(uid: int, text: str):
     if first:
         db_query("INSERT INTO ticket_msgs (ticket_id, side, text, ts) VALUES (?, 'support', ?, ?)", (tid, TICKET_FIRST_REPLY, now), commit=True)
         try:
-            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_FIRST_REPLY}")
+            await bot.send_message(uid, f"<tg-emoji emoji-id='{TICKET_ICON}'>🌬</tg-emoji> {TICKET_FIRST_REPLY}" + (" — у вас grace plus, обращение в приоритете" if is_plus(uid) else ""))
         except Exception as e:
             logging.error(f"ticket first reply error: {e}")
 
@@ -9284,6 +9619,8 @@ async def main():
     asyncio.create_task(competitor_watch_scheduler())
     asyncio.create_task(roulette_ready_scheduler())
     asyncio.create_task(discount_expiry_scheduler())
+    asyncio.create_task(plus_payments_scheduler())
+    asyncio.create_task(plus_renew_scheduler())
     asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())

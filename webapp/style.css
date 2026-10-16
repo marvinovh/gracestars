@@ -83,7 +83,7 @@ html.tg *::-webkit-scrollbar{display:none;width:0;height:0}
 .lg-tab.on{color:#FFA53A}
 .lg-tab.on svg{transform:translateY(-1px) scale(1.08);filter:drop-shadow(0 0 6px rgba(255,140,39,0.55))}
 .lg-adm{color:#FFC46B}
-.lg-dot{position:absolute;top:5px;right:18px;width:7px;height:7px;border-radius:4px;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 0 8px rgba(255,140,39,0.9)}
+.lg-dot{position:absolute;top:9px;left:calc(50% + 8px);width:7px;height:7px;border-radius:4px;background:linear-gradient(135deg,#FF8C27,#FCB825);box-shadow:0 0 8px rgba(255,140,39,0.9)}
 /* блик на карточках: отдельный слой, анимация не встает на паузу */
 .scr .sh{animation-name:gShine!important;animation-play-state:running!important;transform:skewX(-20deg);will-change:left}
 @keyframes gShine{0%{left:-35%;transform:skewX(-20deg)}55%,100%{left:135%;transform:skewX(-20deg)}}

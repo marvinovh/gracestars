@@ -457,7 +457,7 @@ async def shop(request):
     ppct, psrc = B.personal_discount_info(uid)
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
-    return ok(again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    return ok(plus=B.is_plus(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -861,7 +861,7 @@ async def profile(request):
     streak = B.current_streak(uid)
     ub = B.get_user(uid)
     al = B.get_price_alert(uid)
-    return ok(saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
+    return ok(plus={"active": B.is_plus(uid), "until": B.plus_until(uid)}, saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
               min_topup=B.MIN_TOPUP, max_topup=B.MAX_TOPUP, first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)
@@ -916,6 +916,35 @@ async def topup(request):
        (payment.id, uid, amount, int(time.time()), uid))
     return ok(pay_url=payment.confirmation.confirmation_url, amount=amount)
 
+# ---------------------------------------------------------------- grace plus
+
+async def plus_get(request):
+    uid = uid_of(request)
+    i = B.plus_info(uid)
+    now = int(time.time())
+    pending = bool(q1("SELECT 1 FROM plus_payments WHERE user_id = ? AND status = 'pending' AND created_at > ?", (uid, now - 1200)))
+    return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spin_hours=B.PLUS_ROULETTE_COOLDOWN // 3600, active=i["active"], until=i["until"], auto=i["auto"],
+              card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
+              cashback_total=round(B.plus_cashback_total(uid), 2), pending=pending)
+
+async def plus_subscribe(request):
+    """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
+    uid = uid_of(request)
+    try:
+        url = await B.plus_start_payment(uid)
+    except Exception as ex:
+        logging.error(f"webapp: не удалось создать счет grace plus: {ex}")
+        return err("не удалось создать счет — попробуйте позже")
+    return ok(pay_url=url)
+
+async def plus_auto(request):
+    uid = uid_of(request)
+    d = await body(request)
+    e = B.plus_set_auto(uid, bool(d.get("on")))
+    if e:
+        return err(e)
+    return ok(auto=bool(d.get("on")))
+
 async def support_get(request):
     uid = uid_of(request)
     row = B.ticket_latest(uid)
@@ -962,7 +991,8 @@ def _web_label(t, v) -> str:
 def _roulette_state(uid):
     res = q1("SELECT last_roulette_spin, bonus_spins FROM users WHERE user_id = ?", (uid,))
     last, bonus = (res[0] or 0, res[1] or 0) if res else (0, 0)
-    left = max(0, int(last + 86400 - time.time()))
+    cd = B.PLUS_ROULETTE_COOLDOWN if B.is_plus(uid) else 86400   # grace plus: два спина в сутки
+    left = max(0, int(last + cd - time.time()))
     return left, bonus
 
 async def roulette(request):
@@ -971,7 +1001,7 @@ async def roulette(request):
     odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
     total = sum(c for _, _, c in B.ROULETTE_ODDS)
     return ok(sub=await B.check_subscription(uid), channel_url=B.CHANNEL_URL, has_username=bool(request["user"].get("username")),
-              lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
+              plus=B.is_plus(uid), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
               ttl_days=B.DISCOUNT_TTL_DAYS)
 
 _spinning: set = set()   # кто крутит прямо сейчас: параллельный запрос бонусного спина проскакивал мимо блока «пока действует скидка»
@@ -1164,7 +1194,8 @@ async def admin_summary(request):
         a, b = st + i * step, st + (i + 1) * step
         r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
-        rev.append(round(r)); prof.append(round(r - c - sum(B.bonus_expense(int(a), int(b))))); pords.append(oc); pstars.append(sc)
+        pr = B.plus_income(int(a), int(b))[1]   # подписки grace plus: в выручку и прибыль без себестоимости
+        rev.append(round(r + pr)); prof.append(round(r + pr - c - sum(B.bonus_expense(int(a), int(b))))); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st), en)
@@ -1186,7 +1217,8 @@ async def admin_summary(request):
         days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=sold_all[0], orders_total=sold_all[1],
-        hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
+        plus_active=(q1("SELECT COUNT(*) FROM plus_subs WHERE until > ?", (int(time.time()),)) or [0])[0], plus_all=B.plus_income()[1],
+        hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2] + B.plus_income()[1], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
         price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,
@@ -1197,7 +1229,7 @@ async def admin_summary(request):
         ab_test=ab_test_payload(),
         median24=B._percentile(dl24, 0.5) if dl24 else None,
         paused=B.fragment_paused(),
-        period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups, "stars": turn[1],
+        period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups + B.plus_income(int(st), int(en))[1], "stars": turn[1],
                 "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
         recent=recent, health=B.health_report(limit=5), days7=days7)
 
@@ -1210,7 +1242,7 @@ async def admin_tickets(request):
         (SELECT COUNT(*) FROM ticket_msgs m WHERE m.ticket_id = t.id),
         (SELECT text FROM ticket_msgs m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1),
         (SELECT side FROM ticket_msgs m WHERE m.ticket_id = t.id ORDER BY m.id DESC LIMIT 1)
-        FROM tickets t ORDER BY (t.status = 'open') DESC, t.last_at DESC LIMIT 100""")
+        FROM tickets t ORDER BY (t.status = 'open') DESC, COALESCE((SELECT until FROM plus_subs s WHERE s.user_id = t.user_id), 0) > strftime('%s', 'now') DESC, t.last_at DESC LIMIT 100""")
     return ok(rows=[{"id": tid, "uid": uid, "label": B._ticket_label(uid), "status": st, "created": c, "last": la,
                      "count": n, "last_text": lt or "", "last_side": ls or ""} for tid, uid, st, c, la, n, lt, ls in rows])
 
@@ -1643,9 +1675,10 @@ async def admin_team(request):
 
 INS_STEPS = {"start": "запустил бота", "buy_open": "открыл «купить»", "amount": "выбрал количество", "recipient": "выбрал получателя", "pay_method": "выбрал способ оплаты",
              "invoice": "получил счёт", "paid": "оплатил", "delivered": "получил звёзды", "sub_gate": "уткнулся в подписку на канал", "sub_pass": "подписался на канал",
-             "premium_open": "открыл premium", "premium_pay": "выбрал оплату premium", "premium_invoice": "получил счёт на premium", "premium_delivered": "получил premium"}
+             "premium_open": "открыл premium", "premium_pay": "выбрал оплату premium", "premium_invoice": "получил счёт на premium", "premium_delivered": "получил premium",
+             "plus_paid": "оформил grace plus", "plus_renewed": "продлил grace plus"}
 INS_NUDGES = {"cart": "брошенная корзина", "invoice": "неоплаченный счёт", "idle": "ничего не открыл"}
-INS_FREE = {"reward": "награды", "promo": "промокоды", "admin": "от админов"}
+INS_FREE = {"reward": "награды", "promo": "промокоды", "admin": "от админов", "cashback": "кэшбэк plus"}
 
 def user_insights(uid: int, money: bool = True) -> dict:
     """сводка по клиенту для админа: прибыль, статус и ритм покупок, оценки, воронка, привычки, что выдавали. money=False — без финансов (нет права «stats»)"""
@@ -1684,7 +1717,7 @@ def user_insights(uid: int, money: bool = True) -> dict:
                 unknown += 1; continue
             cost += c; rev_known += amt
             if amt - c - rb < 0: neg += 1
-        free = [(r[0], r[1]) for r in qa("SELECT reason, COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin') GROUP BY reason", (uid,))]
+        free = [(r[0], r[1]) for r in qa("SELECT reason, COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin', 'cashback') GROUP BY reason", (uid,))]
         free_sum = sum(x[1] for x in free)
         profit = rev_known - cost - bonus - free_sum
         out["profit"] = {"profit": round(profit, 2), "rev": round(rev, 2), "cost": round(cost, 2), "ref": round(bonus, 2), "free": round(free_sum, 2),
@@ -1748,7 +1781,7 @@ def user_insights(uid: int, money: bool = True) -> dict:
         "spins_all": sp_all, "spins": [{"name": B.prize_name(r[0], r[1]), "ts": r[2]} for r in spins],
         "disc_n": len(disc), "saved": round(saved, 2), "bonus_stars": sum(t[6] for t in txs),
         "ach": [titles.get(k, k) for k in ach], "ach_total": len(ACHIEVEMENTS),
-        "free": [{"name": INS_FREE.get(r[0], r[0]), "sum": round(r[1], 2), "n": r[2]} for r in qa("SELECT reason, COALESCE(SUM(delta), 0), COUNT(*) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin') GROUP BY reason", (uid,))]}
+        "free": [{"name": INS_FREE.get(r[0], r[0]), "sum": round(r[1], 2), "n": r[2]} for r in qa("SELECT reason, COALESCE(SUM(delta), 0), COUNT(*) FROM balance_log WHERE user_id = ? AND delta > 0 AND reason IN ('reward', 'promo', 'admin', 'cashback') GROUP BY reason", (uid,))]}
     return out
 
 async def admin_user(request):
@@ -1774,7 +1807,7 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
+              plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
@@ -1786,9 +1819,9 @@ async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
     return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
 
-USER_ACTION_PERMS = {"balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage",
+USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage",
                      "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles"}
-USER_ACTION_LABELS = {"balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка",
+USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка",
                       "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
                       "delete": "удаление аккаунта", "role": "роль в сервисе"}
 
@@ -1824,6 +1857,19 @@ async def admin_user_action(request):
             try: await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> ваш баланс пополнен на <b>{amount:g} руб.</b> администратором!")
             except Exception: pass
         return ok(balance=nb)
+    if action == "plus":
+        try: days = int(d.get("days"))
+        except (TypeError, ValueError): return err("укажите число дней (0 — снять подписку)")
+        if not 0 <= days <= 365:
+            return err("дней от 0 до 365")
+        if days == 0:
+            B.plus_revoke(uid)
+            await B.log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> админ {admin} снял grace plus у пользователя {uid}", B.TOPIC_MAIN)
+            return ok(done=True)
+        until = B.plus_activate(uid, days, kind="gift")
+        await B._plus_notify(uid, f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>вам подарили grace plus</b> до {B._plus_date(until)}\n\nрулетка два раза в день, цена без надбавок, кэшбэк на баланс — всё в разделе plus.")
+        await B.log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> админ {admin} выдал grace plus пользователю {uid} на {days} дн. (до {B._plus_date(until)})", B.TOPIC_MAIN)
+        return ok(done=True, until=until)
     if action == "gift":
         text = (d.get("text") or "").strip()[:120] or "подарок от grace"
         st = await B.send_telegram_gift(uid, B.GIFT_BEAR_ID, text, reason="вручную, мини-апп")
@@ -2226,6 +2272,9 @@ def make_app() -> web.Application:
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))
     r.add_post("/api/profile/alert", U(profile_alert))
     r.add_post("/api/topup", U(topup))
+    r.add_get("/api/plus", U(plus_get))
+    r.add_post("/api/plus/subscribe", U(plus_subscribe))
+    r.add_post("/api/plus/auto", U(plus_auto))
     r.add_get("/api/referrals", U(referrals))
     r.add_get("/api/support", U(support_get))
     r.add_post("/api/support/message", U(support_send))

@@ -1,0 +1,67 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(700%) skewX(-20deg)}}
+@keyframes fl{0%,100%{transform:translateY(0) rotate(-6deg)}50%{transform:translateY(-8px) rotate(6deg)}}
+@keyframes tw{0%,100%{opacity:.2;transform:scale(.6)}50%{opacity:1;transform:scale(1)}}
+.sh{animation:sh 4.5s ease-in-out infinite}
+.fl{animation:fl 5s ease-in-out infinite}
+.tw{animation:tw 2.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.sh,.fl,.tw{animation:none}}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; right: -120px; top: -140px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.26), rgba(255,140,39,0) 68%)"></div>
+
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px">
+
+<div style="position: relative; overflow: hidden; flex: none; border-radius: 28px; padding: 22px 20px; background: linear-gradient(140deg, #FF8C27, #FCB825); color: #1A0E00; box-shadow: 0 24px 60px rgba(255,140,39,0.3); display: flex; flex-direction: column; gap: 14px">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 60px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.4), rgba(255,255,255,0))"></span>
+<svg class="fl" width="104" height="104" viewBox="0 0 24 24" style="position: absolute; right: -8px; top: -10px; opacity: 0.25" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4h11l3.5 5-9 11L3 9z"/><path d="M3 9h18M9 4l-1.5 5L12 20l4.5-11L15 4"/></svg>
+<svg class="tw" width="14" height="14" viewBox="0 0 24 24" style="position: absolute; right: 118px; top: 24px" fill="#FFFFFF"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
+<div style="position: relative; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7">Grace Plus</span>
+<span style="font-size: 26px; font-weight: 800; line-height: 1.15">Всегда базовая цена,<br>рулетка ×2 и кэшбэк</span>
+</div>
+<div style="position: relative; display: flex; align-items: baseline; gap: 8px"><span style="font-size: 38px; font-weight: 800; letter-spacing: -0.02em">{{price}} ₽</span><span style="font-size: 15px; font-weight: 700; opacity: 0.7">за {{days}} дней</span></div>
+<template data-if="active"><div style="position: relative; align-self: flex-start; height: 30px; padding: 0 12px; border-radius: 15px; background: rgba(26,14,0,0.85); color: #FFC46B; font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 4px; background: #4CE06A"></span>активен до {{untilText}}</div></template>
+</div>
+
+<template data-if="active"><div style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); overflow: hidden">
+<div style="min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 16px; box-sizing: border-box; font-size: 14px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="flex: 1; color: #9A949E">Автопродление</span><span style="font-weight: 700; color: {{autoColor}}">{{autoText}}</span></div>
+<div style="min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 16px; box-sizing: border-box; font-size: 14px; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)"><span style="flex: 1; color: #9A949E">Осталось</span><span style="font-weight: 700">{{leftText}}</span></div>
+<div style="min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 16px; box-sizing: border-box; font-size: 14px"><span style="flex: 1; color: #9A949E">Кэшбэк получено</span><span style="font-weight: 700; color: #4CE06A">{{cashbackText}}</span></div>
+</div></template>
+
+<div style="flex: none; display: flex; flex-direction: column; gap: 10px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; font-weight: 700">Что даёт подписка</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 3v6.8M12 14.2V21M3 12h6.8M14.2 12H21"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">Рулетка — два спина в день</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Новый спин каждые {{spinH}} часов, а действующая скидка больше не мешает крутить.</span></span>
+</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">Цена без надбавок</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Вечерняя надбавка (+1…+2 п.п.), надбавка за спрос и за мелкий заказ (+1,5 п.п.) не действуют — для вас всегда базовая цена. Ночные скидки остаются.</span></span>
+</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(50,215,75,0.14); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 15h2"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">Кэшбэк {{cb}}% на баланс</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">С каждой покупки звёзд часть суммы возвращается на баланс — им можно оплатить следующий заказ.</span></span>
+</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5 5.6.8-4 3.9 1 5.6-5-2.7-5 2.7 1-5.6-4-3.9 5.6-.8z"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">И мелочи, которые приятны</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Приоритет в поддержке, значок в профиле, ранний доступ к акциям и мгновенные оповещения о цене.</span></span>
+</div>
+</div>
+
+<template data-if="showCta"><button type="button" onClick="{{subscribe}}" style="flex: none; min-height: 56px; padding: 0 20px; border-radius: 20px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 30px rgba(255,140,39,0.35); opacity: {{ctaOp}}"><span data-fit>{{ctaText}}</span></button></template>
+<template data-if="showToggle"><button type="button" onClick="{{toggle}}" style="flex: none; min-height: 48px; padding: 0 16px; border-radius: 16px; border: 0; background: #141217; color: {{toggleColor}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">{{toggleText}}</button></template>
+<template data-if="hasFail"><div style="flex: none; border-radius: 16px; background: rgba(255,105,97,0.08); border: 0.5px solid rgba(255,105,97,0.35); padding: 12px 14px; font-size: 13px; line-height: 1.45; color: #FFB4AE">Последнее списание не прошло — проверьте, что на карте достаточно денег. Мы попробуем ещё раз.</div></template>
+
+<div style="flex: none; padding: 0 6px; font-size: 12px; line-height: 1.5; color: #6E6873">Оплата картой РФ через ЮKassa. Карта привязывается, и каждые {{days}} дней с неё автоматически списывается {{price}} ₽. Автопродление можно отключить в любой момент здесь — доступ сохранится до конца оплаченного периода. Привязанную карту можно отвязать, написав в поддержку.</div>
+
+</div>
+
+<nav aria-label="Разделы" style="display: none"></nav>
+</div>

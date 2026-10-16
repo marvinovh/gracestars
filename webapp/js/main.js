@@ -2,17 +2,17 @@
 'use strict';
 
 const ROUTES = {
-  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen, 'Support': SupportScreen,
+  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen, 'Plus': PlusScreen, 'Support': SupportScreen,
   'admin/Home': AdminHome, 'admin/Funnel': AdminFunnel, 'admin/Delivery': AdminDelivery, 'admin/Orders': AdminOrders, 'admin/Order': AdminOrder,
   'admin/Support': AdminSupport, 'admin/Ticket': AdminTicket, 'admin/Competitors': AdminCompetitors,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
   'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport, 'desk/Audit': DeskAudit, 'admin/Audit': AdminAudit,
 };
-const TABS = new Set(['Main', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
+const TABS = new Set(['Main', 'Roulette', 'Plus', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
   'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support', 'desk/Audit', 'admin/Support']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
-const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order', 'admin/Support', 'admin/Competitors',
+const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'Plus', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order', 'admin/Support', 'admin/Competitors',
   'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support']);
 const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready', 'polling']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -29,9 +29,11 @@ const ICON = {
   mega: '<path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  wheel: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 3v6.8M12 14.2V21M3 12h6.8M14.2 12H21M5.6 5.6l4.8 4.8M13.6 13.6l4.8 4.8M18.4 5.6l-4.8 4.8M10.4 13.6l-4.8 4.8"/>',
+  gem: '<path d="M6.5 4h11l3.5 5-9 11L3 9z"/><path d="M3 9h18M9 4l-1.5 5L12 20l4.5-11L15 4"/>',
 };
 const TABSETS = {
-  client: [['Main', 'купить', 'star'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
+  client: [['Main', 'купить', 'star'], ['Roulette', 'рулетка', 'wheel'], ['Plus', 'grace plus', 'gem'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
   // пятый элемент — право, нужное для вкладки; «поддержка» занимает место «сводки» у ролей без права на сводку
   admin: [['admin/Home', 'сводка', 'bars', null, 'stats'], ['admin/Support', 'поддержка', 'chat', null, 'support', 'nostats'], ['admin/Orders', 'заказы', 'receipt', null, 'orders_view'], ['admin/Clients', 'клиенты', 'people', null, 'clients_view'],
           ['admin/Marketing', 'маркетинг', 'mega', null, 'marketing'], ['admin/Settings', 'настройки', 'sliders', null, 'settings']],
@@ -91,10 +93,12 @@ const TabBar = {
   build(group, force) {
     const set = TABSETS[group].filter(t => (t[3] !== 'admin' || (G.me && G.me.is_admin)) && (group !== 'admin' || ((!t[4] || can(t[4])) && (t[5] !== 'nostats' || !can('stats')))));
     if (!force && this.group === group && this.items.length === set.length) return;
-    this.group = group; this.items = set; this.w = group === 'admin' ? 68 : 74; this.idx = -1; this.hover = -1; this.drag = null;
+    this.group = group; this.items = set;
+    // только иконки: ширина вкладки зависит от их числа и ширины экрана (отступы 16 px по краям, рамка 8 px)
+    this.w = Math.max(44, Math.min(64, Math.floor((Math.min(window.innerWidth || 390, 430) - 32 - 8) / Math.max(1, set.length)) - 2)); this.idx = -1; this.hover = -1; this.drag = null;
     this.el.innerHTML = '<span class="lg-lens" style="width:' + this.w + 'px;opacity:0"></span>' + set.map((t, i) =>
-      '<div role="tab" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
-      '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICON[t[2]] + '</svg><span>' + t[1] + '</span></div>').join('');
+      '<div role="tab" aria-label="' + t[1] + '" title="' + t[1] + '" class="lg-tab' + (t[3] ? ' lg-adm' : '') + '" data-i="' + i + '" style="width:' + this.w + 'px">' + (t[3] ? '<span class="lg-dot"></span>' : '') +
+      '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICON[t[2]] + '</svg></div>').join('');
     this.lens = this.el.querySelector('.lg-lens');
     Object.assign(Spring, { lo: this.xOf(0), hi: this.maxX(), w: this.w, barW: this.maxX() + this.w + 4 });
     Spring.attach(this.lens, this.xOf(0));
@@ -280,7 +284,8 @@ const App = {
   },
   syncTabs(name, tpl, animate) {
     if (!tpl.nav || name.indexOf('desk/') === 0) return TabBar.hide();
-    const cur = tpl.nav.cur ? this.resolve(tpl.nav.cur, name) : null;
+    let cur = tpl.nav.cur ? this.resolve(tpl.nav.cur, name) : null;
+    if ((TABSETS[tpl.nav.group] || []).some(t => t[0] === name)) cur = { name };   // сам экран — вкладка (рулетка, plus): подсвечиваем его, а не то, что нарисовано в макете
     TabBar.show(tpl.nav.group, cur ? cur.name : null, animate);
   },
   saveSnap(key, scr) {
@@ -391,7 +396,7 @@ const App = {
     const adm = G.me && G.me.is_admin;
     Tpl.preload(['Checkout', 'Done'].concat(adm ? ['admin/Funnel', 'admin/Delivery', 'admin/Order', 'admin/User', 'admin/Support', 'admin/Ticket', 'admin/Competitors'] : []));
     const NEED = { 'admin/Home': 'stats', 'admin/Orders': 'orders_view', 'admin/Clients': 'clients_view', 'admin/Marketing': 'marketing', 'admin/Settings': 'settings' };   // только то, на что у роли есть право
-    this.prefetch(['Main', 'Profile', 'Roulette', 'Referrals'].concat(adm ? Object.keys(NEED).filter(k => can(NEED[k])) : []));
+    this.prefetch(['Main', 'Roulette', 'Plus', 'Profile', 'Referrals'].concat(adm ? Object.keys(NEED).filter(k => can(NEED[k])) : []));
   },
   reload() { const top = this.stack[this.stack.length - 1]; if (top) { this.stack.pop(); this.go(top.name, top.params, { push: true }); } },
   back() {
@@ -483,9 +488,8 @@ const App = {
       // кнопки бота открывают мини-апп сразу на нужной странице: ?page=roulette|profile|referrals (или start_param)
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
       const pg = new URLSearchParams(location.search).get('page') || sp;
-      const first = { roulette: 'Roulette', profile: 'Profile', referrals: 'Referrals', support: 'Support' }[pg] || 'Main';
+      const first = { roulette: 'Roulette', plus: 'Plus', profile: 'Profile', referrals: 'Referrals', support: 'Support' }[pg] || 'Main';
       const firstP = this.go(first, {});
-      if (first === 'Roulette') { this.stack = [{ name: 'Main', params: {} }, { name: 'Roulette', params: {} }]; this.syncBack(); }
       await meP;
       TabBar.refresh(); this.schedule();
       await firstP;

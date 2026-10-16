@@ -96,6 +96,55 @@ class MainScreen extends Screen {
   }
 }
 
+class PlusScreen extends Screen {
+  constructor(p) { super(p); this.state = { busy: false }; }
+  async load() { this.d = await api('/plus'); if (this.d.pending && !this.d.active) this.watch(this.d.until); }
+  async refresh() { try { this.d = await api('/plus'); App.schedule(); } catch (e) { } }
+  /* после открытия страницы оплаты опрашиваем подписку раз в 3 с (до 10 минут): как только срок вырос — подписка подключена */
+  watch(until0) {
+    if (this._w) return;
+    this._w = true;
+    const t0 = Date.now();
+    const tick = async () => {
+      if (!this.alive) return;
+      await this.refresh();
+      if (this.d && this.d.until > until0) { this._w = false; UI.haptic('success'); UI.toast('grace plus подключён'); return; }
+      if (Date.now() - t0 < 600000) this.later(3000, tick); else this._w = false;
+    };
+    this.later(3000, tick);
+  }
+  renderVals() {
+    const self = this, d = this.d, st = this.state;
+    const price = F.money0(d.price);
+    const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
+    return {
+      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours,
+      active: d.active, untilText: d.until ? F.date(d.until) : '',
+      autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
+      leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
+      showCta: !d.active || !d.auto, ctaOp: st.busy ? '0.6' : '1',
+      ctaText: st.busy ? 'Открываем оплату…' : d.active ? 'Продлить на ' + d.days + ' дн. · ' + price + ' ₽' : 'Подключить за ' + price + ' ₽',
+      showToggle: d.active && d.has_pm, toggleText: d.auto ? 'Отключить автопродление' : 'Включить автопродление', toggleColor: d.auto ? '#FF8A84' : '#4CE06A',
+      hasFail: d.active && d.fails > 0 && d.auto,
+      async subscribe() {
+        if (st.busy) return;
+        UI.haptic('medium'); self.setState({ busy: true });
+        try {
+          const r = await api('/plus/subscribe', { body: {} });
+          self.watch(d.until || 0);
+          UI.open(r.pay_url);
+        } catch (e) { UI.err(e); }
+        if (self.alive) self.setState({ busy: false });
+      },
+      async toggle() {
+        const on = !d.auto;
+        if (!on && !(await UI.confirm('Отключить автопродление? Доступ сохранится до ' + F.date(d.until) + ', дальше подписка не продлится.'))) return;
+        try { await api('/plus/auto', { body: { on } }); UI.toast(on ? 'автопродление включено' : 'автопродление отключено'); await self.refresh(); } catch (e) { UI.err(e); }
+      },
+    };
+  }
+}
+
 class CheckoutScreen extends Screen {
   constructor(p) {
     super(p);
@@ -343,6 +392,7 @@ class ProfileScreen extends Screen {
       }),
       achDone: (d.achievements || []).filter(a => a.claimed).length + ' / ' + (d.achievements || []).length,
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
+      isPlus: !!(d.plus && d.plus.active), plusUntil: d.plus && d.plus.active ? 'до ' + F.date(d.plus.until) : '',
       hasSaved: !!(d.saved && d.saved.total >= 1), savedTotal: d.saved ? F.money0(d.saved.total) : '', savedDisc: d.saved && d.saved.disc >= 1 ? F.money0(d.saved.disc) : '', savedMarket: d.saved && d.saved.market >= 1 ? F.money0(d.saved.market) : '',
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
@@ -501,6 +551,9 @@ class RouletteScreen extends Screen {
     let btnText = st.phase === 'spinning' ? 'Крутим…' : canSpin ? (d.free ? 'Крутить рулетку' : 'Крутить бонусный спин') : (blockedBy || 'через ' + F.left(d.free_in));
     const btnTwo = st.phase !== 'spinning' && !canSpin && !blockedBy;   // ждём следующий спин: «следующий спин» / «через N ч N мин»
     return {
+      ruleNote: d.plus
+        ? 'У вас grace plus: крутить можно каждые 12 часов (два спина в день), а действующая скидка не мешает. Скидка действует ' + d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней') + ', потом сгорает. Звёзды приходят моментально.'
+        : 'Крутить можно раз в 24 часа. Скидка действует ' + d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней') + ', потом сгорает; пока она действует, крутить нельзя — сначала используйте её. Звёзды приходят моментально. С grace plus — два спина в день, и скидка не мешает.',
       subOk: d.sub, subNo: !d.sub, channelUrl: d.channel_url, ttl: d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней'),
       isAdmin: G.me && G.me.is_admin, cells,
       tx: -(st.pos - 2) * 70, tr: st.anim ? 'transform 3.6s cubic-bezier(.12,.75,.15,1)' : 'none',

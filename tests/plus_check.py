@@ -1,0 +1,227 @@
+"""проверка grace plus: цена без надбавок, кэшбэк, рулетка x2, платежи и продления (юkassa замокана — настоящие платежи не создаются), акции, поддержка, учет прибыли.
+копия базы в памяти контейнера: tests/run_plus.sh"""
+import asyncio, json, logging, time, datetime, uuid
+from types import SimpleNamespace as NS
+logging.disable(logging.CRITICAL)
+import bot as B, webapp_api as W
+W.B = B
+B.init_db(); B.cfg_apply_all()
+fails = []
+def check(name, cond, info=""):
+    print(("  ok   " if cond else "  ПРОВАЛ ") + name + (f" — {info}" if info else ""))
+    if not cond: fails.append(name)
+
+logs, sent = [], []
+async def _log(text, topic=None, **k): logs.append(text)
+class FakeBot:
+    async def send_message(self, uid, text, **k): sent.append((uid, text))
+B.log_to_group, B.bot = _log, FakeBot()
+now = int(time.time())
+PL, NP, REF = 990200001, 990200002, 990200003      # подписчик, обычный клиент, реферер
+for u, n in ((PL, "plususer"), (NP, "plainuser"), (REF, "refuser")):
+    B.db_query("INSERT OR IGNORE INTO users (user_id, username, created_at, orders_count) VALUES (?, ?, ?, 3)", (u, n, now), commit=True)
+B.db_query("DELETE FROM plus_subs", commit=True); B.db_query("DELETE FROM plus_payments", commit=True)
+
+# --- ЮKassa: подмена
+CALLS = []
+class FakePayments:
+    mode = {"create_status": "pending", "find": {}}
+def fake_create(params, key=None):
+    CALLS.append((params, str(key)))
+    pid = "fake-" + uuid.uuid4().hex[:10]
+    st = FakePayments.mode["create_status"]
+    conf = NS(confirmation_url=f"https://pay.test/{pid}") if "confirmation" in params else None
+    return NS(id=pid, status=st, confirmation=conf, payment_method=None)
+async def fake_check(pid):
+    return FakePayments.mode["find"][pid]
+B.Payment = NS(create=fake_create)
+B.check_yookassa_payment = fake_check
+
+def pay_ok(pm_saved=True, last4="4242"):
+    return NS(status="succeeded", captured_at=None, payment_method=NS(id="pm-" + uuid.uuid4().hex[:6], saved=pm_saved, card=NS(last4=last4)))
+
+async def main():
+    print("=== 1. цена без надбавок")
+    B.HOUR_MARKUP_ADJ.clear(); B.HOUR_MARKUP_ADJ.update({h: 2 for h in range(24)})   # «вечер» в любой час
+    B._unit_price_cache["ts"] = 0.0
+    B.db_query("UPDATE users SET orders_count = 3 WHERE user_id IN (?, ?)", (PL, NP), commit=True)
+    B.plus_activate(PL, 30)
+    m_np, m_pl = B.get_markup_percent(NP), B.get_markup_percent(PL)
+    check("вечерняя надбавка есть у обычного клиента, у plus ее нет", m_np > m_pl, f"{m_np} vs {m_pl}")
+    check("мелкий заказ: надбавка +1,5 у обычного, у plus нет", B.volume_adj(50, NP) > 0 and B.volume_adj(50, PL) <= 0, f"{B.volume_adj(50, NP)} / {B.volume_adj(50, PL)}")
+    check("крупный заказ: скидка за объем у plus остается", B.volume_adj(1000, PL) == B.VOL_BIG_ADJ)
+    B._set_setting("surge_until", str(time.time() + 3600)); B.HOUR_MARKUP_ADJ.clear()
+    check("надбавка за спрос действует на обычного, не действует на plus", B.surge_adjust_now(NP) == B.SURGE_PCT and B.surge_adjust_now(PL) == 0)
+    B._set_setting("surge_until", "0")
+    B.HOUR_MARKUP_ADJ.update({3: -2})
+    check("ночная скидка остается и у plus", B.markup_adjust_now(PL) == min(0, B.HOUR_MARKUP_ADJ.get(datetime.datetime.now(B.MSK).hour, 0)))
+    check("снимок состава цены помечает plus", B.price_breakdown(PL, 50).get("plus") is True and not B.price_breakdown(NP, 50).get("plus"))
+    B.cfg_apply_all()
+
+    print("=== 2. кэшбэк")
+    b0 = B.get_user(PL)[2] or 0
+    B.update_user_stats(PL, 200.0, 100)
+    b1 = B.get_user(PL)[2]
+    check("plus: 2% с покупки на баланс", abs((b1 - b0) - 4.0) < 0.001, f"+{b1 - b0}")
+    check("запись в журнале с причиной cashback", B.db_query("SELECT COUNT(*) FROM balance_log WHERE user_id = ? AND reason = 'cashback'", (PL,), fetchone=True)[0] == 1)
+    bn0 = B.get_user(NP)[2] or 0
+    B.update_user_stats(NP, 200.0, 100)
+    check("обычный клиент: кэшбэка нет", (B.get_user(NP)[2] or 0) == bn0)
+    t0 = now - 100
+    r_free = B.bonus_expense(t0, now + 100)[1]
+    check("кэшбэк учитывается как расход в прибыли", r_free >= 4.0 - 1e-6, f"{r_free}")
+    check("итог кэшбэка клиента", abs(B.plus_cashback_total(PL) - 4.0) < 0.001)
+
+    print("=== 3. рулетка")
+    B.db_query("UPDATE users SET last_roulette_spin = ?, discount = 5, discount_expires = ?, discount_src = 'рулетка' WHERE user_id IN (?, ?)", (now - 13 * 3600, now + 86400, PL, NP), commit=True)
+    check("plus: спин доступен через 12 ч", W._roulette_state(PL)[0] == 0)
+    check("обычный: через 13 ч еще нельзя", W._roulette_state(NP)[0] > 0)
+    check("скидка не блокирует plus", B.roulette_discount_lock(PL) is None and B.roulette_discount_lock(NP) is not None)
+
+    print("=== 4. подключение: платеж с привязкой карты")
+    B.plus_revoke(NP); B.db_query("DELETE FROM plus_subs WHERE user_id = ?", (NP,), commit=True)
+    CALLS.clear(); sent.clear(); logs.clear()
+    url = await B.plus_start_payment(NP)
+    p, key = CALLS[0]
+    check("счет: 99 ₽, карта, save_payment_method, capture", p["amount"]["value"] == "99.00" and p["save_payment_method"] is True and p["payment_method_data"]["type"] == "bank_card" and p["capture"] is True, str(p))
+    check("ссылка на оплату вернулась, строка платежа pending", url.startswith("https://pay.test/") and B.db_query("SELECT status FROM plus_payments WHERE user_id = ?", (NP,), fetchone=True)[0] == "pending")
+    url2 = await B.plus_start_payment(NP)
+    check("повторный клик переиспользует тот же счет", url2 == url and len(CALLS) == 1)
+    pid1 = B.db_query("SELECT payment_id FROM plus_payments WHERE user_id = ?", (NP,), fetchone=True)[0]
+    FakePayments.mode["find"][pid1] = NS(status="pending", payment_method=None)
+    await B.plus_check((1, pid1, "first", now))
+    check("пока не оплачено — подписки нет", not B.is_plus(NP))
+    FakePayments.mode["find"][pid1] = pay_ok()
+    await B.plus_check((1, pid1, "first", now))
+    i = B.plus_info(NP)
+    check("оплата → подписка активна на 30 дней, карта сохранена, автопродление включено", i["active"] and abs(i["until"] - (now + 30 * 86400)) < 60 and i["auto"] and i["card"] == "•••• 4242", str(i))
+    check("клиенту ушло сообщение, в инфо — лог", any(u == NP and "подключён" in t for u, t in sent) and any("grace plus" in t for t in logs))
+    until1 = i["until"]
+    await B.plus_on_paid(pid1, FakePayments.mode["find"][pid1]); await B.plus_check((1, pid1, "first", now))
+    check("повторная обработка того же платежа срок не продлевает", B.plus_info(NP)["until"] == until1)
+    check("выручка plus в учете", B.plus_income(now - 10, now + 100)[0] == 1 and abs(B.plus_income(now - 10, now + 100)[1] - 99.0) < 0.001)
+    rev0, _, prof0 = B.net_profit(now - 10, now + 100)
+    check("прибыль и выручка включают подписки", rev0 >= 99 and prof0 >= 99 - r_free - 200, f"rev {rev0} profit {prof0}")
+    rep = await B.build_daily_report(now - 3600, now + 3600, datetime.datetime.now(B.MSK))
+    check("дневной отчет показывает строку grace plus", "grace plus" in rep and "оплат" in rep)
+
+    print("=== 5. оплата без сохранения карты")
+    U2 = 990200004; B.db_query("INSERT OR IGNORE INTO users (user_id, username, created_at) VALUES (?, 'nopm', ?)", (U2, now), commit=True)
+    url = await B.plus_start_payment(U2); pid = B.db_query("SELECT payment_id FROM plus_payments WHERE user_id = ?", (U2,), fetchone=True)[0]
+    FakePayments.mode["find"][pid] = pay_ok(pm_saved=False)
+    sent.clear(); await B.plus_check((9, pid, "first", now))
+    i2 = B.plus_info(U2)
+    check("карта не сохранена → подписка есть, автопродления нет", i2["active"] and not i2["auto"] and not i2["has_pm"])
+    check("сообщение честно говорит, что автопродления нет", any("автопродления нет" in t for _, t in sent))
+    check("включить автопродление без карты нельзя", B.plus_set_auto(U2, True) is not None)
+
+    print("=== 6. продление")
+    B.db_query("UPDATE plus_subs SET until = ? WHERE user_id = ?", (now + 1800, NP), commit=True); B._plus_cache.clear()
+    CALLS.clear(); sent.clear(); FakePayments.mode["create_status"] = "succeeded"
+    # платеж «сразу успешен»: подменяем find для созданного id
+    orig_create = B.Payment.create
+    def create_ok(params, key=None):
+        r = orig_create(params, key); FakePayments.mode["find"][r.id] = pay_ok(); r.payment_method = FakePayments.mode["find"][r.id].payment_method; return r
+    B.Payment = NS(create=create_ok)
+    await B.plus_renew_pass()
+    renew = [c for c in CALLS if "payment_method_id" in c[0]]
+    check("списание с сохраненной карты: payment_method_id, без confirmation", len(renew) == 1 and "confirmation" not in renew[0][0] and renew[0][0]["amount"]["value"] == "99.00", str(renew))
+    i = B.plus_info(NP)
+    check("срок продлен на 30 дней от конца прошлого периода", abs(i["until"] - (now + 1800 + 30 * 86400)) < 60 and i["renewals"] == 1, str(i))
+    check("клиент получил «продлён»", any("продлён" in t for _, t in sent))
+    CALLS.clear(); await B.plus_renew_pass()
+    check("повторный проход ничего не списывает", not CALLS)
+
+    print("=== 7. неудачное продление")
+    B.db_query("UPDATE plus_subs SET until = ?, fails = 0, next_try = 0 WHERE user_id = ?", (now + 600, NP), commit=True); B._plus_cache.clear()
+    def create_fail(params, key=None):
+        CALLS.append((params, str(key))); pid = "fail-" + uuid.uuid4().hex[:8]
+        FakePayments.mode["find"][pid] = NS(status="canceled", payment_method=None, cancellation_details=NS(reason="insufficient_funds"))
+        return NS(id=pid, status="canceled", confirmation=None, payment_method=None, cancellation_details=NS(reason="insufficient_funds"))
+    B.Payment = NS(create=create_fail); CALLS.clear(); sent.clear(); logs.clear()
+    await B.plus_renew_pass()
+    i = B.plus_info(NP)
+    check("первая неудача: счетчик 1, автопродление пока включено, доступ сохранен", i["fails"] == 1 and i["auto"] and i["active"], str(i))
+    check("клиенту сказали, что попробуем завтра", any("ещё раз завтра" in t for _, t in sent) and any("insufficient_funds" in t for t in logs))
+    check("следующая попытка не раньше чем через сутки", B.db_query("SELECT next_try FROM plus_subs WHERE user_id = ?", (NP,), fetchone=True)[0] >= now + 86000)
+    for k in (2, 3):
+        B.db_query("UPDATE plus_subs SET next_try = 0 WHERE user_id = ?", (NP,), commit=True); CALLS.clear(); await B.plus_renew_pass()
+    i = B.plus_info(NP)
+    check("после 3 неудач автопродление выключено", i["fails"] == 3 and not i["auto"], str(i))
+    keys = {c[1] for c in CALLS}
+    B.db_query("UPDATE plus_subs SET until = ?, fails = 0, next_try = 0, auto = 1 WHERE user_id = ?", (now + 300, NP), commit=True)
+    CALLS.clear(); await B.plus_renew_pass(); k1 = CALLS[0][1]
+    B.db_query("UPDATE plus_subs SET next_try = 0 WHERE user_id = ?", (NP,), commit=True); B.db_query("UPDATE plus_payments SET status = 'canceled' WHERE user_id = ? AND kind = 'renew'", (NP,), commit=True)
+    # повтор той же попытки (после сбоя сети) использует тот же ключ идемпотентности
+    B.db_query("UPDATE plus_subs SET fails = 0 WHERE user_id = ?", (NP,), commit=True); CALLS.clear(); await B.plus_renew_pass()
+    check("ключ идемпотентности стабилен для одной попытки", CALLS and CALLS[0][1] == k1, f"{k1} / {CALLS[0][1] if CALLS else None}")
+
+    print("=== 8. отключение, напоминания, окончание")
+    B.plus_activate(NP, 0); B.db_query("UPDATE plus_subs SET auto = 1, fails = 0, next_try = 0, until = ? WHERE user_id = ?", (now + 5 * 86400, NP), commit=True); B._plus_cache.clear()
+    check("выключение автопродления", B.plus_set_auto(NP, False) is None and not B.plus_info(NP)["auto"])
+    check("включение обратно при сохраненной карте", B.plus_set_auto(NP, True) is None and B.plus_info(NP)["auto"])
+    B.plus_set_auto(NP, False)
+    B.db_query("UPDATE plus_subs SET until = ?, warned_until = 0 WHERE user_id = ?", (now + 2 * 86400, NP), commit=True)
+    sent.clear(); B.Payment = NS(create=create_fail); await B.plus_renew_pass()
+    check("без автопродления: напоминание за 3 дня", any(u == NP and "закончится" in t for u, t in sent))
+    sent.clear(); await B.plus_renew_pass()
+    check("напоминание одно", not any(u == NP for u, _ in sent))
+    B.db_query("UPDATE plus_subs SET until = ? WHERE user_id = ?", (now - 60, NP), commit=True); B._plus_cache.clear(); sent.clear()
+    await B.plus_renew_pass()
+    check("срок вышел: plus выключен, клиенту написали «закончился»", not B.is_plus(NP) and any(u == NP and "закончился" in t for u, t in sent))
+    check("после окончания цена снова с надбавками", B.get_markup_percent(NP) >= B.get_markup_percent(PL))
+
+    print("=== 9. акции: ранний доступ")
+    B.db_query("DELETE FROM flash_sales", commit=True)
+    B.db_query("INSERT INTO flash_sales (title, pct, segment, starts_at, ends_at, active, created_by) VALUES ('тест', 10, 'all', ?, ?, 1, 1)", (now, now + 4 * 3600), commit=True)
+    B.plus_activate(NP, 30)
+    check("plus видит акцию сразу", B.flash_best(NP) is not None)
+    check("обычный клиент акцию пока не видит (ранний доступ)", B.flash_best(REF) is None)
+    B.db_query("UPDATE flash_sales SET starts_at = ? WHERE title = 'тест'", (now - 31 * 60,), commit=True)
+    check("через 30 минут акция открывается всем", B.flash_best(REF) is not None)
+    check("голова раннего доступа: не больше четверти длительности", B.flash_plus_head(0, 3600) == 900 and B.flash_plus_head(0, 86400) == B.PLUS_FLASH_HEAD)
+    B.db_query("DELETE FROM flash_sales", commit=True)
+
+    print("=== 10. поддержка и оповещения о цене")
+    check("метка обращения у plus со звездой", B._ticket_label(NP).startswith("★") and not B._ticket_label(REF).startswith("★"))
+    B.db_query("DELETE FROM price_alerts", commit=True)
+    check("пауза оповещений о цене: у plus нет", (0 if B.is_plus(NP) else B.PRICE_ALERT_COOLDOWN) == 0 and (0 if B.is_plus(REF) else B.PRICE_ALERT_COOLDOWN) == B.PRICE_ALERT_COOLDOWN)
+
+    print("=== 11. api мини-аппа")
+    class Req(dict):
+        def __init__(s, uid, body=None): super().__init__(); s["user"] = {"id": uid, "username": "x"}; s["uid"] = uid; s._b = body or {}
+    W.uid_of = lambda r: r["uid"]
+    async def _body(r): return r._b
+    W.body = _body
+    def j(resp): return json.loads(resp.text)
+    r = j(await W.plus_get(Req(NP)))
+    check("GET /plus: активна, цена, кэшбэк, 12 часов", r["active"] and r["price"] == 99 and r["cashback_pct"] == 2 and r["spin_hours"] == 12, str(r))
+    B.Payment = NS(create=fake_create); FakePayments.mode["create_status"] = "pending"
+    r = j(await W.plus_subscribe(Req(REF)))
+    check("POST /plus/subscribe отдает ссылку оплаты", r.get("pay_url", "").startswith("https://pay.test/"), str(r))
+    r = j(await W.plus_auto(Req(NP, {"on": False})))
+    check("POST /plus/auto", r.get("auto") is False)
+    prof = j(await W.profile(Req(NP)))
+    check("профиль: признак plus", prof["plus"]["active"] is True)
+    ro = j(await W.roulette(Req(NP)))
+    check("рулетка: plus-флаг и нет блокировки", ro["plus"] is True and not ro["lock"])
+
+    print("=== 12. админ: выдача и снятие")
+    class AReq(Req): pass
+    B.plus_revoke(REF)
+    ar = AReq(REF, {"days": 7}); ar.match_info = {"uid": str(REF), "action": "plus"}; ar["admin"] = True
+    W.uid_of = lambda r: 1790338771 if r is ar else r["uid"]
+    res = j(await W.admin_user_action(ar))
+    check("выдача 7 дней", B.is_plus(REF) and abs(B.plus_until(REF) - (time.time() + 7 * 86400)) < 120, str(res))
+    ar2 = AReq(REF, {"days": 0}); ar2.match_info = {"uid": str(REF), "action": "plus"}; ar2["admin"] = True
+    W.uid_of = lambda r: 1790338771
+    res = j(await W.admin_user_action(ar2))
+    check("снятие подписки", not B.is_plus(REF))
+
+    print("=== 13. планировщики не падают")
+    for fn in (B.plus_renew_pass,):
+        try: await fn(); check(fn.__name__, True)
+        except Exception as e: check(fn.__name__, False, repr(e))
+    print()
+    print(f"=== ИТОГО plus: провалов {len(fails)}" + ("" if not fails else " — " + "; ".join(fails)))
+asyncio.run(main())

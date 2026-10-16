@@ -438,6 +438,11 @@ function userCardActions(self, u, reload) {
     riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
     showRisk() { showUserRisk(u, reload); },
     showIns() { showUserInsights(u); },
+    plusBtn: 'Grace Plus: ' + (u.plus && u.plus.active ? 'до ' + F.date(u.plus.until) + (u.plus.auto ? ' · автопродление' : '') : 'нет'),
+    async grantPlus() {
+      const v = await UI.sheet({ title: 'Grace Plus для ' + u.name, text: (u.plus && u.plus.active ? 'Сейчас активен до ' + F.date(u.plus.until) + '. ' : 'Сейчас не активен. ') + 'Сколько дней подарить (добавится к текущему сроку)? 0 — снять подписку.', fields: [{ label: 'Дней', numeric: true, ph: 'например, 30' }], action: 'Применить' });
+      if (v && v[0] !== '' && await userAction(u.id, 'plus', { days: v[0] }, 'готово')) reload();
+    },
     ...insHead(u),
     canManage: can('clients_manage'), canDanger: can('danger'), canRole: can('roles') && !u.is_admin && G.me && Number(G.me.id) !== Number(u.id),
     roleBtn: 'Роль в сервисе: ' + (u.role_name || 'нет'),
@@ -649,8 +654,10 @@ const CFG_DEF = {
   RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька не больше', step: 1, g: 'limits' },
   GIFT_AUTOTOPUP: { t: 'Автопополнение звёзд для подарков', toggle: true, g: 'limits' },
   GIFT_TOPUP_STARS: { t: 'Автопополнение: звёзд за раз', step: 50, g: 'limits' },
+  PLUS_PRICE: { t: 'Цена Grace Plus за 30 дней (для новых)', step: 10, g: 'plus' },
+  PLUS_CASHBACK_PCT: { t: 'Grace Plus: кэшбэк с покупок звёзд', step: 0.5, g: 'plus' },
 };
-const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги' };
+const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги', plus: 'Grace Plus' };
 function cfgFmt(n) { const neg = n < 0; n = Math.abs(n); const s = (Math.round(n * 100) / 100).toString().split('.'); return (neg ? '−' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (s[1] ? ',' + s[1] : ''); }
 async function saveSettings(payload) { const r = await api('/admin/settings', { body: payload }); if (r.errors && r.errors.length) throw new Error(r.errors[0]); return r; }
 
