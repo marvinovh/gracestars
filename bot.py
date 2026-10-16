@@ -28,7 +28,7 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
 from aiogram.client.session.aiohttp import AiohttpSession
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
@@ -92,9 +92,19 @@ Configuration.secret_key = YOO_SECRET
 Configuration.timeout = 8
 Configuration.max_attempts = 2
 
+def _net_retry_safe(api_method: str, err_text: str) -> bool:
+    """можно ли повторить запрос после сетевой ошибки, не рискуя дублем. «не удалось соединиться» — запрос до telegram не доходил, повтор безопасен
+    для любого метода; таймаут и обрыв посреди запроса неоднозначны (сообщение могло уйти), поэтому повторяем только методы без побочных эффектов
+    (правка, чтение, ответ на кнопку, удаление)"""
+    t = err_text.lower()
+    if "cannot connect" in t or "connectorerror" in t or "name or service" in t or "temporary failure" in t:
+        return True
+    return api_method.lower().startswith(("edit", "get", "answer", "delete", "setchat", "setmy"))
+
 class RetrySession(AiohttpSession):
     """лимит telegram (429 «retry after N») — это отказ без выполнения запроса, поэтому его безопасно повторить после паузы.
-    без этого при наплыве клиентов ответы бота молча терялись бы: aiogram сам 429 не повторяет"""
+    без этого при наплыве клиентов ответы бота молча терялись бы: aiogram сам 429 не повторяет.
+    так же повторяем короткие сбои сети до telegram (сброс соединения, таймаут) — до 3 попыток, если повтор безопасен (_net_retry_safe)"""
     async def make_request(self, bot, method, timeout=None):
         for attempt in range(3):
             try:
@@ -104,6 +114,12 @@ class RetrySession(AiohttpSession):
                     raise
                 logging.warning(f"telegram 429 на {type(method).__name__}: ждем {e.retry_after} с и повторяем")
                 await asyncio.sleep(e.retry_after + 0.3)
+            except TelegramNetworkError as e:
+                name = getattr(method, "__api_method__", type(method).__name__)
+                if attempt == 2 or not _net_retry_safe(name, str(e)):
+                    raise
+                logging.info(f"сеть до telegram на {name}: {e} — повтор {attempt + 1}")
+                await asyncio.sleep(0.7 * (attempt + 1))
 
 bot = Bot(token=BOT_TOKEN, session=RetrySession(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
@@ -1661,17 +1677,35 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
 
 _http_session: aiohttp.ClientSession | None = None
 
+_net_log_ts: dict = {}
+
+def _log_net_error(method: str, msg: str):
+    """сетевой сбой после всех повторов: в журнал ошибок — не чаще раза в минуту на метод (при длинном сбое их были бы сотни)"""
+    now = time.time()
+    if now - _net_log_ts.get(method, 0) >= 60:
+        _net_log_ts[method] = now
+        logging.error(f"tg_api {method} network error: {msg}")
+    else:
+        logging.info(f"tg_api {method} network error (повтор в журнале пропущен): {msg}")
+
 async def tg_api(method: str, payload: dict, _retry: bool = False):
     """возвращает (result, error_description). error_description == None при успехе."""
     global _http_session
     if _http_session is None or _http_session.closed:
         _http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
-    try:
-        async with _http_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload) as resp:
-            data = await resp.json()
-    except Exception as e:
-        logging.error(f"tg_api {method} network error: {e}")
-        return None, str(e)
+    data = None
+    for attempt in range(3):
+        try:
+            async with _http_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload) as resp:
+                data = await resp.json()
+            break
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}".rstrip(": ")   # у таймаута текст пустой — раньше в журнале была просто пустая строка
+            if attempt < 2 and _net_retry_safe(method, msg):
+                await asyncio.sleep(0.7 * (attempt + 1))
+                continue
+            _log_net_error(method, msg)
+            return None, "network: " + msg
     if data.get("ok"):
         return data.get("result"), None
     ra = (data.get("parameters") or {}).get("retry_after")
@@ -2060,8 +2094,8 @@ async def _update_live_home(chat_id: int, st: dict, unit: float):
     low = err.lower()
     if "not modified" in low:
         return
-    if "too many requests" in low:
-        return  # пропустим этот тик, в следующий раз повторим
+    if "too many requests" in low or low.startswith("network:"):
+        return  # пропустим этот тик, в следующий раз повторим (сбой сети — не повод переставать обновлять меню человеку)
     # сообщение удалено / недоступно / бот заблокирован — перестаем его обновлять
     if live_home.get(chat_id) is st:
         live_home.pop(chat_id, None)
