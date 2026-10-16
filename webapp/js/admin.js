@@ -127,7 +127,7 @@ class AdminHome extends Screen {
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет' },
         { label: 'Новые клиенты', value: F.int(per.new_users), sub: 'подписка ' + (per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—') },
       ],
-      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'),
+      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'), showPlus: can('stats'),
       supBg: openTk ? 'rgba(255,179,64,0.08)' : '#141217', supBorder: openTk ? 'rgba(255,179,64,0.35)' : 'rgba(255,255,255,0.06)', supIcon: openTk ? '#FFB340' : '#4CE06A', supFg: openTk ? '#FFB340' : '#9A949E',
       supSub: openTk ? openTk + ' ' + F.plural(openTk, 'открытое', 'открытых', 'открытых') : 'открытых нет',
       days7: days7.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽', w: (x.rev / mx7 * 100).toFixed(1), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })),
@@ -844,10 +844,66 @@ class AdminCompetitors extends Screen {
 const AUDIT_FG = ok => ok === 'ok' ? '#FFFFFF' : '#FF8A84';
 function auditRow(e) {
   const bad = e.result !== 'ok';
-  return { who: e.name + (e.role_name ? ' · ' + e.role_name : ''), when: F.dm(e.ts) + ' ' + F.time(e.ts), action: (bad ? '[' + e.result + '] ' : '') + e.action + (e.target ? ' · ' + e.target : ''),
+  return { who: e.name + (e.role_name ? ' · ' + e.role_name : ''), when: F.time(e.ts), action: (bad ? '[' + e.result + '] ' : '') + e.action + (e.target ? ' · ' + e.target : ''),
     hasDetails: !!e.details, details: e.details, meta: e.src, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result,
     target: e.target, hasTarget: !!e.target, e_action: e.action };
 }
+/* ---------------- grace plus: статистика и подписчики (общее для мини-аппа и десктопа) ---------------- */
+function plusTiles(s) {
+  const t = (label, value, sub, fg) => ({ label, value, sub, fg: fg || '#FFFFFF' });
+  const pl = (n, a, b, c) => F.int(n) + ' ' + F.plural(n, a, b, c);
+  return [
+    t('Подписчиков сейчас', F.int(s.active), s.active_auto + ' с автопродлением · ' + s.active_manual + ' без', '#FFC46B'),
+    t('Регулярный доход в месяц', F.money0(s.mrr_auto) + ' ₽', 'от автопродлений · если продлят все: ' + F.money0(s.mrr_all) + ' ₽'),
+    t('Выручка за 30 дней', F.money0(s.rev_30) + ' ₽', pl(s.pay_30, 'оплата', 'оплаты', 'оплат') + ' · за 7 дней ' + F.money0(s.rev_7) + ' ₽'),
+    t('Всего получено', F.money0(s.rev_all) + ' ₽', pl(s.pay_all, 'оплата', 'оплаты', 'оплат') + ' от ' + pl(s.ever, 'подписчика', 'подписчиков', 'подписчиков')),
+    t('Новых подписчиков', F.int(s.new_7) + ' за 7 дн.', F.int(s.new_30) + ' за 30 дней', '#4CE06A'),
+    t('Ушли за 30 дней', F.int(s.churn_30), 'подписка закончилась и не продлена', s.churn_30 ? '#FF8A84' : '#FFFFFF'),
+    t('Продления', s.renew_ok + ' / ' + s.renew_bad, 'удачных / неудачных автосписаний', s.renew_bad ? '#FFC46B' : '#FFFFFF'),
+    t('Доля клиентов', F.num(s.share_users) + '%', F.num(s.share_buyers) + '% от тех, кто покупал звёзды'),
+    t('Кэшбэк выдан', F.money0(s.cashback_all) + ' ₽', 'за 30 дней ' + F.money0(s.cashback_30) + ' ₽ (' + F.num(s.cashback_pct) + '% с покупок)'),
+    t('Покупки подписчиков', F.int(s.buy30_n) + ' · ' + F.money0(s.buy30_sum) + ' ₽', 'за 30 дней у текущих подписчиков'),
+    t('Скоро закончится', F.int(s.expiring_3d), 'в ближайшие 3 дня, из них с автопродлением ' + s.due_auto_3d, s.expiring_3d > s.due_auto_3d ? '#FFC46B' : '#FFFFFF'),
+    t('Реферальная ставка plus', F.num(s.ref_first) + '% и ' + F.num(s.ref_next) + '%', 'вместо обычных ставок'),
+  ];
+}
+function plusDays(s) {
+  const mx = Math.max(1, ...s.days14.map(x => x.sum));
+  return s.days14.map(x => ({ label: (x.today ? 'сегодня · ' : '') + x.dm, sum: x.n ? x.n + ' · ' + F.money0(x.sum) + ' ₽' : '—', w: Math.round(x.sum / mx * 100), fw: x.today ? 800 : 600, fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.sum ? '#FFC46B' : '#6F6A73' }));
+}
+function plusRows(d, open) {
+  return d.rows.map(r => ({
+    name: r.name, initial: F.initial(r.name), photo: r.av, bg: avatarBg(r.id),
+    status: r.active ? 'до ' + F.dm(r.until) + ' · ' + (r.days_left < 1 ? 'меньше дня' : F.int(r.days_left) + ' дн.') : 'закончился ' + F.dm(r.until), fg: r.active ? '#4CE06A' : '#9A949E',
+    auto: r.auto ? 'автопродление' + (r.card ? ' · ' + r.card : '') : (r.active ? 'без автопродления' : (r.fails ? 'не удалось списать' : 'не продлён')),
+    paid: r.paid_n + ' ' + F.plural(r.paid_n, 'оплата', 'оплаты', 'оплат') + ' · ' + F.money0(r.paid_sum) + ' ₽', sub: r.renewals ? r.renewals + ' ' + F.plural(r.renewals, 'продление', 'продления', 'продлений') : 'без продлений',
+    started: F.dm(r.started), open() { open(r); },
+  }));
+}
+function plusChips(self, d, st) {
+  const L = [['active', 'Активные'], ['auto', 'С автопродлением'], ['manual', 'Без автопродления'], ['ended', 'Истекшие'], ['all', 'Все']];
+  return L.map(([k, l]) => ({ label: l + ' · ' + (d.counts[k] || 0), bg: k === st.f ? GRAD : '#141217', fg: k === st.f ? '#1A0E00' : '#FFFFFF', pick() { UI.haptic('select'); self.go({ f: k, page: 1 }); } }));
+}
+class AdminPlus extends Screen {
+  constructor(p) { super(p); this.state = { f: 'active', q: '', page: 1 }; }
+  url(st) { st = st || this.state; return '/admin/plus?f=' + st.f + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  async load() { this.d = await api(this.url()); this.state.page = this.d.page; }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const d = await api(this.url(next)); if (!this.alive) return; this.d = d; this.setState(Object.assign(patch, { page: d.page })); } catch (e) { UI.err(e); }
+  }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, s = d.stats;
+    return Object.assign({
+      headLine: F.int(s.active) + ' ' + F.plural(s.active, 'подписчик', 'подписчика', 'подписчиков') + ' · ' + F.money0(s.mrr_auto) + ' ₽/мес',
+      tiles: plusTiles(s), days: plusDays(s), daysSum: F.money0(s.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.',
+      chips: plusChips(self, d, st), q: st.q, onQ(e) { self.search(e.target); },
+      rows: plusRows(d, r => App.go('admin/User', { id: r.id })), empty: !d.rows.length,
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
+  }
+}
+
 class AdminAudit extends Screen {
   constructor(p) { super(p); this.state = { tab: can('audit') ? 'log' : 'team', q: '', page: 1 }; }
   url(st) { st = st || this.state; return '/admin/audit?q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }

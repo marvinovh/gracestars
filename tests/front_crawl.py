@@ -79,12 +79,12 @@ async def main():
         clients = await api_get(page, "/admin/clients")
         oid = next((r["id"] for r in orders.get("rows", []) if isinstance(r["id"], int)), None)   # карточка заказа открывается только у обычных заказов (оплаты grace plus — «P…»)
         uid = clients["rows"][0]["id"] if clients.get("rows") else None
-        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
+        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Plus"):
             await visit(page, w, n, wait=2000)
         tks = await api_get(page, "/admin/tickets")
         if tks.get("rows"): await visit(page, w, "admin/Ticket", {"id": tks["rows"][0]["id"]})
         print("=== мини-апп: повторное открытие (из кэша)")
-        for n in ("Main", "Profile", "Referrals", "Roulette", "Plus", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
+        for n in ("Main", "Profile", "Referrals", "Roulette", "Plus", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Plus"):
             await visit(page, w, n, wait=700)
         if oid: await visit(page, w, "admin/Order", {"id": oid})
         if uid:
@@ -105,11 +105,11 @@ async def main():
         page = await ctx.new_page(); w = Watch(page)
         await page.route("**/api/**", guard)
         await page.goto(BASE); await page.evaluate("t => localStorage.setItem('grace_session', t)", token); await page.goto(BASE); await page.wait_for_timeout(3500)
-        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit")
+        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit", "desk/Plus")
         for n in DESK:
             await visit(page, w, n, wait=2200)
         print("=== десктоп: у каждой страницы свой адрес")
-        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/payments", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit"}
+        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/payments", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit", "desk/Plus": "/plus"}
         errs = []
         for n, pth in PATHS.items():
             await page.evaluate("n => App.go(n, {})", n); await page.wait_for_timeout(500)
@@ -118,7 +118,7 @@ async def main():
         # кнопка «назад»: возвращает на предыдущую страницу по адресу
         await page.go_back(); await page.wait_for_timeout(1500)
         got = await page.evaluate("() => [location.pathname, App.curName]")
-        if got != ["/support", "desk/Support"]: errs.append(f"«назад»: {got}")
+        if got != ["/audit", "desk/Audit"]: errs.append(f"«назад»: {got}")
         # прямой заход по адресу и обновление страницы
         await page.goto(BASE + "payments"); await page.wait_for_timeout(3000)
         got = await page.evaluate("() => [location.pathname, App.curName]")

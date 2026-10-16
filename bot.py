@@ -6496,8 +6496,8 @@ def build_order_history(user_id: int) -> list[dict]:
         else:
             items.append({"ts": ts, "kind": kind, "id": oid, "stars": stars, "recipient": recip, "amount": amt,
                           "status": "оплачено, выдача не завершена — напишите в поддержку", "provider": provider, "tx": None})
-    for pdays, pamt, pts, pkind in db_query("SELECT days, amount, COALESCE(paid_at, created_at), kind FROM plus_payments WHERE user_id = ? AND status = 'paid'", (user_id,), fetchall=True):
-        items.append({"ts": pts, "kind": "plus", "id": None, "tid": None, "plus": True, "stars": pdays, "recipient": "grace plus", "amount": pamt,
+    for ppid, pdays, pamt, pts, pkind in db_query("SELECT id, days, amount, COALESCE(paid_at, created_at), kind FROM plus_payments WHERE user_id = ? AND status = 'paid'", (user_id,), fetchall=True):
+        items.append({"ts": pts, "kind": "plus", "id": None, "tid": None, "pid": ppid, "plus": True, "stars": pdays, "recipient": "grace plus", "amount": pamt,
                       "status": "выдано ✓", "provider": "юkassa" + (" (автопродление)" if pkind == "renew" else ""), "tx": None, "done_ts": pts})
     for tid, amt, stars, ts, recip, h, pm in txs:
         if tid not in used_tx:  # покупка без счета юkassa — оплата с баланса
@@ -6508,7 +6508,7 @@ def build_order_history(user_id: int) -> list[dict]:
 
 def _order_text(it: dict) -> str:
     if it["kind"] == "plus":
-        return (f"<b>grace plus</b> · {_fmt_dt(it['ts'])}\n"
+        return (f"<b>grace plus #P{it.get('pid')}</b> · {_fmt_dt(it['ts'])}\n"
                 f"подписка на {it['stars']} дн. · {it['amount']:.2f} ₽\nоплата: {it['provider']}\nстатус: {it['status']}")
     num = f"#{it['id']}" if it.get("id") else f"#T{it['tid']}"
     if it["kind"] == "topup":

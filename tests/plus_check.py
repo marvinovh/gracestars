@@ -227,7 +227,7 @@ async def main():
     check("POST /plus/auto", r.get("auto") is False)
     prof = j(await W.profile(Req(NP)))
     check("профиль: признак plus", prof["plus"]["active"] is True)
-    check("профиль мини-аппа: подписка среди покупок («Grace Plus · 30 дн.»)", any(o["kind"] == "plus" and "Grace Plus" in o["title"] for o in prof["orders"]), str([o.get("kind") for o in prof["orders"]][:6]))
+    check("профиль мини-аппа: подписка среди покупок («Grace Plus · 30 дн.»)", any(o["kind"] == "plus" and "Grace Plus" in o["title"] and o["id"].startswith("#P") and o["id"] != "#plus" for o in prof["orders"]), str([o.get("kind") for o in prof["orders"]][:6]))
     ro = j(await W.roulette(Req(NP)))
     check("рулетка: plus-флаг и нет блокировки", ro["plus"] is True and not ro["lock"])
 
@@ -255,6 +255,18 @@ async def main():
     rq = Req(NP); rq.query = {"f": "all", "q": "grace plus"}
     res = j(await W.admin_orders(rq))
     check("API списка оплат: поиск «grace plus» находит подписки", res["found"] > 0 and all(r["kind"] == "plus" for r in res["rows"]), str(res["found"]))
+
+    print("=== 13б. админка: статистика grace plus")
+    rq = Req(NP); rq.query = {"f": "all"}
+    st = j(await W.admin_plus(rq))
+    s_ = st["stats"]
+    check("статистика: подписчики, доход, платежи, доли", s_["ever"] >= 3 and s_["active"] >= 1 and s_["rev_all"] >= 99 and s_["pay_all"] >= 1 and len(s_["days14"]) == 14, str({k: s_[k] for k in ("ever", "active", "rev_all", "pay_all")}))
+    check("в списке у подписчика: до какого числа, автопродление, сколько заплатил", all(k in st["rows"][0] for k in ("until", "auto", "paid_n", "paid_sum", "renewals", "days_left")))
+    rq = Req(NP); rq.query = {"f": "active", "q": "plainuser"}
+    one = j(await W.admin_plus(rq))
+    check("поиск по @username и фильтр «активные»", one["found"] == 1 and one["rows"][0]["id"] == NP and one["counts"]["all"] == 1, str(one["found"]))
+    rq = Req(NP); rq.query = {"f": "ended"}
+    check("фильтр «истекшие» не падает", j(await W.admin_plus(rq))["found"] >= 0)
 
     print("=== 14. реферальная ставка plus")
     RF, FR1, FR2 = 990300001, 990300002, 990300003      # приглашающий (plus), его два реферала

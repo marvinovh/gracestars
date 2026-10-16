@@ -7,13 +7,13 @@ const ROUTES = {
   'admin/Support': AdminSupport, 'admin/Ticket': AdminTicket, 'admin/Competitors': AdminCompetitors,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
-  'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport, 'desk/Audit': DeskAudit, 'admin/Audit': AdminAudit,
+  'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport, 'desk/Audit': DeskAudit, 'admin/Audit': AdminAudit, 'desk/Plus': DeskPlus, 'admin/Plus': AdminPlus,
 };
 const TABS = new Set(['Main', 'Plus', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
-  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support', 'desk/Audit', 'admin/Support']);
+  'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support', 'desk/Audit', 'desk/Plus', 'admin/Support']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'Plus', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order', 'admin/Support', 'admin/Competitors',
-  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support']);
+  'admin/Clients', 'admin/User', 'admin/Marketing', 'admin/Settings', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support', 'desk/Plus', 'admin/Plus']);
 const SNAP_SKIP = new Set(['params', 'state', 'alive', 'timers', 'tpl', 'ready', 'polling']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -209,8 +209,8 @@ window.addEventListener('resize', () => { if (App.el) fitText(App.el); });
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (App.el) fitText(App.el); });
 
 /* ---------------- приложение ---------------- */
-const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'payments', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Login': 'login' };
-const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Оплаты', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Login': 'Вход' };
+const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'payments', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Plus': 'plus', 'desk/Login': 'login' };
+const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Оплаты', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Plus': 'Grace Plus', 'desk/Login': 'Вход' };
 const DESK_BY_PATH = Object.fromEntries(Object.entries(DESK_PATH).map(([k, v]) => [v, k]));
 DESK_BY_PATH.orders = 'desk/Orders';   // старый адрес /orders открывает «оплаты»
 const App = {
@@ -218,7 +218,7 @@ const App = {
   /* боковое меню десктопа: пункты, на которые у роли нет права, прячем (сервер всё равно не даст данные) */
   applyPerms() {
     if (!G.desk || !G.me || !this.el) return;
-    const NEED = { Dashboard: 'stats', Orders: 'orders_view', Clients: 'clients_view', Marketing: 'marketing', Settings: 'settings', Competitors: 'stats', Support: 'support', Audit: 'audit' };
+    const NEED = { Dashboard: 'stats', Orders: 'orders_view', Clients: 'clients_view', Marketing: 'marketing', Settings: 'settings', Competitors: 'stats', Support: 'support', Audit: 'audit', Plus: 'stats' };
     this.el.querySelectorAll('nav[aria-label^="Разделы админки"] a[href]').forEach(a => {
       const k = (a.getAttribute('href') || '').replace('.dc.html', '');
       if (NEED[k] && !can(NEED[k])) a.style.display = 'none';
@@ -391,7 +391,7 @@ const App = {
   prefetchAll() {
     if (G.desk) {
       if (can('support')) startTicketAlerts();
-      const DN = { 'desk/Dashboard': 'stats', 'desk/Orders': 'orders_view', 'desk/Clients': 'clients_view', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Competitors': 'stats', 'desk/Support': 'support', 'desk/Audit': 'audit' };
+      const DN = { 'desk/Dashboard': 'stats', 'desk/Orders': 'orders_view', 'desk/Clients': 'clients_view', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Competitors': 'stats', 'desk/Support': 'support', 'desk/Audit': 'audit', 'desk/Plus': 'stats' };
       return this.prefetch(Object.keys(DN).filter(k => can(DN[k])));
     }
     const adm = G.me && G.me.is_admin;

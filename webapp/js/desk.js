@@ -91,15 +91,15 @@ class DeskLogin extends Screen {
 class DeskDashboard extends Screen {
   constructor(p) { super(p); this.state = { p: 't' }; }
   async load() {
-    const [s, dl, h] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null), loadSidebar()]);
-    this.d = s; this.dl = dl; this.h = h; SB.d = SB.d || s;
+    const [s, dl, h, au] = await Promise.all([api('/admin/summary?p=' + this.state.p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null), can('audit') ? api('/admin/audit?page=1&per=12').catch(() => null) : null, loadSidebar()]);
+    this.d = s; this.dl = dl; this.h = h; this.au = au; SB.d = SB.d || s;
     deskLive(this, () => this.refresh());
   }
   async refresh() {
     const p = this.state.p;
-    const [d, dl, h] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null)]);
+    const [d, dl, h, au] = await Promise.all([api('/admin/summary?p=' + p), api('/admin/delivery?p=24'), api('/admin/health').catch(() => null), can('audit') ? api('/admin/audit?page=1&per=12').catch(() => null) : null]);
     if (p !== this.state.p) return;   // пока грузили, выбрали другой период — эти данные уже не нужны
-    this.d = d; this.dl = dl; if (h) this.h = h;
+    this.d = d; this.dl = dl; if (h) this.h = h; if (au) this.au = au;
     if (p === 't') { SB.d = d; SB.ts = Date.now(); } else await loadSidebar(true);
   }
   async pick(k) { this.setState({ p: k }); try { this.d = await api('/admin/summary?p=' + k); App.schedule(); } catch (e) { UI.err(e); } }
@@ -164,6 +164,9 @@ class DeskDashboard extends Screen {
       dash: (276.5 * (1 - (dn ? dl.fast / dn : 0))).toFixed(1), median: dl.median != null ? F.sec(dl.median) : '—', avg: F.sec(dl.avg), p95: F.sec(dl.p95),
       okPct: dl.attempts ? Math.round(dl.oks / dl.attempts * 100) + '%' : '—', f1: Math.max(0.01, pc(dl.fast)), f2: Math.max(0.01, pc(dl.mid)), f3: Math.max(0.01, pc(dl.slow)), p1: pc(dl.fast) + '%', p2: pc(dl.mid) + '%', p3: pc(dl.slow) + '%',
       probN: d.problems.length, probs: d.problems.slice(0, 4).map(p => ({ id: p.id, item: p.item, to: p.to, sum: F.money0(p.sum), reason: p.reason, ago: p.ago + ' назад' })), noProbs: !d.problems.length,
+      showAudit: !!this.au, showRecent: !this.au,
+      auditRows: this.au ? this.au.rows.map(e => ({ when: F.time(e.ts), who: e.name, role: e.role_name || 'клиент', src: e.src, action: e.action, hasTarget: !!e.target, target: e.target,
+        hasDetails: !!e.details, details: e.details, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result })) : [], auditEmpty: !!this.au && !this.au.rows.length,
       recent: d.recent.map(o => { const s = DESK_ST[o.st]; return { id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2] }; }),
     });
   }
@@ -692,6 +695,29 @@ class DeskSupport extends Screen {
   }
 }
 
+class DeskPlus extends Screen {
+  constructor(p) { super(p); this.state = { f: 'active', q: '', page: 1 }; }
+  url(st) { st = st || this.state; return '/admin/plus?f=' + st.f + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
+  async load() {
+    const [d] = await Promise.all([api(this.url()), loadSidebar()]);
+    this.d = d; this.state.page = d.page;
+    deskLive(this, async () => { const st0 = Object.assign({}, this.state); const d = await api(this.url(st0)); if (st0.page === this.state.page && st0.q === this.state.q && st0.f === this.state.f) this.d = d; });
+  }
+  async go(patch) {
+    const next = Object.assign({}, this.state, patch);
+    try { const d = await api(this.url(next)); if (!this.alive) return; this.d = d; this.setState(Object.assign(patch, { page: d.page })); } catch (e) { UI.err(e); }
+  }
+  search(el) { clearTimeout(this.qt); this.qt = setTimeout(() => { const q = el.value.trim(); if (q !== String(this.state.q).trim()) this.go({ q, page: 1 }); }, 350); }
+  renderVals() {
+    const self = this, st = this.state, d = this.d, s = d.stats;
+    return Object.assign(sidebarVals(), {
+      tiles: plusTiles(s), days: plusDays(s), daysSum: F.money0(s.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.',
+      chips: plusChips(self, d, st), q: st.q, onQ(e) { self.search(e.target); },
+      rows: plusRows(d, r => App.go('desk/Clients', { sel: r.id })), empty: !d.rows.length,
+    }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
+  }
+}
+
 class DeskAudit extends Screen {
   constructor(p) { super(p); this.state = { q: '', actor: 0, page: 1 }; this.t = { team: [], roles: [] }; }
   url(st) { st = st || this.state; return '/admin/audit?q=' + encodeURIComponent(String(st.q).trim()) + '&actor=' + st.actor + '&page=' + st.page; }
@@ -712,7 +738,7 @@ class DeskAudit extends Screen {
       headLine: F.int(d.found) + ' ' + F.plural(d.found, 'запись', 'записи', 'записей') + ' · обновляется само',
       q: st.q, onQ(e) { self.search(e.target); },
       who: who.map(w => ({ label: w.label, bg: w.id === st.actor ? GRAD : '#141217', fg: w.id === st.actor ? '#1A0E00' : '#FFFFFF', pick() { self.go({ actor: w.id, page: 1 }); } })),
-      rows: d.rows.map(e => ({ when: F.dm(e.ts) + ' ' + F.time(e.ts), who: e.name, role: e.role_name || 'клиент', src: e.src, action: e.action, hasTarget: !!e.target, target: e.target,
+      rows: d.rows.map(e => ({ when: F.time(e.ts), who: e.name, role: e.role_name || 'клиент', src: e.src, action: e.action, hasTarget: !!e.target, target: e.target,
         hasDetails: !!e.details, details: e.details, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result })),
       empty: !d.rows.length,
       team: t.team.map(m => ({ name: m.name, initial: F.initial(m.name), role: m.role_name, bg: m.role === 'owner' ? GRAD : avatarBg(m.id), open() { if (!m.locked) App.go('desk/Clients', { sel: m.id }); } })),

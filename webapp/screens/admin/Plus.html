@@ -1,0 +1,54 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder,textarea::placeholder{color:#6F6A73}input:focus,textarea:focus{outline:none;border-color:rgba(255,165,58,0.6)}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: -120px; top: -120px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 68%)"></div>
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+
+<div style="display: flex; flex-direction: column; gap: 2px; padding: 8px 4px 0">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700">Grace Plus</h1>
+<span style="font-size: 14px; color: #9A949E">{{headLine}}</span>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<template data-for="tiles" data-as="t"><div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0">
+<span style="font-size: 11px; font-weight: 700; color: #9A949E">{{t.label}}</span>
+<span style="font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: {{t.fg}}">{{t.value}}</span>
+<span style="font-size: 11px; color: #9A949E; line-height: 1.3">{{t.sub}}</span>
+</div></template>
+</div>
+
+<div style="display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px">
+<template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="flex: none; height: 38px; padding: 0 14px; border-radius: 19px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">{{c.label}}</button></template>
+</div>
+<label style="height: 46px; border-radius: 23px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); display: flex; align-items: center; gap: 8px; padding: 0 16px; flex: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+<input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="@username или id" aria-label="Поиск подписчика" style="flex: 1; min-width: 0; height: 42px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 15px">
+</label>
+
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<template data-for="rows" data-as="r"><button type="button" onClick="{{r.open}}" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; text-align: left; cursor: pointer; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="position: relative; overflow: hidden; width: 38px; height: 38px; border-radius: 19px; background: {{r.bg}}; color: #FFFFFF; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">{{r.initial}}<img src="{{r.photo}}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{r.name}}</span><span style="font-size: 12px; font-weight: 700; color: {{r.fg}}">{{r.status}}</span><span style="font-size: 12px; color: #9A949E">{{r.auto}}</span></span>
+<span style="flex: none; display: flex; flex-direction: column; gap: 2px; align-items: flex-end"><span style="font-size: 13px; font-weight: 700">{{r.paid}}</span><span style="font-size: 11px; color: #9A949E">{{r.sub}}</span></span>
+</button></template>
+<template data-if="empty"><div style="padding: 28px 14px; text-align: center; font-size: 14px; color: #9A949E">Подписчиков нет</div></template>
+<div style="padding: 0 14px 12px"><template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template></div>
+</div>
+
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">оплаты по дням</span><span style="font-size: 13px; font-weight: 800; color: #FFC46B">{{daysSum}}</span></div>
+<template data-for="days" data-as="x"><div style="display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-weight: {{x.fw}}; color: {{x.fg}}">{{x.label}}</span><span style="font-weight: 700; color: {{x.lfg}}">{{x.sum}}</span></div>
+<div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{x.w}}%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div>
+</div></template>
+</div>
+
+</div>
+<nav aria-label="Разделы админки" style="display: none"></nav>
+</div>

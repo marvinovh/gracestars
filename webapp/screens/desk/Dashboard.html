@@ -33,7 +33,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <a class="nv" href="Settings.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
 <a class="nv" href="Competitors.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15l4-5 3 3 5-7"/></svg>Конкуренты</a>
 <a class="nv" href="Support.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>Поддержка</a>
-<a class="nv" href="Audit.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>Журнал</a>
+<a class="nv" href="Plus.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4h11l3.5 5-9 11L3 9z"/><path d="M3 9h18M9 4l-1.5 5L12 20l4.5-11L15 4"/></svg>Grace Plus</a>
 </nav>
 <div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
 <span style="display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: {{sbSalesFg}}"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: {{sbSalesDot}}"></span>{{sbSalesText}}</span>
@@ -166,7 +166,17 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 </div>
 
-<div style="position: relative; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<template data-if="showAudit"><div style="position: relative; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 18px 20px 10px"><span style="font-size: 17px; font-weight: 700">Журнал действий</span><a href="Audit.dc.html" style="font-size: 13px; font-weight: 700; text-decoration: none">Весь журнал и команда →</a></div>
+<template data-for="auditRows" data-as="e"><div class="tr" style="display: grid; grid-template-columns: 124px 190px minmax(0, 1fr) auto; gap: 14px; padding: 12px 20px; border-top: 0.5px solid rgba(255,255,255,0.06); align-items: start; font-size: 14px">
+<span style="color: #9A949E; white-space: nowrap">{{e.when}}</span>
+<span style="display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{e.who}}</span><span style="font-size: 12px; color: #9A949E">{{e.role}} · {{e.src}}</span></span>
+<span style="min-width: 0; overflow-wrap: anywhere; line-height: 1.4"><span style="color: {{e.fg}}; font-weight: 600">{{e.action}}</span><template data-if="e.hasTarget"><span style="color: #9A949E"> · {{e.target}}</span></template><template data-if="e.hasDetails"><span style="display: block; font-size: 12px; color: #9A949E">{{e.details}}</span></template></span>
+<span style="font-size: 12px; font-weight: 700; color: {{e.fg}}; white-space: nowrap">{{e.result}}</span>
+</div></template>
+<template data-if="auditEmpty"><div style="padding: 24px 20px; text-align: center; font-size: 14px; color: #9A949E; border-top: 0.5px solid rgba(255,255,255,0.06)">Записей пока нет</div></template>
+</div></template>
+<template data-if="showRecent"><div style="position: relative; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); overflow: hidden">
 <div style="display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 10px"><span style="font-size: 17px; font-weight: 700">Последние заказы</span><a href="Orders.dc.html" style="font-size: 13px; font-weight: 700; text-decoration: none">Все заказы →</a></div>
 <div style="overflow-x: auto">
 <table style="width: 100%; min-width: 760px; border-collapse: collapse; font-size: 14px">
@@ -186,6 +196,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </table>
 </div>
 </div>
+</template>
 
 <div style="position: relative; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 6px"><h2 style="margin: 0; font-size: 20px; font-weight: 700">Состояние систем</h2><span style="font-size: 14px; font-weight: 700; color: {{sumFg}}">{{sumText}}</span></div>
 

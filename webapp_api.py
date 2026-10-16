@@ -843,7 +843,7 @@ async def profile(request):
                 items.append({"title": f"+{it['amount']:.0f} ₽ на баланс", "id": f"#{it['id']}", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "topup"})
             continue
         if it["kind"] == "plus":   # grace plus показываем как покупку: «Grace Plus · 30 дней»
-            items.append({"title": f"Grace Plus · {it['stars']} дн.", "id": "#plus", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "plus", "tx": None})
+            items.append({"title": f"Grace Plus · {it['stars']} дн.", "id": f"#P{it.get('pid')}", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "plus", "tx": None})
             continue
         recip = str(it.get("recipient") or "")
         to = "себе" if own and recip.lower() == own else recip
@@ -1355,6 +1355,75 @@ async def admin_heatmap(request):
 async def admin_hours_suggest(request):
     """предложение расписания наценки по часам из реальных покупок за 30 дней (расчёт — B.hours_suggest_calc, тот же, что в ночной автонастройке). применяет админ сам"""
     return ok(auto=B.hours_auto_on(), **B.hours_suggest_calc())
+
+PLUS_FILTERS = ("active", "auto", "manual", "ended", "all")
+
+async def admin_plus(request):
+    """grace plus для админа: сводка (сколько подписчиков, сколько платят, регулярный доход, оттоки, кэшбэк) и список подписчиков с поиском, фильтром и страницами"""
+    f = request.query.get("f", "active")
+    f = f if f in PLUS_FILTERS else "active"
+    qtext = (request.query.get("q") or "").strip().lower().lstrip("@")
+    page, per = _page_args(request)
+    now = int(time.time())
+    day = 86400
+    subs = qa("SELECT s.user_id, u.username, s.until, s.auto, s.pm_id, s.card, s.price, s.started_at, s.renewals, s.fails, s.cancelled_at FROM plus_subs s LEFT JOIN users u ON u.user_id = s.user_id")
+    paid = {r[0]: (r[1], r[2]) for r in qa("SELECT user_id, COUNT(*), COALESCE(SUM(amount), 0) FROM plus_payments WHERE status = 'paid' GROUP BY user_id")}
+    def is_act(r): return (r[2] or 0) > now
+    def is_auto(r): return bool(r[3] and r[4])
+    act = [r for r in subs if is_act(r)]
+    act_auto = [r for r in act if is_auto(r)]
+    ended = [r for r in subs if (r[2] or 0) > 0 and not is_act(r)]
+    users_total = (q1("SELECT COUNT(*) FROM users") or [0])[0]
+    buyers = (q1("SELECT COUNT(DISTINCT user_id) FROM transactions") or [0])[0]
+    n_all, sum_all = B.plus_income()
+    n30, sum30 = B.plus_income(now - 30 * day)
+    n7, sum7 = B.plus_income(now - 7 * day)
+    n_day, sum_day = B.plus_income(now - day)
+    first_paid = lambda since: (q1("SELECT COUNT(DISTINCT user_id) FROM plus_payments WHERE status = 'paid' AND kind = 'first' AND COALESCE(paid_at, created_at) >= ?", (since,)) or [0])[0]
+    renew_ok = (q1("SELECT COUNT(*) FROM plus_payments WHERE kind = 'renew' AND status = 'paid'") or [0])[0]
+    renew_bad = (q1("SELECT COUNT(*) FROM plus_payments WHERE kind = 'renew' AND status = 'canceled'") or [0])[0]
+    cb_all = float((q1("SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason = 'cashback'") or [0])[0] or 0)
+    cb30 = float((q1("SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason = 'cashback' AND ts >= ?", (now - 30 * day,)) or [0])[0] or 0)
+    churn30 = sum(1 for r in ended if (r[2] or 0) >= now - 30 * day)
+    act_ids = [r[0] for r in act]
+    # покупки звезд активных подписчиков за 30 дней (чтобы видеть, окупается ли кэшбэк и скидки)
+    buy30 = q1(f"SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND user_id IN ({','.join(map(str, act_ids)) or '0'})", (now - 30 * day,))
+    days14 = []
+    d0 = datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0)
+    for i in range(14):
+        a = int((d0 - datetime.timedelta(days=i)).timestamp())
+        n, sm = B.plus_income(a, a + day)
+        days14.append({"dm": (d0 - datetime.timedelta(days=i)).strftime("%d.%m"), "n": n, "sum": round(sm, 2), "today": i == 0})
+    stats = {
+        "active": len(act), "active_auto": len(act_auto), "active_manual": len(act) - len(act_auto), "ended": len(ended), "ever": len(subs),
+        "price": B.PLUS_PRICE, "mrr_auto": round(sum((r[6] or B.PLUS_PRICE) for r in act_auto), 2), "mrr_all": round(sum((r[6] or B.PLUS_PRICE) for r in act), 2),
+        "rev_all": round(sum_all, 2), "rev_30": round(sum30, 2), "rev_7": round(sum7, 2), "rev_day": round(sum_day, 2), "pay_all": n_all, "pay_30": n30,
+        "new_7": first_paid(now - 7 * day), "new_30": first_paid(now - 30 * day), "churn_30": churn30,
+        "renew_ok": renew_ok, "renew_bad": renew_bad,
+        "expiring_3d": sum(1 for r in act if (r[2] or 0) <= now + 3 * day), "due_auto_3d": sum(1 for r in act_auto if (r[2] or 0) <= now + 3 * day),
+        "share_users": round(len(act) / users_total * 100, 2) if users_total else 0, "share_buyers": round(len(act) / buyers * 100, 2) if buyers else 0,
+        "cashback_all": round(cb_all, 2), "cashback_30": round(cb30, 2), "buy30_n": buy30[0], "buy30_sum": round(buy30[1], 2),
+        "avg_paid": round(sum_all / len(subs), 2) if subs else 0,
+        "ref_first": B.PLUS_REF_FIRST_PCT, "ref_next": B.PLUS_REF_NEXT_PCT, "cashback_pct": B.PLUS_CASHBACK_PCT, "days14": days14}
+    def row(r):
+        uid, un, until, auto, pm, card, price, started, renewals, fails, cancelled = r
+        pn, ps = paid.get(uid, (0, 0))
+        return {"id": uid, "name": uname_of(un, uid), "av": avatar_url(uid), "until": until or 0, "active": (until or 0) > now, "auto": bool(auto and pm), "has_pm": bool(pm), "card": card or "",
+                "price": price or B.PLUS_PRICE, "started": started or 0, "renewals": renewals or 0, "fails": fails or 0, "paid_n": pn, "paid_sum": round(ps, 2),
+                "days_left": round(((until or 0) - now) / day, 1)}
+    rows = [row(r) for r in subs]
+    if qtext:
+        rows = [x for x in rows if qtext in (x["name"] + " " + str(x["id"])).lower()]
+    counts = {"active": sum(1 for x in rows if x["active"]), "auto": sum(1 for x in rows if x["active"] and x["auto"]), "manual": sum(1 for x in rows if x["active"] and not x["auto"]),
+              "ended": sum(1 for x in rows if not x["active"]), "all": len(rows)}
+    if f == "active": rows = [x for x in rows if x["active"]]
+    elif f == "auto": rows = [x for x in rows if x["active"] and x["auto"]]
+    elif f == "manual": rows = [x for x in rows if x["active"] and not x["auto"]]
+    elif f == "ended": rows = [x for x in rows if not x["active"]]
+    rows.sort(key=lambda x: (0 if x["active"] else 1, x["until"] if x["active"] else -x["until"]))   # активные — по ближайшему концу, истекшие — недавние первыми
+    found = len(rows)
+    pages = max(1, -(-found // per)); page = min(page, pages)
+    return ok(stats=stats, rows=rows[(page - 1) * per: page * per], found=found, page=page, pages=pages, per=per, counts=counts, f=f)
 
 async def admin_funnel_toggle(request):
     on = B._setting("funnel_nudges", "1") == "1"
@@ -2264,7 +2333,7 @@ def make_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw], client_max_size=256 * 1024)
     r = app.router
     r.add_get("/", index)
-    for _p in ("dashboard", "payments", "orders", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
+    for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
         r.add_get("/" + _p, index)
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)
@@ -2295,6 +2364,7 @@ def make_app() -> web.Application:
     r.add_get("/api/roulette", U(roulette))
     r.add_post("/api/roulette/spin", U(roulette_spin))
     r.add_get("/api/admin/summary", A(admin_summary, "stats"))
+    r.add_get("/api/admin/plus", A(admin_plus, "stats", "просмотр grace plus"))
     r.add_get("/api/admin/funnel", A(admin_funnel, "stats"))
     r.add_get("/api/admin/heatmap", A(admin_heatmap, "stats"))
     r.add_get("/api/admin/hours_suggest", A(admin_hours_suggest, "settings"))
