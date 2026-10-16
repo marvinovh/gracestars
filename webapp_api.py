@@ -926,7 +926,7 @@ async def plus_get(request):
     i = B.plus_info(uid)
     now = int(time.time())
     pending = bool(q1("SELECT 1 FROM plus_payments WHERE user_id = ? AND status = 'pending' AND created_at > ?", (uid, now - 1200)))
-    return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spin_hours=B.PLUS_ROULETTE_COOLDOWN // 3600, active=i["active"], until=i["until"], auto=i["auto"],
+    return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spins_per_day=B.PLUS_SPINS_PER_DAY, active=i["active"], until=i["until"], auto=i["auto"],
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
               cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "")
 
@@ -994,11 +994,8 @@ def _web_label(t, v) -> str:
     return "пусто"
 
 def _roulette_state(uid):
-    res = q1("SELECT last_roulette_spin, bonus_spins FROM users WHERE user_id = ?", (uid,))
-    last, bonus = (res[0] or 0, res[1] or 0) if res else (0, 0)
-    cd = B.PLUS_ROULETTE_COOLDOWN if B.is_plus(uid) else 86400   # grace plus: два спина в сутки
-    left = max(0, int(last + cd - time.time()))
-    return left, bonus
+    last, day, n, bonus = B.roulette_row(uid)
+    return B.roulette_left_seconds(uid, last, day, n), bonus   # grace plus: два бесплатных спина в сутки (по мск), остальные — раз в 24 часа
 
 async def roulette(request):
     uid = uid_of(request)
@@ -1006,7 +1003,7 @@ async def roulette(request):
     odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
     total = sum(c for _, _, c in B.ROULETTE_ODDS)
     return ok(sub=await B.check_subscription(uid), channel_url=B.CHANNEL_URL, has_username=bool(request["user"].get("username")),
-              plus=B.is_plus(uid), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
+              plus=B.is_plus(uid), plus_left=(max(0, B.PLUS_SPINS_PER_DAY - B.roulette_counter(*B.roulette_row(uid)[:3])[0]) if B.is_plus(uid) else None), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
               ttl_days=B.DISCOUNT_TTL_DAYS)
 
 _spinning: set = set()   # кто крутит прямо сейчас: параллельный запрос бонусного спина проскакивал мимо блока «пока действует скидка»
@@ -1036,7 +1033,7 @@ async def _roulette_spin(request, uid):
     if left > 0:
         qc("UPDATE users SET bonus_spins = bonus_spins - 1 WHERE user_id = ?", (uid,))
     else:
-        qc("UPDATE users SET last_roulette_spin = ? WHERE user_id = ?", (int(time.time()), uid))
+        B.roulette_free_spin_used(uid)
     u_row = B.get_user(uid)
     ptype, pval = B.roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
     qc("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (uid, ptype, pval, int(time.time())))
@@ -2162,9 +2159,9 @@ async def admin_roulette_reset(request):
         if not row: return err("пользователь не найден")
         target = row[0]
     if target == 0:
-        qc("UPDATE users SET last_roulette_spin = 0")
+        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0")
     else:
-        qc("UPDATE users SET last_roulette_spin = 0 WHERE user_id = ?", (target,))
+        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0 WHERE user_id = ?", (target,))
     await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> админ {uid_of(request)} сбросил кулдаун рулетки {'всем' if target == 0 else target} (мини-апп)", B.TOPIC_ROULETTE)
     return ok(done=True)
 

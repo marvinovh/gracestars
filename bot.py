@@ -387,6 +387,10 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_notified INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_day INTEGER DEFAULT 0")     # день (гггг-мм-дд по мск числом) последнего бесплатного спина
+    except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN roulette_day_n INTEGER DEFAULT 0")   # сколько бесплатных спинов сделано в этот день (у grace plus до двух)
+    except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN discount_notified INTEGER DEFAULT 0")   # discount_expires, о котором уже напомнили
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN last_roulette_spin INTEGER DEFAULT 0")
@@ -4149,10 +4153,20 @@ async def roulette_ready_scheduler():
         try:
             now = int(time.time())
             if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
-                rows = db_query("SELECT user_id, last_roulette_spin FROM users WHERE last_roulette_spin > 0 AND COALESCE(roulette_notified, 0) != last_roulette_spin "
-                                "AND last_roulette_spin + ? <= ? AND last_roulette_spin + 86400 >= ? LIMIT 60", (PLUS_ROULETTE_COOLDOWN, now, now - ROULETTE_NOTIFY_LATE), fetchall=True)
-                # у grace plus спин восстанавливается через 12 ч, у остальных через 24: тех, кому еще рано, пропускаем (метку не ставим — подойдем позже)
-                rows = [(u, t) for u, t in rows if t + (PLUS_ROULETTE_COOLDOWN if is_plus(u) else 86400) <= now][:30]
+                cand = db_query("SELECT user_id, last_roulette_spin, COALESCE(roulette_day, 0), COALESCE(roulette_day_n, 0) FROM users WHERE last_roulette_spin > ? "
+                                "AND COALESCE(roulette_notified, 0) != last_roulette_spin LIMIT 600", (now - ROULETTE_NOTIFY_LATE - 86400,), fetchall=True)
+                today = _msk_day(now)
+                midnight = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+                rows = []
+                for u, t, dday, dn in cand:
+                    if is_plus(u):
+                        # grace plus: напоминаем, только если вчера (или раньше) были сделаны оба спина — сегодня с полуночи доступны новые; один из двух — не напоминаем
+                        dday, dn = (dday, dn) if dday else (_msk_day(t), 1)
+                        if dday < today and dn >= PLUS_SPINS_PER_DAY and now - midnight <= ROULETTE_NOTIFY_LATE:
+                            rows.append((u, t))
+                    elif t + 86400 <= now and t + 86400 >= now - ROULETTE_NOTIFY_LATE:
+                        rows.append((u, t))
+                rows = rows[:30]
                 kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("крутить рулетку", "roulette", "roulette_menu", "5323561935612980423")]])
                 for uid, spin_ts in rows:
                     db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
@@ -4212,7 +4226,43 @@ async def discount_expiry_scheduler():
 PLUS_PRICE = 99.0              # ₽ за период; у действующей подписки цена продления — та, что была при подключении (plus_subs.price)
 PLUS_DAYS = 30
 PLUS_CASHBACK_PCT = 2.0        # % с каждой покупки звезд на баланс
-PLUS_ROULETTE_COOLDOWN = 12 * 3600   # два спина в сутки
+PLUS_SPINS_PER_DAY = 2          # бесплатных спинов в сутки (календарные сутки по мск) у grace plus; у остальных — один раз в 24 часа после последнего
+
+def _msk_day(ts) -> int:
+    d = datetime.datetime.fromtimestamp(ts, MSK)
+    return d.year * 10000 + d.month * 100 + d.day
+
+def roulette_counter(last_spin, day, n, now=None) -> tuple[int, int]:
+    """(сколько бесплатных спинов уже сделано сегодня по мск, сегодняшний день). у записей до введения счетчика его нет — считаем по времени последнего спина"""
+    now = now or time.time()
+    today = _msk_day(now)
+    if day == today:
+        return int(n or 0), today
+    if not day and last_spin and _msk_day(last_spin) == today:
+        return 1, today
+    return 0, today
+
+def roulette_left_seconds(user_id, last_spin, day, n, now=None) -> int:
+    """через сколько секунд будет доступен бесплатный спин (0 — можно крутить сейчас). grace plus: два спина в сутки, счет с полуночи по мск; остальные — 24 часа после последнего"""
+    now = now or time.time()
+    if is_plus(user_id):
+        used, _ = roulette_counter(last_spin, day, n, now)
+        if used < PLUS_SPINS_PER_DAY:
+            return 0
+        d = datetime.datetime.fromtimestamp(now, MSK)
+        nxt = (d + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return max(1, int(nxt.timestamp() - now))
+    return max(0, int((last_spin or 0) + 86400 - now))
+
+def roulette_row(user_id: int):
+    r = db_query("SELECT COALESCE(last_roulette_spin, 0), COALESCE(roulette_day, 0), COALESCE(roulette_day_n, 0), COALESCE(bonus_spins, 0) FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return r or (0, 0, 0, 0)
+
+def roulette_free_spin_used(user_id: int):
+    """записывает бесплатный спин: время последнего и счетчик за сегодня"""
+    last, day, n, _ = roulette_row(user_id)
+    used, today = roulette_counter(last, day, n)
+    db_query("UPDATE users SET last_roulette_spin = ?, roulette_day = ?, roulette_day_n = ? WHERE user_id = ?", (int(time.time()), today, used + 1, user_id), commit=True)
 PLUS_FLASH_HEAD = 30 * 60      # на сколько раньше остальных plus видит акцию (но не больше четверти ее длительности)
 PLUS_RENEW_BEFORE = 3600       # продлеваем за час до конца периода
 PLUS_RETRY_EVERY = 86400       # неудачное списание повторяем раз в сутки
@@ -8387,14 +8437,14 @@ async def admin_reset_roulette_process(message: types.Message, state: FSMContext
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     
     if target_id == 0:
-        db_query("UPDATE users SET last_roulette_spin = 0", commit=True)
+        db_query("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0", commit=True)
         await render_screen(message, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> кулдаун рулетки успешно сброшен для всех пользователей!", kb)
     else:
         user = get_user(target_id)
         if not user:
             return await render_screen(message, "пользователь с таким id не найден в базе данных.", kb)
         
-        db_query("UPDATE users SET last_roulette_spin = 0 WHERE user_id = ?", (target_id,), commit=True)
+        db_query("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0 WHERE user_id = ?", (target_id,), commit=True)
         await render_screen(message, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> кулдаун рулетки успешно сброшен для пользователя с id: <code>{target_id}</code>!", kb)
     
     await state.clear()

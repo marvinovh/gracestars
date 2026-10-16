@@ -118,7 +118,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours, hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next),
+      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next),
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
@@ -559,7 +559,7 @@ class RouletteScreen extends Screen {
     const btnTwo = st.phase !== 'spinning' && !canSpin && !blockedBy;   // ждём следующий спин: «следующий спин» / «через N ч N мин»
     return {
       ruleNote: d.plus
-        ? 'У вас grace plus: крутить можно каждые 12 часов (два спина в день), а действующая скидка не мешает. Скидка действует ' + d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней') + ', потом сгорает. Звёзды приходят моментально.'
+        ? 'У вас grace plus: два бесплатных спина в сутки (счёт идёт с полуночи по Москве)' + (d.plus_left != null ? ', сегодня осталось ' + d.plus_left : '') + ', а действующая скидка не мешает. Скидка действует ' + d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней') + ', потом сгорает. Звёзды приходят моментально.'
         : 'Крутить можно раз в 24 часа. Скидка действует ' + d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней') + ', потом сгорает; пока она действует, крутить нельзя — сначала используйте её. Звёзды приходят моментально. С grace plus — два спина в день, и скидка не мешает.',
       subOk: d.sub, subNo: !d.sub, channelUrl: d.channel_url, ttl: d.ttl_days + ' ' + F.plural(d.ttl_days, 'день', 'дня', 'дней'),
       isAdmin: G.me && G.me.is_admin, cells,
