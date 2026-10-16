@@ -244,7 +244,38 @@ async def main():
     res = j(await W.admin_orders(rq))
     check("API списка оплат: поиск «grace plus» находит подписки", res["found"] > 0 and all(r["kind"] == "plus" for r in res["rows"]), str(res["found"]))
 
-    print("=== 14. планировщики не падают")
+    print("=== 14. реферальная ставка plus")
+    RF, FR1, FR2 = 990300001, 990300002, 990300003      # приглашающий (plus), его два реферала
+    for u in (RF, FR1, FR2):
+        B.db_query("INSERT OR IGNORE INTO users (user_id, username, created_at, orders_count) VALUES (?, ?, ?, 0)", (u, f"r{u}", now), commit=True)
+    B.db_query("UPDATE users SET referrer_id = ? WHERE user_id IN (?, ?)", (RF, FR1, FR2), commit=True)
+    B.db_query("DELETE FROM plus_subs WHERE user_id = ?", (RF,), commit=True); B._plus_cache.clear()
+    check("обычный приглашающий: 15% и 5%", B.ref_pcts(RF) == (15.0, 5.0), str(B.ref_pcts(RF)))
+    b0 = B.get_user(RF)[2] or 0
+    B.update_user_stats(FR1, 100.0, 50)               # первая покупка реферала без plus у приглашающего
+    check("без plus: 15% с первой покупки", abs((B.get_user(RF)[2] - b0) - 15.0) < 0.01, str(B.get_user(RF)[2] - b0))
+    B.plus_activate(RF, 30)
+    check("с plus: 20% и 7%", B.ref_pcts(RF) == (20.0, 7.0), str(B.ref_pcts(RF)))
+    b1 = B.get_user(RF)[2]
+    B.update_user_stats(FR2, 100.0, 50)               # первая покупка второго реферала
+    check("с plus: 20% с первой покупки реферала", abs((B.get_user(RF)[2] - b1) - 20.0) < 0.01, str(B.get_user(RF)[2] - b1))
+    b2 = B.get_user(RF)[2]
+    B.update_user_stats(FR1, 100.0, 50)               # вторая покупка первого реферала
+    check("с plus: 7% с повторной покупки", abs((B.get_user(RF)[2] - b2) - 7.0) < 0.01, str(B.get_user(RF)[2] - b2))
+    check("повышенная ставка записана в referral_bonuses", abs(B.db_query("SELECT amount FROM referral_bonuses WHERE referee_id = ? ORDER BY id DESC LIMIT 1", (FR1,), fetchone=True)[0] - 7.0) < 0.01)
+    B.db_query("UPDATE plus_subs SET until = ? WHERE user_id = ?", (now - 10, RF), commit=True); B._plus_cache.clear()
+    check("подписка закончилась — снова обычные 15% и 5%", B.ref_pcts(RF) == (15.0, 5.0))
+    B.plus_activate(RF, 30)
+    W.uid_of = lambda r: r["uid"]   # в разделе 12 подменяли на админа
+    rq = Req(RF); r = j(await W.referrals(rq))
+    check("API рефералов: ставка 20/7 и признак повышения", r["first_pct"] == 20.0 and r["next_pct"] == 7.0 and r["plus_boost"] is True, str({k: r[k] for k in ("first_pct", "next_pct", "plus_boost")}))
+    r = j(await W.plus_get(Req(RF)))
+    check("экран plus показывает ставки", r["ref_first"] == 20.0 and r["ref_next"] == 7.0)
+    B.PLUS_REF_FIRST_PCT = 10.0
+    check("ставка plus не может быть ниже обычной", B.ref_pcts(RF)[0] == 15.0)
+    B.PLUS_REF_FIRST_PCT = 20.0
+
+    print("=== 15. планировщики не падают")
     for fn in (B.plus_renew_pass,):
         try: await fn(); check(fn.__name__, True)
         except Exception as e: check(fn.__name__, False, repr(e))

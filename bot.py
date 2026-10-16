@@ -820,7 +820,8 @@ def update_user_stats(user_id: int, amount_rub: float, stars: int):
     plus_cashback(user_id, amount_rub)   # grace plus: кэшбэк с покупки звезд на баланс (это единственное место, через которое проходят все выдачи звезд)
     
     if user_before and user_before[5]:
-        bonus_pct = (REF_FIRST_PCT if is_first else REF_NEXT_PCT) / 100.0
+        r_first, r_next = ref_pcts(user_before[5])   # ставка зависит от приглашающего: у grace plus повышенная
+        bonus_pct = (r_first if is_first else r_next) / 100.0
         bonus = amount_rub * bonus_pct
         why = ref_hold_reason(user_before[5], user_id)
         if why:   # спорный бонус не начисляем: ждет решения админа в «подозрительных» (вызывающим возвращаем 0 — рефоводу ничего не пишем)
@@ -4004,15 +4005,15 @@ async def process_referral(callback: types.CallbackQuery):
         for r in refs:
             uname = html.escape(str(r[0])) if r[0] else f"ID:{r[4]}"
             stars = r[1]
-            pct = REF_FIRST_PCT if r[2] == 0 else REF_NEXT_PCT
+            pct = ref_pcts(callback.from_user.id)[0 if r[2] == 0 else 1]
             refs_text += f"{uname} — {stars} ⭐ (ставка: {pct:g}%)\n"
     else:
         refs_text = "\n\n<i>у вас пока нет приглашенных друзей.</i>"
         
     text = (
         "<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>реферальная программа</b>\n\n"
-        f"приглашайте друзей по вашей уникальной ссылке и получайте <b>{REF_FIRST_PCT:g}%</b> от суммы их первой покупки "
-        f"и <b>{REF_NEXT_PCT:g}%</b> со всех последующих прямо на ваш баланс!\n\n"
+        f"приглашайте друзей по вашей уникальной ссылке и получайте <b>{ref_pcts(callback.from_user.id)[0]:g}%</b> от суммы их первой покупки "
+        f"и <b>{ref_pcts(callback.from_user.id)[1]:g}%</b> со всех последующих прямо на ваш баланс!" + ("\n<i>повышенная ставка — благодаря grace plus</i>" if is_plus(callback.from_user.id) else "") + "\n\n"
         f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>ваша ссылка:</b>\n<code>{ref_link}</code>"
         f"{refs_text}"
     )
@@ -4217,6 +4218,14 @@ PLUS_RENEW_BEFORE = 3600       # продлеваем за час до конц�
 PLUS_RETRY_EVERY = 86400       # неудачное списание повторяем раз в сутки
 PLUS_RETRY_MAX = 3             # столько неудач подряд — автопродление выключается
 PLUS_WARN_BEFORE = 3 * 86400   # без автопродления напоминаем за 3 дня
+PLUS_REF_FIRST_PCT = 20.0      # реферальные проценты у приглашающего с grace plus (обычные — REF_FIRST_PCT / REF_NEXT_PCT), меняются в «настройках»
+PLUS_REF_NEXT_PCT = 7.0
+
+def ref_pcts(referrer_id) -> tuple[float, float]:
+    """(% с первой покупки реферала, % с остальных) для приглашающего: у grace plus повышенные, но не ниже обычных"""
+    if is_plus(referrer_id):
+        return max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
+    return REF_FIRST_PCT, REF_NEXT_PCT
 
 _plus_cache: dict = {}
 _plus_locks: set = set()
@@ -7473,6 +7482,8 @@ CFG_FIELDS = {
     "AB_NEWBIE_EXTRA": ("тест: добавка новичкам в тестовые сутки", float, 0, 3, 1, "п.п.", "markup"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
     "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
+    "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
+    "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
 }
 CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus"}
 
@@ -9100,7 +9111,7 @@ async def ucard_refs(callback: types.CallbackQuery):
     text = (f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>рефералы: {html.escape(_uname(u[1] if u else None))}</b> (<code>{uid}</code>)\n"
             f"всего привел: {total}" + (f" (показаны последние 30) · бонус ≈ {income:.2f} руб." if total else "") + "\n\n"
             + ("\n".join(lines) if lines else "рефералов нет.")
-            + f"\n\n<i>бонус — оценка: {REF_FIRST_PCT:g}% с первой покупки реферала и {REF_NEXT_PCT:g}% с остальных.</i>")
+            + f"\n\n<i>бонус — оценка: {ref_pcts(uid)[0]:g}% с первой покупки реферала и {ref_pcts(uid)[1]:g}% с остальных.</i>")
     rows = [[InlineKeyboardButton(text=f"{_uname(r[1])[:24]}", callback_data=f"ucard_{r[0]}")] for r in refs[:8]]
     rows.append([InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")])
     await render_screen(callback, text, InlineKeyboardMarkup(inline_keyboard=rows))

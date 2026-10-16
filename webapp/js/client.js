@@ -118,7 +118,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours, hasOffer: !!d.offer_url, offerUrl: d.offer_url || '',
+      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours, hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next),
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
@@ -423,7 +423,7 @@ class ReferralsScreen extends Screen {
     return {
       isAdmin: G.me && G.me.is_admin, first: F.num(d.first_pct), next: F.num(d.next_pct), linkShort: d.link.replace('https://', ''),
       refs, noRefs: !refs.length, refsCount: d.total > 30 ? 'последние 30 из ' + d.total : (d.total ? d.total + ' ' + F.plural(d.total, 'друг', 'друга', 'друзей') : ''),
-      footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.',
+      footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.' + (d.plus_boost ? ' Ставка повышена благодаря Grace Plus.' : ''),
       copied: c, notCopied: !c, copyText: c ? 'Готово' : 'Копировать',
       copyBg: c ? 'rgba(50,215,75,0.18)' : '#221F26', copyFg: c ? '#4CE06A' : '#FFFFFF',
       copy() {

@@ -9,7 +9,7 @@ const ROUTES = {
   'desk/Login': DeskLogin, 'desk/Dashboard': DeskDashboard, 'desk/Orders': DeskOrders, 'desk/Clients': DeskClients, 'desk/Marketing': DeskMarketing, 'desk/Settings': DeskSettings,
   'desk/Competitors': DeskCompetitors, 'desk/Support': DeskSupport, 'desk/Audit': DeskAudit, 'admin/Audit': AdminAudit,
 };
-const TABS = new Set(['Main', 'Roulette', 'Plus', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
+const TABS = new Set(['Main', 'Plus', 'Profile', 'Referrals', 'admin/Home', 'admin/Orders', 'admin/Clients', 'admin/Marketing', 'admin/Settings',
   'desk/Login', 'desk/Dashboard', 'desk/Orders', 'desk/Clients', 'desk/Marketing', 'desk/Settings', 'desk/Competitors', 'desk/Support', 'desk/Audit', 'admin/Support']);
 // экраны, которые показываем мгновенно из кэша и обновляем в фоне (данные только для чтения при открытии)
 const SNAP = new Set(['Main', 'Profile', 'Referrals', 'Roulette', 'Plus', 'admin/Home', 'admin/Funnel', 'admin/Delivery', 'admin/Orders', 'admin/Order', 'admin/Support', 'admin/Competitors',
@@ -33,7 +33,7 @@ const ICON = {
   gem: '<path d="M6.5 4h11l3.5 5-9 11L3 9z"/><path d="M3 9h18M9 4l-1.5 5L12 20l4.5-11L15 4"/>',
 };
 const TABSETS = {
-  client: [['Main', 'купить', 'star'], ['Roulette', 'рулетка', 'wheel'], ['Plus', 'grace plus', 'gem'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
+  client: [['Main', 'купить', 'star'], ['Plus', 'grace plus', 'gem'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
   // пятый элемент — право, нужное для вкладки; «поддержка» занимает место «сводки» у ролей без права на сводку
   admin: [['admin/Home', 'сводка', 'bars', null, 'stats'], ['admin/Support', 'поддержка', 'chat', null, 'support', 'nostats'], ['admin/Orders', 'оплаты', 'receipt', null, 'orders_view'], ['admin/Clients', 'клиенты', 'people', null, 'clients_view'],
           ['admin/Marketing', 'маркетинг', 'mega', null, 'marketing'], ['admin/Settings', 'настройки', 'sliders', null, 'settings']],
@@ -491,6 +491,7 @@ const App = {
       const pg = new URLSearchParams(location.search).get('page') || sp;
       const first = { roulette: 'Roulette', plus: 'Plus', profile: 'Profile', referrals: 'Referrals', support: 'Support' }[pg] || 'Main';
       const firstP = this.go(first, {});
+      if (first === 'Roulette') { this.stack = [{ name: 'Main', params: {} }, { name: 'Roulette', params: {} }]; this.syncBack(); }   // рулетка — не вкладка: сверху кнопка «назад» на главную
       await meP;
       TabBar.refresh(); this.schedule();
       await firstP;

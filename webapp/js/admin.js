@@ -656,6 +656,8 @@ const CFG_DEF = {
   GIFT_TOPUP_STARS: { t: 'Автопополнение: звёзд за раз', step: 50, g: 'limits' },
   PLUS_PRICE: { t: 'Цена Grace Plus за 30 дней (для новых)', step: 10, g: 'plus' },
   PLUS_CASHBACK_PCT: { t: 'Grace Plus: кэшбэк с покупок звёзд', step: 0.5, g: 'plus' },
+  PLUS_REF_FIRST_PCT: { t: 'Grace Plus: % с первой покупки друга', step: 0.5, g: 'plus' },
+  PLUS_REF_NEXT_PCT: { t: 'Grace Plus: % с остальных покупок друга', step: 0.5, g: 'plus' },
 };
 const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги', plus: 'Grace Plus' };
 function cfgFmt(n) { const neg = n < 0; n = Math.abs(n); const s = (Math.round(n * 100) / 100).toString().split('.'); return (neg ? '−' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (s[1] ? ',' + s[1] : ''); }

@@ -925,7 +925,7 @@ async def plus_get(request):
     pending = bool(q1("SELECT 1 FROM plus_payments WHERE user_id = ? AND status = 'pending' AND created_at > ?", (uid, now - 1200)))
     return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spin_hours=B.PLUS_ROULETTE_COOLDOWN // 3600, active=i["active"], until=i["until"], auto=i["auto"],
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
-              cashback_total=round(B.plus_cashback_total(uid), 2), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "")
+              cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "")
 
 async def plus_subscribe(request):
     """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
@@ -969,7 +969,8 @@ async def referrals(request):
     uid = uid_of(request)
     refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (uid,))
     total = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ?", (uid,))[0]
-    return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=B.REF_FIRST_PCT, next_pct=B.REF_NEXT_PCT, total=total,
+    fp, np_ = B.ref_pcts(uid)
+    return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
 
