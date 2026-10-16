@@ -83,7 +83,9 @@ async def main():
     CALLS.clear(); sent.clear(); logs.clear()
     url = await B.plus_start_payment(NP)
     p, key = CALLS[0]
-    check("счет: 99 ₽, карта, save_payment_method, capture", p["amount"]["value"] == "99.00" and p["save_payment_method"] is True and p["payment_method_data"]["type"] == "bank_card" and p["capture"] is True, str(p))
+    check("счет: 99 ₽, карта, save_payment_method, capture", p["amount"]["value"] == "99.00" and p["save_payment_method"] is True and "payment_method_data" not in p and p["capture"] is True, str(p))
+    check("способ оплаты не навязан: клиент выбирает на странице юkassa (карта, сбп, sberpay)", "payment_method_data" not in p)
+    check("описание платежа — как у пополнения баланса", p["description"] == "Пополнение баланса на 99 ₽ (ID %d)" % NP, p["description"])
     check("ссылка на оплату вернулась, строка платежа pending", url.startswith("https://pay.test/") and B.db_query("SELECT status FROM plus_payments WHERE user_id = ?", (NP,), fetchone=True)[0] == "pending")
     url2 = await B.plus_start_payment(NP)
     check("повторный клик переиспользует тот же счет", url2 == url and len(CALLS) == 1)
@@ -94,7 +96,7 @@ async def main():
     FakePayments.mode["find"][pid1] = pay_ok()
     await B.plus_check((1, pid1, "first", now))
     i = B.plus_info(NP)
-    check("оплата → подписка активна на 30 дней, карта сохранена, автопродление включено", i["active"] and abs(i["until"] - (now + 30 * 86400)) < 60 and i["auto"] and i["card"] == "•••• 4242", str(i))
+    check("оплата → подписка активна на 30 дней, способ оплаты сохранен, автопродление включено", i["active"] and abs(i["until"] - (now + 30 * 86400)) < 60 and i["auto"] and i["card"] == "•••• 4242", str(i))
     check("клиенту ушло сообщение, в инфо — лог", any(u == NP and "подключён" in t for u, t in sent) and any("grace plus" in t for t in logs))
     until1 = i["until"]
     await B.plus_on_paid(pid1, FakePayments.mode["find"][pid1]); await B.plus_check((1, pid1, "first", now))

@@ -4318,8 +4318,18 @@ async def _plus_notify(user_id: int, text: str):
     except Exception as e:
         logging.info(f"plus: не удалось написать {user_id}: {e}")
 
-def _plus_payment_desc(user_id: int) -> str:
-    return f"Grace Plus на {PLUS_DAYS} дней (ID {user_id})"
+def _plus_payment_desc(user_id: int, amount: float | None = None) -> str:
+    """описание платежа — в том же формате, что у пополнения баланса: «Пополнение баланса на 99 ₽ (ID …)» (так просил владелец)"""
+    return payment_description(amount if amount is not None else PLUS_PRICE, user_id)
+
+def _plus_method_label(pm) -> str | None:
+    """как показать клиенту привязанный способ оплаты: «•••• 4242» для карты, «SberPay», «ЮMoney», «СБП»"""
+    if pm is None:
+        return None
+    c = getattr(pm, "card", None)
+    if c is not None and getattr(c, "last4", None):
+        return f"•••• {c.last4}"
+    return {"sberbank": "SberPay", "sber_loan": "SberPay", "yoo_money": "ЮMoney", "sbp": "СБП", "tinkoff_bank": "T-Pay", "bank_card": "карта"}.get(str(getattr(pm, "type", "") or ""))
 
 async def plus_start_payment(user_id: int, auto: bool = True) -> str:
     """ссылка на оплату периода: карта РФ; при auto=True карта привязывается (save_payment_method) и на ней потом идут продления, при auto=False — разовая оплата на 30 дней,
@@ -4335,11 +4345,11 @@ async def plus_start_payment(user_id: int, auto: bool = True) -> str:
     def _create():
         return Payment.create({
             "amount": {"value": f"{price:.2f}", "currency": "RUB"},
-            "payment_method_data": {"type": "bank_card"},
+            # способ оплаты не задаем: клиент выбирает на странице юkassa (карта, сбп, sberpay…); при save_payment_method показываются только способы, которые можно привязать
             "confirmation": {"type": "redirect", "return_url": f"https://t.me/{BOT_USERNAME}"},
             "capture": True,
             "save_payment_method": auto,
-            "description": _plus_payment_desc(user_id),
+            "description": _plus_payment_desc(user_id, price),
         }, uuid.uuid4())
     payment = await _noted("yookassa", asyncio.to_thread(_create))
     url = payment.confirmation.confirmation_url
@@ -4360,20 +4370,17 @@ async def plus_on_paid(payment_id: str, payment=None):
         db_query("UPDATE plus_payments SET status = 'paid', paid_at = ? WHERE id = ?", (int(time.time()), pid), commit=True)
         pm = getattr(payment, "payment_method", None) if payment is not None else None
         pm_id = getattr(pm, "id", None) if pm is not None and getattr(pm, "saved", False) else None
-        card = None
-        c = getattr(pm, "card", None) if pm is not None else None
-        if c is not None and getattr(c, "last4", None):
-            card = f"•••• {c.last4}"
+        card = _plus_method_label(pm) if pm_id else None
         until = plus_activate(uid, days, pm_id=pm_id, card=card, price=amount if kind == "first" else None, kind=kind)
         info = plus_info(uid)
         track(uid, "plus_paid" if kind == "first" else "plus_renewed", f"{amount:g}")
         if kind == "renew":
             text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus продлён</b> до {_plus_date(until)}\n\n"
-                    f"списали {amount:g} ₽ с карты {info['card'] or ''}. отключить автопродление можно в любой момент в разделе plus.")
+                    f"списали {amount:g} ₽ ({info['card'] or 'привязанный способ оплаты'}). отключить автопродление можно в любой момент в разделе plus.")
         else:
-            auto = (f"автопродление включено: через {days} дней спишем {amount:g} ₽ с карты {info['card'] or ''}. отключить можно в любой момент в разделе plus — доступ сохранится до конца оплаченного периода."
+            auto = (f"автопродление включено: через {days} дней спишем {amount:g} ₽ ({info['card'] or 'привязанный способ оплаты'}). отключить можно в любой момент в разделе plus — доступ сохранится до конца оплаченного периода."
                     if info["auto"] else ("автопродление не включено — вы отказались от него при оплате, больше ничего списываться не будет. продлить можно в разделе plus."
-                                          if not wanted_auto else "карту сохранить не удалось, поэтому автопродления нет — продлить можно в разделе plus."))
+                                          if not wanted_auto else "способ оплаты сохранить не удалось (выбранный способ не поддерживает автосписание), поэтому автопродления нет — продлить можно в разделе plus."))
             text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus подключён!</b> действует до {_plus_date(until)}\n\n"
                     f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
                     f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
@@ -4411,7 +4418,7 @@ async def plus_renew_failed(user_id: int, reason: str = ""):
         text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>grace plus: не получилось списать оплату</b>\n\nпосле нескольких попыток автопродление отключено.{left} "
                 "чтобы продолжить, подключите plus заново в мини-аппе.")
     else:
-        text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>grace plus: не получилось списать {PLUS_PRICE:g} ₽ с карты</b>\n\nпопробуем ещё раз завтра — проверьте, что на карте достаточно денег.{left}")
+        text = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>grace plus: не получилось списать {PLUS_PRICE:g} ₽</b>\n\nпопробуем ещё раз завтра — проверьте, что на карте или счёте достаточно денег.{left}")
     await _plus_notify(user_id, text)
     await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> grace plus: продление {user_id} не прошло ({fails} из {PLUS_RETRY_MAX}){': ' + reason if reason else ''}", TOPIC_MAIN)
 
@@ -4460,7 +4467,7 @@ async def plus_renew_pass():
                 "amount": {"value": f"{amount:.2f}", "currency": "RUB"},
                 "capture": True,
                 "payment_method_id": pm_id,
-                "description": _plus_payment_desc(uid),
+                "description": _plus_payment_desc(uid, amount),
             }, key)
         try:
             payment = await _noted("yookassa", asyncio.to_thread(_charge))
