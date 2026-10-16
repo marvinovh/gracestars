@@ -534,6 +534,8 @@ def init_db():
                    "warned_until INTEGER NOT NULL DEFAULT 0)")
     cursor.execute("CREATE TABLE IF NOT EXISTS plus_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, payment_id TEXT UNIQUE, amount REAL, days INTEGER, "
                    "kind TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER, paid_at INTEGER)")
+    try: cursor.execute("ALTER TABLE plus_payments ADD COLUMN auto INTEGER NOT NULL DEFAULT 1")   # 0 — клиент снял галочку «автоматически списывать»: карта не привязывается
+    except sqlite3.OperationalError: pass
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_status ON plus_payments (status, created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_user ON plus_payments (user_id, created_at)")
     try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
@@ -3745,7 +3747,8 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
          InlineKeyboardButton(text="premium", callback_data="premium_menu", icon_custom_emoji_id="5323623654293023163")],
         [app_btn("профиль", "profile", "profile_menu", "5323623654293023163"),
          app_btn("рефералы", "referrals", "ref_menu", "5323449209901326661")],
-        [InlineKeyboardButton(text="RICH VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
+        [app_btn("grace plus", "plus", "start_menu", "5323408381942212983"),
+         InlineKeyboardButton(text="RICH VPN", url="https://t.me/richvpn1_bot", icon_custom_emoji_id="5443000311780255693")],
     ]
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
@@ -4318,10 +4321,12 @@ async def _plus_notify(user_id: int, text: str):
 def _plus_payment_desc(user_id: int) -> str:
     return f"Grace Plus на {PLUS_DAYS} дней (ID {user_id})"
 
-async def plus_start_payment(user_id: int) -> str:
-    """ссылка на оплату первого периода: карта РФ с привязкой (save_payment_method) — на ней потом идут продления. незавершенный счет за последние 20 мин переиспользуем"""
+async def plus_start_payment(user_id: int, auto: bool = True) -> str:
+    """ссылка на оплату периода: карта РФ; при auto=True карта привязывается (save_payment_method) и на ней потом идут продления, при auto=False — разовая оплата на 30 дней,
+    ничего не привязывается и не списывается. незавершенный счет с тем же выбором за последние 20 мин переиспользуем"""
     now = int(time.time())
-    pend = db_query("SELECT payment_id FROM plus_payments WHERE user_id = ? AND kind = 'first' AND status = 'pending' AND created_at > ? ORDER BY id DESC LIMIT 1", (user_id, now - 1200), fetchone=True)
+    auto = bool(auto)
+    pend = db_query("SELECT payment_id FROM plus_payments WHERE user_id = ? AND kind = 'first' AND status = 'pending' AND created_at > ? AND COALESCE(auto, 1) = ? ORDER BY id DESC LIMIT 1", (user_id, now - 1200, 1 if auto else 0), fetchone=True)
     if pend:
         u = db_query("SELECT url FROM pay_urls WHERE payment_id = ?", (pend[0],), fetchone=True)
         if u:
@@ -4333,13 +4338,13 @@ async def plus_start_payment(user_id: int) -> str:
             "payment_method_data": {"type": "bank_card"},
             "confirmation": {"type": "redirect", "return_url": f"https://t.me/{BOT_USERNAME}"},
             "capture": True,
-            "save_payment_method": True,
+            "save_payment_method": auto,
             "description": _plus_payment_desc(user_id),
         }, uuid.uuid4())
     payment = await _noted("yookassa", asyncio.to_thread(_create))
     url = payment.confirmation.confirmation_url
     db_query("INSERT OR REPLACE INTO pay_urls (payment_id, url) VALUES (?, ?)", (payment.id, url), commit=True)
-    db_query("INSERT INTO plus_payments (user_id, payment_id, amount, days, kind, status, created_at) VALUES (?, ?, ?, ?, 'first', 'pending', ?)", (user_id, payment.id, price, PLUS_DAYS, now), commit=True)
+    db_query("INSERT INTO plus_payments (user_id, payment_id, amount, days, kind, status, created_at, auto) VALUES (?, ?, ?, ?, 'first', 'pending', ?, ?)", (user_id, payment.id, price, PLUS_DAYS, now, 1 if auto else 0), commit=True)
     return url
 
 async def plus_on_paid(payment_id: str, payment=None):
@@ -4348,10 +4353,10 @@ async def plus_on_paid(payment_id: str, payment=None):
         return
     _plus_locks.add(payment_id)
     try:
-        row = db_query("SELECT id, user_id, amount, days, kind, status FROM plus_payments WHERE payment_id = ?", (payment_id,), fetchone=True)
+        row = db_query("SELECT id, user_id, amount, days, kind, status, COALESCE(auto, 1) FROM plus_payments WHERE payment_id = ?", (payment_id,), fetchone=True)
         if not row or row[5] != "pending":
             return
-        pid, uid, amount, days, kind, _ = row
+        pid, uid, amount, days, kind, _, wanted_auto = row
         db_query("UPDATE plus_payments SET status = 'paid', paid_at = ? WHERE id = ?", (int(time.time()), pid), commit=True)
         pm = getattr(payment, "payment_method", None) if payment is not None else None
         pm_id = getattr(pm, "id", None) if pm is not None and getattr(pm, "saved", False) else None
@@ -4367,7 +4372,8 @@ async def plus_on_paid(payment_id: str, payment=None):
                     f"списали {amount:g} ₽ с карты {info['card'] or ''}. отключить автопродление можно в любой момент в разделе plus.")
         else:
             auto = (f"автопродление включено: через {days} дней спишем {amount:g} ₽ с карты {info['card'] or ''}. отключить можно в любой момент в разделе plus — доступ сохранится до конца оплаченного периода."
-                    if info["auto"] else "карту сохранить не удалось, поэтому автопродления нет — продлить можно в разделе plus.")
+                    if info["auto"] else ("автопродление не включено — вы отказались от него при оплате, больше ничего списываться не будет. продлить можно в разделе plus."
+                                          if not wanted_auto else "карту сохранить не удалось, поэтому автопродления нет — продлить можно в разделе plus."))
             text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus подключён!</b> действует до {_plus_date(until)}\n\n"
                     f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
                     f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"

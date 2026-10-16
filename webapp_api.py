@@ -930,8 +930,9 @@ async def plus_get(request):
 async def plus_subscribe(request):
     """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
     uid = uid_of(request)
+    d = await body(request)
     try:
-        url = await B.plus_start_payment(uid)
+        url = await B.plus_start_payment(uid, auto=bool(d.get("auto", True)))
     except Exception as ex:
         logging.error(f"webapp: не удалось создать счет grace plus: {ex}")
         return err("не удалось создать счет — попробуйте позже")

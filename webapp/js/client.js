@@ -97,7 +97,7 @@ class MainScreen extends Screen {
 }
 
 class PlusScreen extends Screen {
-  constructor(p) { super(p); this.state = { busy: false }; }
+  constructor(p) { super(p); this.state = { busy: false, auto: true }; }   // «автоматически списывать» по умолчанию включено
   async load() { this.d = await api('/plus'); if (this.d.pending && !this.d.active) this.watch(this.d.until); }
   async refresh() { try { this.d = await api('/plus'); App.schedule(); } catch (e) { } }
   /* после открытия страницы оплаты опрашиваем подписку раз в 3 с (до 10 минут): как только срок вырос — подписка подключена */
@@ -123,6 +123,13 @@ class PlusScreen extends Screen {
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
       showCta: !d.active || !d.auto, ctaOp: st.busy ? '0.6' : '1',
+      autoChecked: st.auto ? 'true' : 'false', boxBg: st.auto ? '#FFA53A' : 'transparent', boxBorder: st.auto ? '#FFA53A' : '#5A5560', checkOp: st.auto ? '1' : '0',
+      autoSub: st.auto ? price + ' ₽ раз в ' + d.days + ' дн. с карты, отключить можно в любой момент' : 'разовая оплата на ' + d.days + ' дн., карта не привязывается',
+      offerAuto: st.auto ? ', соглашаетесь на привязку карты и автоматические списания' : '',
+      finePrint: st.auto
+        ? 'Оплата картой РФ через ЮKassa. Карта привязывается, и каждые ' + d.days + ' дней с неё автоматически списывается ' + price + ' ₽. Автопродление можно отключить в любой момент здесь — доступ сохранится до конца оплаченного периода. Привязанную карту можно отвязать, написав в поддержку.'
+        : 'Оплата картой РФ через ЮKassa. Одна оплата на ' + d.days + ' дней: карта не привязывается, и после окончания периода ничего не спишется. Продлить можно здесь в любой момент.',
+      flipAuto() { UI.haptic('select'); self.setState({ auto: !st.auto }); },
       ctaText: st.busy ? 'Открываем оплату…' : d.active ? 'Продлить на ' + d.days + ' дн. · ' + price + ' ₽' : 'Подключить за ' + price + ' ₽',
       showToggle: d.active && d.has_pm, toggleText: d.auto ? 'Отключить автопродление' : 'Включить автопродление', toggleColor: d.auto ? '#FF8A84' : '#4CE06A',
       hasFail: d.active && d.fails > 0 && d.auto,
@@ -130,7 +137,7 @@ class PlusScreen extends Screen {
         if (st.busy) return;
         UI.haptic('medium'); self.setState({ busy: true });
         try {
-          const r = await api('/plus/subscribe', { body: {} });
+          const r = await api('/plus/subscribe', { body: { auto: st.auto } });
           self.watch(d.until || 0);
           UI.open(r.pay_url);
         } catch (e) { UI.err(e); }

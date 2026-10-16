@@ -105,14 +105,20 @@ async def main():
     rep = await B.build_daily_report(now - 3600, now + 3600, datetime.datetime.now(B.MSK))
     check("дневной отчет показывает строку grace plus", "grace plus" in rep and "оплат" in rep)
 
-    print("=== 5. оплата без сохранения карты")
+    print("=== 5. оплата без автосписания (галочка снята) и без сохранения карты")
     U2 = 990200004; B.db_query("INSERT OR IGNORE INTO users (user_id, username, created_at) VALUES (?, 'nopm', ?)", (U2, now), commit=True)
-    url = await B.plus_start_payment(U2); pid = B.db_query("SELECT payment_id FROM plus_payments WHERE user_id = ?", (U2,), fetchone=True)[0]
+    CALLS.clear()
+    url = await B.plus_start_payment(U2, auto=False); pid = B.db_query("SELECT payment_id FROM plus_payments WHERE user_id = ?", (U2,), fetchone=True)[0]
+    check("галочка снята: save_payment_method = False", CALLS[0][0]["save_payment_method"] is False, str(CALLS[0][0]))
+    check("в строке платежа запомнено auto = 0", B.db_query("SELECT auto FROM plus_payments WHERE payment_id = ?", (pid,), fetchone=True)[0] == 0)
+    CALLS.clear(); url_b = await B.plus_start_payment(U2, auto=True)
+    check("смена выбора создает новый счет (старый с другой галочкой не переиспользуется)", len(CALLS) == 1 and CALLS[0][0]["save_payment_method"] is True and url_b != url)
+    B.db_query("UPDATE plus_payments SET status = 'canceled' WHERE payment_id != ? AND user_id = ?", (pid, U2), commit=True)
     FakePayments.mode["find"][pid] = pay_ok(pm_saved=False)
     sent.clear(); await B.plus_check((9, pid, "first", now))
     i2 = B.plus_info(U2)
     check("карта не сохранена → подписка есть, автопродления нет", i2["active"] and not i2["auto"] and not i2["has_pm"])
-    check("сообщение честно говорит, что автопродления нет", any("автопродления нет" in t for _, t in sent))
+    check("клиенту сказали, что автопродление не включено по его выбору", any("отказались" in t for _, t in sent))
     check("включить автопродление без карты нельзя", B.plus_set_auto(U2, True) is not None)
 
     print("=== 6. продление")
@@ -197,8 +203,13 @@ async def main():
     r = j(await W.plus_get(Req(NP)))
     check("GET /plus: активна, цена, кэшбэк, 12 часов", r["active"] and r["price"] == 99 and r["cashback_pct"] == 2 and r["spin_hours"] == 12, str(r))
     B.Payment = NS(create=fake_create); FakePayments.mode["create_status"] = "pending"
+    CALLS.clear()
     r = j(await W.plus_subscribe(Req(REF)))
+    check("по умолчанию галочка включена: карта привязывается", CALLS and CALLS[0][0]["save_payment_method"] is True)
     check("POST /plus/subscribe отдает ссылку оплаты", r.get("pay_url", "").startswith("https://pay.test/"), str(r))
+    B.db_query("UPDATE plus_payments SET status = 'canceled' WHERE user_id = ?", (REF,), commit=True); CALLS.clear()
+    r = j(await W.plus_subscribe(Req(REF, {"auto": False})))
+    check("API: auto=false → без привязки карты", CALLS and CALLS[0][0]["save_payment_method"] is False and r.get("pay_url"))
     r = j(await W.plus_auto(Req(NP, {"on": False})))
     check("POST /plus/auto", r.get("auto") is False)
     prof = j(await W.profile(Req(NP)))
