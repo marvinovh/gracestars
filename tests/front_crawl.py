@@ -77,7 +77,7 @@ async def main():
         print("=== мини-апп: админка")
         orders = await api_get(page, "/admin/orders")
         clients = await api_get(page, "/admin/clients")
-        oid = orders["rows"][0]["id"] if orders.get("rows") else None
+        oid = next((r["id"] for r in orders.get("rows", []) if isinstance(r["id"], int)), None)   # карточка заказа открывается только у обычных заказов (оплаты grace plus — «P…»)
         uid = clients["rows"][0]["id"] if clients.get("rows") else None
         for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit"):
             await visit(page, w, n, wait=2000)
@@ -109,7 +109,7 @@ async def main():
         for n in DESK:
             await visit(page, w, n, wait=2200)
         print("=== десктоп: у каждой страницы свой адрес")
-        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/orders", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit"}
+        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/payments", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit"}
         errs = []
         for n, pth in PATHS.items():
             await page.evaluate("n => App.go(n, {})", n); await page.wait_for_timeout(500)
@@ -120,12 +120,15 @@ async def main():
         got = await page.evaluate("() => [location.pathname, App.curName]")
         if got != ["/support", "desk/Support"]: errs.append(f"«назад»: {got}")
         # прямой заход по адресу и обновление страницы
-        await page.goto(BASE + "orders"); await page.wait_for_timeout(3000)
+        await page.goto(BASE + "payments"); await page.wait_for_timeout(3000)
         got = await page.evaluate("() => [location.pathname, App.curName]")
-        if got != ["/orders", "desk/Orders"]: errs.append(f"заход по /orders: {got}")
+        if got != ["/payments", "desk/Orders"]: errs.append(f"заход по /payments: {got}")
         await page.reload(); await page.wait_for_timeout(3000)
         got = await page.evaluate("() => [location.pathname, App.curName]")
-        if got != ["/orders", "desk/Orders"]: errs.append(f"обновление /orders: {got}")
+        if got != ["/payments", "desk/Orders"]: errs.append(f"обновление /payments: {got}")
+        await page.goto(BASE + "orders"); await page.wait_for_timeout(3000)   # старый адрес открывает ту же страницу
+        got = await page.evaluate("() => App.curName")
+        if got != "desk/Orders": errs.append(f"старый адрес /orders: {got}")
         errs += w.take()
         RESULTS.append(("десктоп: адреса страниц", errs)); print(("  ok   " if not errs else "  FAIL ") + "десктоп: адреса страниц" + "".join("\n       " + e for e in errs))
         print("=== десктоп: повторное открытие (из кэша)")

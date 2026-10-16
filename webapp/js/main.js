@@ -35,7 +35,7 @@ const ICON = {
 const TABSETS = {
   client: [['Main', 'купить', 'star'], ['Roulette', 'рулетка', 'wheel'], ['Plus', 'grace plus', 'gem'], ['Profile', 'профиль', 'user'], ['Referrals', 'рефералы', 'refs'], ['admin/Home', 'админка', 'shield', 'admin']],
   // пятый элемент — право, нужное для вкладки; «поддержка» занимает место «сводки» у ролей без права на сводку
-  admin: [['admin/Home', 'сводка', 'bars', null, 'stats'], ['admin/Support', 'поддержка', 'chat', null, 'support', 'nostats'], ['admin/Orders', 'заказы', 'receipt', null, 'orders_view'], ['admin/Clients', 'клиенты', 'people', null, 'clients_view'],
+  admin: [['admin/Home', 'сводка', 'bars', null, 'stats'], ['admin/Support', 'поддержка', 'chat', null, 'support', 'nostats'], ['admin/Orders', 'оплаты', 'receipt', null, 'orders_view'], ['admin/Clients', 'клиенты', 'people', null, 'clients_view'],
           ['admin/Marketing', 'маркетинг', 'mega', null, 'marketing'], ['admin/Settings', 'настройки', 'sliders', null, 'settings']],
 };
 
@@ -209,9 +209,10 @@ window.addEventListener('resize', () => { if (App.el) fitText(App.el); });
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (App.el) fitText(App.el); });
 
 /* ---------------- приложение ---------------- */
-const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'orders', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Login': 'login' };
-const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Заказы', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Login': 'Вход' };
+const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'payments', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Login': 'login' };
+const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Оплаты', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Login': 'Вход' };
 const DESK_BY_PATH = Object.fromEntries(Object.entries(DESK_PATH).map(([k, v]) => [v, k]));
+DESK_BY_PATH.orders = 'desk/Orders';   // старый адрес /orders открывает «оплаты»
 const App = {
   stack: [], cur: null, curName: null, el: null, pending: false, seq: 0, snaps: {}, firstPaint: true,
   /* боковое меню десктопа: пункты, на которые у роли нет права, прячем (сервер всё равно не даст данные) */

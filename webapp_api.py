@@ -1396,6 +1396,13 @@ def _orders_rows(limit=300, uid=None):
               f"FROM orders o LEFT JOIN users u ON u.user_id = o.user_id {where} ORDER BY o.created_at DESC LIMIT ?", args + (limit,))
     out = []
     now = time.time()
+    # подписки grace plus (таблица plus_payments, отдельная от orders): тоже оплаты — идут в тот же список с id «P<n>»
+    pwhere, pargs = ("WHERE p.user_id = ?", (uid,)) if uid else ("", ())
+    for pid_, puid, pun, pamt, pdays, pkind, pstatus, pcreated, ppaid, ppay in qa(
+            f"SELECT p.id, p.user_id, u.username, p.amount, p.days, p.kind, p.status, p.created_at, COALESCE(p.paid_at, 0), p.payment_id FROM plus_payments p LEFT JOIN users u ON u.user_id = p.user_id {pwhere} ORDER BY p.created_at DESC LIMIT ?", pargs + (limit,)):
+        pst = "completed" if pstatus == "paid" else ("pending" if pstatus == "pending" and now - pcreated < 3600 else "canceled")
+        out.append({"id": f"P{pid_}", "uid": puid, "user": uname_of(pun, puid), "item": f"Grace Plus · {'продление' if pkind == 'renew' else 'подписка'} {pdays} дн.", "to": "—", "sum": pamt, "st": pst,
+                    "pay": _pay_name(ppay, "") + (" · автосписание" if pkind == "renew" else ""), "created": pcreated, "paid_at": ppaid or pcreated, "pid": ppay, "reason": "", "kind": "plus", "stars": pdays})
     for oid, ouid, un, amt, stars, recip, ptype, status, created, dst, pid, pm, paid_at, freason, resolved, bpart in rows:
         # сумма заказа — полная цена: счёт оплачивает только остаток, часть с баланса лежит в balance_part
         # (баланс — отдельный кошелёк клиента, покупка с него — обычная продажа по полной цене)
@@ -1427,11 +1434,11 @@ def _orders_rows(limit=300, uid=None):
                 "WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = t.user_id AND o.status = 'paid' AND ABS(COALESCE(o.paid_at, o.created_at) - t.created_at) < 3600) ORDER BY t.created_at DESC LIMIT 60"):
             out.append({"id": f"T{tid}", "uid": tu, "user": uname_of(un, tu), "item": f"Premium {pm} мес" if pm else f"{stars:,} ★".replace(",", " "), "to": recip or "—", "sum": amt,
                         "st": "completed", "pay": "Баланс", "created": created, "paid_at": created, "pid": "—", "reason": "", "kind": "premium" if pm else "stars", "stars": pm or stars, "tx": h, "sec": dsec})
-        out.sort(key=lambda r: -r["created"])
+    out.sort(key=lambda r: -r["created"])
     return out[:limit]
 
 def _tx_for(row):
-    if row.get("tx") is not None or row["st"] != "completed" or row["kind"] == "topup":
+    if row.get("tx") is not None or row["st"] != "completed" or row["kind"] in ("topup", "plus"):
         return row.get("tx"), row.get("sec")
     col = "premium_months" if row["kind"] == "premium" else "stars"
     r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
@@ -1440,6 +1447,8 @@ def _tx_for(row):
 def _order_profit(row):
     """чистая прибыль заказа: полная цена − себестоимость (star_costs этой выдачи) − рефбонус, начисленный за эту покупку.
     комиссия платёжки не входит (как и во всей админке). None — заказ не выдан, это пополнение или нет записи о себестоимости"""
+    if row["kind"] == "plus":   # подписка: чистая выручка, себестоимости и рефбонуса нет
+        return {"profit": round(row["sum"], 2), "price": round(row["sum"], 2), "cost": 0, "bonus": 0, "margin": 100.0} if row["st"] == "completed" else None
     if row["st"] != "completed" or row["kind"] == "topup":
         return None
     prem = row["kind"] == "premium"
@@ -1463,7 +1472,7 @@ def _order_profit(row):
 
 def _order_review(row):
     """оценка и отзыв клиента по этому заказу (reviews привязаны к продаже): {rating, text, asked} или None, если вопрос не задавали"""
-    if row["st"] != "completed" or row["kind"] == "topup":
+    if row["st"] != "completed" or row["kind"] in ("topup", "plus"):
         return None
     if isinstance(row["id"], str) and row["id"].startswith("T"):
         tid = int(row["id"][1:])
@@ -1480,7 +1489,7 @@ def _order_review(row):
 
 def _order_why(row):
     """почему у заказа такая цена: состав наценки на момент покупки (снимок из orders/transactions.price_info) и скидка клиента"""
-    if row["kind"] == "topup":
+    if row["kind"] in ("topup", "plus"):
         return None
     prem = row["kind"] == "premium"
     if isinstance(row["id"], str) and row["id"].startswith("T"):
@@ -1510,7 +1519,7 @@ async def admin_orders(request):
     page, per = _page_args(request)
     rows = _orders_rows(limit=1000000)
     if qtext:
-        rows = [r for r in rows if qtext in (str(r["id"]) + " " + r["user"] + " " + str(r["to"]) + " " + str(r["pid"]) + " " + str(r["uid"])).lower()]
+        rows = [r for r in rows if qtext in (str(r["id"]) + " " + r["user"] + " " + str(r["to"]) + " " + str(r["pid"]) + " " + str(r["uid"]) + " " + str(r["item"])).lower()]
     counts = {k: sum(1 for r in rows if not v or r["st"] in v) for k, v in ORDER_GROUP_ST.items()}
     want = ORDER_GROUP_ST.get(f)
     if want:
@@ -2251,7 +2260,7 @@ def make_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw], client_max_size=256 * 1024)
     r = app.router
     r.add_get("/", index)
-    for _p in ("dashboard", "orders", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
+    for _p in ("dashboard", "payments", "orders", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
         r.add_get("/" + _p, index)
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)

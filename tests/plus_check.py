@@ -231,7 +231,20 @@ async def main():
     res = j(await W.admin_user_action(ar2))
     check("снятие подписки", not B.is_plus(REF))
 
-    print("=== 13. планировщики не падают")
+    print("=== 13. раздел «оплаты»: подписки в общем списке")
+    rows = W._orders_rows(limit=500)
+    pr = [r for r in rows if r["kind"] == "plus"]
+    check("оплаты grace plus есть в списке (id «P…», тип plus)", pr and all(str(r["id"]).startswith("P") for r in pr), str(len(pr)))
+    paid_plus = [r for r in pr if r["st"] == "completed"]
+    check("оплаченная подписка — «выполнен», сумма 99 ₽, прибыль без себестоимости", paid_plus and paid_plus[0]["sum"] == 99.0 and W._order_profit(paid_plus[0])["profit"] == 99.0)
+    check("карточка не падает на подписке (tx, отзыв, состав цены)", W._tx_for(pr[0]) == (None, None) and W._order_review(pr[0]) is None and W._order_why(pr[0]) is None)
+    check("список клиента тоже содержит его оплаты plus", any(r["kind"] == "plus" for r in W._orders_rows(limit=100, uid=NP)))
+    check("сортировка по времени сохранена", [r["created"] for r in rows] == sorted((r["created"] for r in rows), reverse=True))
+    rq = Req(NP); rq.query = {"f": "all", "q": "grace plus"}
+    res = j(await W.admin_orders(rq))
+    check("API списка оплат: поиск «grace plus» находит подписки", res["found"] > 0 and all(r["kind"] == "plus" for r in res["rows"]), str(res["found"]))
+
+    print("=== 14. планировщики не падают")
     for fn in (B.plus_renew_pass,):
         try: await fn(); check(fn.__name__, True)
         except Exception as e: check(fn.__name__, False, repr(e))
