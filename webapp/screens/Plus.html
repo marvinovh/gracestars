@@ -59,6 +59,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <template data-if="showToggle"><button type="button" onClick="{{toggle}}" style="flex: none; min-height: 48px; padding: 0 16px; border-radius: 16px; border: 0; background: #141217; color: {{toggleColor}}; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">{{toggleText}}</button></template>
 <template data-if="hasFail"><div style="flex: none; border-radius: 16px; background: rgba(255,105,97,0.08); border: 0.5px solid rgba(255,105,97,0.35); padding: 12px 14px; font-size: 13px; line-height: 1.45; color: #FFB4AE">Последнее списание не прошло — проверьте, что на карте достаточно денег. Мы попробуем ещё раз.</div></template>
 
+<template data-if="hasOffer"><div style="flex: none; padding: 0 6px; font-size: 12px; line-height: 1.5; color: #9A949E">Нажимая «Подключить», вы принимаете <a href="{{offerUrl}}">условия оферты (раздел 12)</a> и соглашаетесь на привязку карты и автоматические списания.</div></template>
 <div style="flex: none; padding: 0 6px; font-size: 12px; line-height: 1.5; color: #6E6873">Оплата картой РФ через ЮKassa. Карта привязывается, и каждые {{days}} дней с неё автоматически списывается {{price}} ₽. Автопродление можно отключить в любой момент здесь — доступ сохранится до конца оплаченного периода. Привязанную карту можно отвязать, написав в поддержку.</div>
 
 </div>

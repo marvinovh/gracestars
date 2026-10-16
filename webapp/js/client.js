@@ -118,7 +118,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours,
+      price, days: d.days, cb: F.num(d.cashback_pct), spinH: d.spin_hours, hasOffer: !!d.offer_url, offerUrl: d.offer_url || '',
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',

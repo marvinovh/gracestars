@@ -925,7 +925,7 @@ async def plus_get(request):
     pending = bool(q1("SELECT 1 FROM plus_payments WHERE user_id = ? AND status = 'pending' AND created_at > ?", (uid, now - 1200)))
     return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spin_hours=B.PLUS_ROULETTE_COOLDOWN // 3600, active=i["active"], until=i["until"], auto=i["auto"],
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
-              cashback_total=round(B.plus_cashback_total(uid), 2), pending=pending)
+              cashback_total=round(B.plus_cashback_total(uid), 2), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "")
 
 async def plus_subscribe(request):
     """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
