@@ -11,8 +11,8 @@ def check(name, cond, info=""):
     print(("  ok   " if cond else "  ПРОВАЛ ") + name + (f" — {info}" if info else ""))
     if not cond: fails.append(name)
 
-logs, sent = [], []
-async def _log(text, topic=None, **k): logs.append(text)
+logs, sent, topics = [], [], []
+async def _log(text, topic=None, **k): logs.append(text); topics.append(topic)
 class FakeBot:
     async def send_message(self, uid, text, **k): sent.append((uid, text))
 B.log_to_group, B.bot = _log, FakeBot()
@@ -97,7 +97,16 @@ async def main():
     await B.plus_check((1, pid1, "first", now))
     i = B.plus_info(NP)
     check("оплата → подписка активна на 30 дней, способ оплаты сохранен, автопродление включено", i["active"] and abs(i["until"] - (now + 30 * 86400)) < 60 and i["auto"] and i["card"] == "•••• 4242", str(i))
-    check("клиенту ушло сообщение, в инфо — лог", any(u == NP and "подключён" in t for u, t in sent) and any("grace plus" in t for t in logs))
+    check("клиенту ушло сообщение", any(u == NP and "подключён" in t for u, t in sent))
+    msg = next(t for u, t in sent if u == NP and "подключён" in t)
+    check("в сообщении актуальный перечень, включая реферальные ставки 20% и 7%", "рефералы: 20% с первой покупки друга и 7%" in msg and "кэшбэк 2%" in msg, msg[:400])
+    i_log = next((k for k, t in enumerate(logs) if "grace plus" in t), None)
+    check("о покупке пишем в топик покупок", i_log is not None and topics[i_log] == B.TOPIC_BUY)
+    check("лог оформлен как продажа: «успешная продажа», сумма, оплата, где куплено, покупатель", all(x in logs[i_log] for x in ("успешная продажа", "99.00 руб.", "оплата:", "в мини-аппе", "покупатель:")), logs[i_log][:300])
+    hist = B.build_order_history(NP)
+    check("в истории покупок клиента подписка показана как покупка", any(h["kind"] == "plus" and h["amount"] == 99.0 and h["status"].startswith("выдано") for h in hist))
+    check("«мои заказы» в боте рисует plus без ошибок", "grace plus" in B._order_text(next(h for h in hist if h["kind"] == "plus")))
+
     until1 = i["until"]
     await B.plus_on_paid(pid1, FakePayments.mode["find"][pid1]); await B.plus_check((1, pid1, "first", now))
     check("повторная обработка того же платежа срок не продлевает", B.plus_info(NP)["until"] == until1)
@@ -137,6 +146,8 @@ async def main():
     i = B.plus_info(NP)
     check("срок продлен на 30 дней от конца прошлого периода", abs(i["until"] - (now + 1800 + 30 * 86400)) < 60 and i["renewals"] == 1, str(i))
     check("клиент получил «продлён»", any("продлён" in t for _, t in sent))
+    i_ren = max(k for k, t in enumerate(logs) if "grace plus" in t)
+    check("продление тоже в топике покупок, помечено автопродлением", topics[i_ren] == B.TOPIC_BUY and "автопродлением" in logs[i_ren] and "продление" in logs[i_ren], logs[i_ren][:260])
     CALLS.clear(); await B.plus_renew_pass()
     check("повторный проход ничего не списывает", not CALLS)
 
@@ -216,6 +227,7 @@ async def main():
     check("POST /plus/auto", r.get("auto") is False)
     prof = j(await W.profile(Req(NP)))
     check("профиль: признак plus", prof["plus"]["active"] is True)
+    check("профиль мини-аппа: подписка среди покупок («Grace Plus · 30 дн.»)", any(o["kind"] == "plus" and "Grace Plus" in o["title"] for o in prof["orders"]), str([o.get("kind") for o in prof["orders"]][:6]))
     ro = j(await W.roulette(Req(NP)))
     check("рулетка: plus-флаг и нет блокировки", ro["plus"] is True and not ro["lock"])
 

@@ -3057,7 +3057,7 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             f"{what} для {html.escape(recipient)}\n\n"
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: <b>{amount_rub:.2f} руб.</b>\n"
             f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> оплата: <b>{method}</b>\n"
-            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'в боте'}</b>\n"
+            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n"
             + (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> выдано за: <b>{humanize_sec(sec)}</b> после оплаты\n" if sec is not None else "") + "\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
@@ -4315,6 +4315,18 @@ def plus_set_auto(user_id: int, on: bool) -> str | None:
     _plus_cache.pop(user_id, None)
     return None
 
+def plus_perks_html(short: bool = False) -> str:
+    """перечень преимуществ grace plus для сообщений бота. единый источник — при добавлении преимущества править только его (и экран Plus.html, оферту).
+    числа берутся из текущих настроек, поэтому сообщения не устаревают"""
+    rf, rn = max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
+    if short:
+        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%"
+    return (f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
+            f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
+            f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
+            f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> рефералы: {rf:g}% с первой покупки друга и {rn:g}% с остальных\n"
+            f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене")
+
 def _plus_date(ts: int) -> str:
     return datetime.datetime.fromtimestamp(ts, MSK).strftime("%d.%m.%Y")
 
@@ -4391,14 +4403,16 @@ async def plus_on_paid(payment_id: str, payment=None):
                     if info["auto"] else ("автопродление не включено — вы отказались от него при оплате, больше ничего списываться не будет. продлить можно в разделе plus."
                                           if not wanted_auto else "способ оплаты сохранить не удалось (выбранный способ не поддерживает автосписание), поэтому автопродления нет — продлить можно в разделе plus."))
             text = (f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>grace plus подключён!</b> действует до {_plus_date(until)}\n\n"
-                    f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
-                    f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
-                    f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
-                    f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене\n\n{auto}")
+                    f"{plus_perks_html()}\n\n{auto}")
         await _plus_notify(uid, text)
         u = get_user(uid)
         who = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
-        await log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: {'продление' if kind == 'renew' else 'новая подписка'} — {uid} ({who}), {amount:g} ₽, до {_plus_date(until)}", TOPIC_MAIN)
+        # в топик покупок — как обычная продажа (сумма, оплата, где куплено, покупатель); автопродление помечено
+        auto_note = "автопродление включено" if info["auto"] else "без автопродления"
+        what = f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: {'продление' if kind == 'renew' else 'подписка'} на {days} дн. (до {_plus_date(until)}, {auto_note})"
+        log_text = sale_log_text("<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji>", what, f"@{u[1]}" if u and u[1] else f"id {uid}", amount, uid, who,
+                                 "юkassa" + (" · автосписание" if kind == "renew" else (f" · {info['card']}" if info["card"] else "")), "auto" if kind == "renew" else "miniapp", "", False)
+        await log_to_group(log_text, TOPIC_BUY)
     finally:
         _plus_locks.discard(payment_id)
 
@@ -4496,12 +4510,12 @@ async def plus_renew_pass():
     for uid, until, warned in db_query("SELECT user_id, until, warned_until FROM plus_subs WHERE until > ? AND until <= ? AND (auto = 0 OR pm_id IS NULL) AND warned_until != until LIMIT 30", (now, now + PLUS_WARN_BEFORE), fetchall=True):
         db_query("UPDATE plus_subs SET warned_until = ? WHERE user_id = ?", (until, uid), commit=True)
         if block_reason(uid) is None:
-            await _plus_notify(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончится {_plus_date(until)}</b>\n\nавтопродления нет — продлите в разделе plus, чтобы не потерять рулетку x2, цену без надбавок и кэшбэк.")
+            await _plus_notify(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончится {_plus_date(until)}</b>\n\nавтопродления нет — продлите в разделе plus, чтобы не потерять: " + plus_perks_html(True) + ".")
     for uid, until in db_query("SELECT user_id, until FROM plus_subs WHERE until > 0 AND until <= ? AND until > ? AND (auto = 0 OR pm_id IS NULL OR fails >= ?) AND warned_until != -until LIMIT 30", (now, now - 86400, PLUS_RETRY_MAX), fetchall=True):
         db_query("UPDATE plus_subs SET warned_until = ? WHERE user_id = ?", (-until, uid), commit=True)
         _plus_cache.pop(uid, None)
         if block_reason(uid) is None:
-            await _plus_notify(uid, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончился</b>\n\nподключите заново в разделе plus — всё вернётся: рулетка x2, цена без надбавок, кэшбэк.")
+            await _plus_notify(uid, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>grace plus закончился</b>\n\nподключите заново в разделе plus — всё вернётся: " + plus_perks_html(True) + ".")
 
 async def plus_renew_scheduler():
     await asyncio.sleep(120)
@@ -6482,6 +6496,9 @@ def build_order_history(user_id: int) -> list[dict]:
         else:
             items.append({"ts": ts, "kind": kind, "id": oid, "stars": stars, "recipient": recip, "amount": amt,
                           "status": "оплачено, выдача не завершена — напишите в поддержку", "provider": provider, "tx": None})
+    for pdays, pamt, pts, pkind in db_query("SELECT days, amount, COALESCE(paid_at, created_at), kind FROM plus_payments WHERE user_id = ? AND status = 'paid'", (user_id,), fetchall=True):
+        items.append({"ts": pts, "kind": "plus", "id": None, "tid": None, "plus": True, "stars": pdays, "recipient": "grace plus", "amount": pamt,
+                      "status": "выдано ✓", "provider": "юkassa" + (" (автопродление)" if pkind == "renew" else ""), "tx": None, "done_ts": pts})
     for tid, amt, stars, ts, recip, h, pm in txs:
         if tid not in used_tx:  # покупка без счета юkassa — оплата с баланса
             items.append({"ts": ts, "kind": "premium" if pm else "stars", "id": None, "tid": tid, "stars": pm or stars, "recipient": recip or "—", "amount": amt,
@@ -6490,6 +6507,9 @@ def build_order_history(user_id: int) -> list[dict]:
     return items
 
 def _order_text(it: dict) -> str:
+    if it["kind"] == "plus":
+        return (f"<b>grace plus</b> · {_fmt_dt(it['ts'])}\n"
+                f"подписка на {it['stars']} дн. · {it['amount']:.2f} ₽\nоплата: {it['provider']}\nстатус: {it['status']}")
     num = f"#{it['id']}" if it.get("id") else f"#T{it['tid']}"
     if it["kind"] == "topup":
         return (f"<b>пополнение {num}</b> · {_fmt_dt(it['ts'])}\n"

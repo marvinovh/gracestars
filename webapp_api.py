@@ -842,6 +842,9 @@ async def profile(request):
             if it["status"].startswith("оплачено"):
                 items.append({"title": f"+{it['amount']:.0f} ₽ на баланс", "id": f"#{it['id']}", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "topup"})
             continue
+        if it["kind"] == "plus":   # grace plus показываем как покупку: «Grace Plus · 30 дней»
+            items.append({"title": f"Grace Plus · {it['stars']} дн.", "id": "#plus", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "plus", "tx": None})
+            continue
         recip = str(it.get("recipient") or "")
         to = "себе" if own and recip.lower() == own else recip
         what = f"Premium {it['stars']} мес" if it["kind"] == "premium" else f"{it['stars']} ★"
@@ -1878,7 +1881,7 @@ async def admin_user_action(request):
             await B.log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> админ {admin} снял grace plus у пользователя {uid}", B.TOPIC_MAIN)
             return ok(done=True)
         until = B.plus_activate(uid, days, kind="gift")
-        await B._plus_notify(uid, f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>вам подарили grace plus</b> до {B._plus_date(until)}\n\nрулетка два раза в день, цена без надбавок, кэшбэк на баланс — всё в разделе plus.")
+        await B._plus_notify(uid, f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> <b>вам подарили grace plus</b> до {B._plus_date(until)}\n\n{B.plus_perks_html()}\n\nвсё это — в разделе plus.")
         await B.log_to_group(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> админ {admin} выдал grace plus пользователю {uid} на {days} дн. (до {B._plus_date(until)})", B.TOPIC_MAIN)
         return ok(done=True, until=until)
     if action == "gift":
