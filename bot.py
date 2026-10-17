@@ -544,6 +544,9 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, run_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', "
                    "total INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, created_at INTEGER, finished_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_sent (post_id INTEGER, user_id INTEGER, PRIMARY KEY (post_id, user_id))")
+    # подарки от бота (мишка за первую покупку, призы рулетки, ручные): справочный учет стоимости (звезды с баланса бота); в чистую прибыль не входят
+    cursor.execute("CREATE TABLE IF NOT EXISTS gift_costs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, stars INTEGER, cost_rub REAL, created_at INTEGER, reason TEXT)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_gift_costs_ts ON gift_costs (created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_status ON plus_payments (status, created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_user ON plus_payments (user_id, created_at)")
     try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
@@ -1392,6 +1395,8 @@ async def gift_pick(gift_id: str) -> tuple[str, int | None]:
         return actual, None
     return str(valid.get("id")), int(valid.get("star_count", 0)) or None
 
+GIFT_DEFAULT_STARS = 15   # цена обычного подарка (мишка/сердечко), если telegram не вернул цену
+
 async def gift_send_api(user_id: int, gift_id: str, text: str) -> str | None:
     """sendGift: None при успехе, иначе текст ошибки telegram"""
     _, err = await tg_api("sendGift", {"user_id": user_id, "gift_id": gift_id, **({"text": text} if text else {})})
@@ -1439,7 +1444,7 @@ async def gift_autotopup(have: int):
     _set_setting("gift_topup_ts", str(int(now)))   # метка до покупки: даже при сбое не зацикливаемся и не покупаем дважды
     try:
         fctx: dict = {}
-        ok = await issue_stars_via_fragment(uname, n, fctx)
+        ok = await issue_stars_via_fragment(uname, n, fctx, free=True)   # free: звезды для подарков — вне чистой прибыли, как и сами подарки
         if not ok:
             await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>автопополнение звезд для подарков не вышло</b>\n\nпопытка купить {n} ⭐ на {html.escape(uname)}: {html.escape(str(fctx.get('err_text') or 'неизвестная ошибка')[:150])}"
                                + ("\n<b>fragment не ответил вовремя — звезды могли уйти, проверьте кошелек и аккаунт</b>" if fctx.get("ambiguous") else "")
@@ -1456,6 +1461,15 @@ async def gift_autotopup(have: int):
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> автопополнение звезд: ошибка <code>{html.escape(str(e)[:150])}</code>. @cakewatch", TOPIC_GIFT)
     finally:
         _topup_busy = False
+
+def record_gift_cost(user_id: int, stars: int, reason: str = "", ts: int | None = None, cost_rub: float | None = None):
+    """расход на подарок от бота: звезды × себестоимость звезды сейчас (цена fragment × курс TON). только для справки — в чистую прибыль не входит"""
+    try:
+        if cost_rub is None:
+            cost_rub = int(stars or 0) * get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+        db_query("INSERT INTO gift_costs (user_id, stars, cost_rub, created_at, reason) VALUES (?, ?, ?, ?, ?)", (user_id, int(stars or 0), round(cost_rub, 4), int(ts or time.time()), reason), commit=True)
+    except Exception as e:
+        logging.error(f"record_gift_cost: {e}")
 
 async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str = "") -> str:
     """подарок от бота пользователю. возвращает:
@@ -1477,6 +1491,7 @@ async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str 
             return "queued"
         err = await gift_send_api(user_id, gift, text)
         if err is None:
+            record_gift_cost(user_id, price or GIFT_DEFAULT_STARS, reason or "подарок")
             asyncio.create_task(check_bot_star_balance())
             return "sent"
         err_text = str(err)
@@ -1488,6 +1503,39 @@ async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str 
         f"{html.escape(err_text[:200])}. баланс бота: {have if have is not None else 'не узнали'} ⭐",
         TOPIC_GIFT)
     return "failed"
+
+async def backfill_gift_costs():
+    """один раз: подарки, отправленные ботом до введения учета, берем из истории звезд бота (getStarTransactions) и записываем в gift_costs.
+    стоимость — звезды × себестоимость звезды на тот момент (ближайшая по времени запись star_costs, не free); подарки с момента gift_costs_since пишутся вживую"""
+    if _setting("gift_costs_backfilled"):
+        return
+    since = int(_setting("gift_costs_since") or time.time())
+    allx, off = [], 0
+    while True:
+        res, err = await tg_api("getStarTransactions", {"offset": off, "limit": 100})
+        if err or res is None:
+            logging.warning(f"backfill_gift_costs: {err}")
+            return   # попробуем при следующем запуске
+        tx = res.get("transactions", [])
+        allx += tx
+        if len(tx) < 100:
+            break
+        off += 100
+    costs = db_query("SELECT created_at, cost_rub / stars FROM star_costs WHERE stars > 0 AND COALESCE(free, 0) = 0 ORDER BY created_at", fetchall=True)
+    now_rate = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+    n = total = 0
+    for t in allx:
+        rcv = t.get("receiver") or {}
+        if rcv.get("transaction_type") != "gift_purchase" or int(t.get("date", 0)) >= since:
+            continue
+        ts = int(t["date"])
+        rate = min(costs, key=lambda c: abs(c[0] - ts))[1] if costs else now_rate
+        cost = int(t.get("amount", 0)) * rate
+        db_query("INSERT INTO gift_costs (user_id, stars, cost_rub, created_at, reason) VALUES (?, ?, ?, ?, ?)", ((rcv.get("user") or {}).get("id"), int(t.get("amount", 0)), round(cost, 4), ts, "подарок (история бота)"), commit=True)
+        n += 1; total += cost
+    _set_setting("gift_costs_backfilled", "1")
+    logging.info(f"backfill_gift_costs: {n} подарков на {total:.0f} руб.")
+    await log_to_group(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> учет подарков: записано {n} уже отправленных подарков на {total:.0f} ₽ (только справочно, в чистую прибыль не входят)", TOPIC_MAIN)
 
 async def send_first_purchase_gift(user_id: int, uname: str):
     """мишка за первую покупку; лог «отправлен» — только при успехе (при очереди/сбое пишет send_telegram_gift)"""
@@ -1508,6 +1556,7 @@ async def flush_gift_queue():
         err = await gift_send_api(uid, gift, text)
         if err is None:
             have -= price
+            record_gift_cost(uid, price or GIFT_DEFAULT_STARS, "подарок из очереди")
             db_query("UPDATE pending_gifts SET status = 'sent', sent_at = ?, attempts = ? WHERE id = ?", (int(time.time()), attempts + 1, rid), commit=True)
             await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> отправлен подарок из очереди пользователю <code>{uid}</code>. в очереди осталось: {gift_queue_len()}", TOPIC_GIFT)
         else:
@@ -2719,6 +2768,10 @@ def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, 
 
 FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")   # зачисления на баланс, за которые никто не платил
 
+def gift_expense(since: int = 0, until: int | None = None) -> float:
+    until = until if until is not None else 1 << 40
+    return float(db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0] or 0)
+
 def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, float]:
     """расход на бонусы за период: (реферальные бонусы, прочие бесплатные зачисления на баланс — награды, промокоды, выдачи админа).
     баланс пользователя — отдельный кошелек: начисление на него — расход в момент начисления (рефбонус вычитается из прибыли того заказа,
@@ -2727,7 +2780,7 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     ref = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
     free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ?",
                     (*FREE_BALANCE_REASONS, since, until), fetchone=True)[0]
-    return ref, free
+    return ref, free   # подарки от бота в чистую прибыль НЕ входят (решение владельца, 17.10.2026): gift_expense() — только справочно
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
     try:
@@ -9831,6 +9884,9 @@ async def main():
     asyncio.create_task(plus_payments_scheduler())
     asyncio.create_task(plus_renew_scheduler())
     asyncio.create_task(scheduled_posts_scheduler())
+    if not _setting("gift_costs_since"):
+        _set_setting("gift_costs_since", str(int(time.time())))   # с этого момента подарки пишутся вживую, всё что раньше — из истории звезд бота
+    asyncio.create_task(backfill_gift_costs())
     asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
