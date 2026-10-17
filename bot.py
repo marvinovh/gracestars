@@ -28,7 +28,7 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.client.session.aiohttp import AiohttpSession
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
@@ -540,6 +540,10 @@ def init_db():
                    "kind TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER, paid_at INTEGER)")
     try: cursor.execute("ALTER TABLE plus_payments ADD COLUMN auto INTEGER NOT NULL DEFAULT 1")   # 0 — клиент снял галочку «автоматически списывать»: карта не привязывается
     except sqlite3.OperationalError: pass
+    # отложенные рассылки: что и когда отправить, статус и итог; scheduled_sent — кому уже отправлено (защита от повторов при перезапуске бота)
+    cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, run_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', "
+                   "total INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0, created_at INTEGER, finished_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_sent (post_id INTEGER, user_id INTEGER, PRIMARY KEY (post_id, user_id))")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_status ON plus_payments (status, created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_user ON plus_payments (user_id, created_at)")
     try: cursor.execute("ALTER TABLE users ADD COLUMN source TEXT")
@@ -4575,6 +4579,116 @@ async def plus_renew_scheduler():
         except Exception as e:
             logging.error(f"plus_renew_scheduler: {e}")
         await asyncio.sleep(300)
+
+# ---------------------------------------------------------------- отложенные рассылки
+# строка в scheduled_posts (key — имя из SCHEDULED_CONTENT, run_at — unix). планировщик каждые 20 с берет готовые: pending → running → done.
+# получатели — все не заблокированные кроме владельца и тех, кому рассылка не нужна (content['skip']); кому отправлено — в scheduled_sent (после перезапуска бота продолжает с места остановки, повторов нет).
+# rich-сообщение шлем тем, у кого обычный главный экран, «упрощенным» (is_lite) — обычный текст; если rich не прошел — запасной обычный текст.
+
+def plus_promo_content() -> dict:
+    E = lambda i, f: f"<tg-emoji emoji-id='{i}'>{f}</tg-emoji>"
+    rf, rn = max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
+    price = f"{PLUS_PRICE:g}"
+    rich = (photo_block_html() +
+            f"<h1>{E('5323408381942212983', '💎')} grace plus</h1>"
+            f"<p>звезды <b>всегда по базовой цене</b> — всего <b>{price} ₽</b> за {PLUS_DAYS} дней</p>"
+            "<table bordered><tr><th>что получаешь</th><th>как это работает</th></tr>"
+            f"<tr><td>{E('5323561935612980423', '🎯')} рулетка</td><td><b>{PLUS_SPINS_PER_DAY} спина в день</b>, а скидка не мешает крутить</td></tr>"
+            f"<tr><td>{E('5323300187421059466', '💰')} цена</td><td>без надбавок: вечерних, за спрос и за мелкий заказ</td></tr>"
+            f"<tr><td>{E('5323785381286554819', '🏦')} кэшбэк</td><td><b>{PLUS_CASHBACK_PCT:g}%</b> на баланс с каждой покупки звезд</td></tr>"
+            f"<tr><td>{E('5323449209901326661', '🤝')} рефералы</td><td><b>{rf:g}% и {rn:g}%</b> вместо <s>{REF_FIRST_PCT:g}% и {REF_NEXT_PCT:g}%</s></td></tr>"
+            f"<tr><td>{E('5323655978216893657', '🌬')} и еще</td><td>приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене</td></tr></table>"
+            "<blockquote><b>автопродление — по желанию.</b> оно включено по умолчанию, но снимается одной галочкой: тогда оплата разовая и ничего больше не спишется.</blockquote>"
+            "<h2>как подключить</h2>"
+            "<ol><li>открой раздел <b>plus</b> в мини-аппе</li><li>выбери способ оплаты: карта, сбп или sberpay</li><li>все плюшки включаются сразу</li></ol>"
+            f"<footer>{price} ₽ · {PLUS_DAYS} дней · отключить автопродление можно в любой момент</footer>")
+    plain = (f"{E('5323408381942212983', '💎')} <b>grace plus — звезды всегда по базовой цене</b>\n\n{price} ₽ за {PLUS_DAYS} дней, и вот что получаешь:\n\n"
+             f"{E('5323561935612980423', '🎯')} рулетка: {PLUS_SPINS_PER_DAY} спина в день, а скидка не мешает крутить\n"
+             f"{E('5323300187421059466', '💰')} цена без надбавок — вечерних, за спрос и за мелкий заказ\n"
+             f"{E('5323785381286554819', '🏦')} кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с каждой покупки звезд\n"
+             f"{E('5323449209901326661', '🤝')} рефералы: {rf:g}% и {rn:g}% вместо {REF_FIRST_PCT:g}% и {REF_NEXT_PCT:g}%\n"
+             f"{E('5323655978216893657', '🌬')} приоритет в поддержке, ранний доступ к акциям и мгновенные оповещения о цене\n\n"
+             "автопродление включено по умолчанию, но его можно снять галочкой — тогда оплата разовая и ничего больше не спишется.\n\nжми кнопку ниже")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("grace plus", "plus", "start_menu", "5323408381942212983")]])
+    return {"rich": rich, "plain": plain, "kb": kb, "skip": lambda uid: is_plus(uid), "title": "grace plus"}
+
+SCHEDULED_CONTENT = {"plus_promo_1": plus_promo_content}
+_sched_running: set = set()
+
+async def _send_scheduled_one(uid: int, content: dict) -> str:
+    """'sent' | 'blocked' | 'failed'"""
+    kb = content["kb"]
+    try:
+        if not is_lite(uid):
+            _, err = await tg_api("sendRichMessage", {"chat_id": uid, "rich_message": home_rich_message(content["rich"]), "reply_markup": kb_to_json(kb)})
+            if not err:
+                return "sent"
+            low = err.lower()
+            if any(x in low for x in ("blocked", "deactivated", "chat not found", "forbidden", "user is deactivated")):
+                return "blocked"
+        await bot.send_message(uid, content["plain"], reply_markup=kb)   # упрощенный режим или rich не прошел
+        return "sent"
+    except TelegramForbiddenError:
+        return "blocked"
+    except Exception as e:
+        s = str(e).lower()
+        if "blocked" in s or "deactivated" in s or "chat not found" in s:
+            return "blocked"
+        logging.info(f"рассылка {uid}: {e}")
+        return "failed"
+
+async def run_scheduled_post(post_id: int, key: str):
+    if post_id in _sched_running:
+        return
+    _sched_running.add(post_id)
+    try:
+        make = SCHEDULED_CONTENT.get(key)
+        if not make:
+            db_query("UPDATE scheduled_posts SET status = 'error' WHERE id = ?", (post_id,), commit=True)
+            return
+        content = make()
+        await get_home_photo_id()
+        content = make()   # после получения file_id картинка попадает в rich-текст
+        db_query("UPDATE scheduled_posts SET status = 'running' WHERE id = ?", (post_id,), commit=True)
+        owner = ADMIN_IDS[0] if ADMIN_IDS else None
+        users = [u[0] for u in get_filtered_users_for_broadcast("all") if u[0] != owner]
+        done = {r[0] for r in db_query("SELECT user_id FROM scheduled_sent WHERE post_id = ?", (post_id,), fetchall=True)}
+        db_query("UPDATE scheduled_posts SET total = ? WHERE id = ?", (len(users), post_id), commit=True)
+        sent = blocked = failed = skipped = 0
+        for uid in users:
+            if uid in done:
+                continue
+            if content["skip"](uid):
+                skipped += 1; continue
+            db_query("INSERT OR IGNORE INTO scheduled_sent (post_id, user_id) VALUES (?, ?)", (post_id, uid), commit=True)   # до отправки: лучше пропустить одного, чем отправить дважды
+            res = await _send_scheduled_one(uid, content)
+            if res == "sent": sent += 1
+            elif res == "blocked": blocked += 1
+            else: failed += 1
+            await asyncio.sleep(0.05)
+        tot = db_query("SELECT COUNT(*) FROM scheduled_sent WHERE post_id = ?", (post_id,), fetchone=True)[0]
+        db_query("UPDATE scheduled_posts SET status = 'done', sent = sent + ?, blocked = blocked + ?, failed = failed + ?, skipped = skipped + ?, finished_at = ? WHERE id = ?",
+                 (sent, blocked, failed, skipped, int(time.time()), post_id), commit=True)
+        r = db_query("SELECT total, sent, blocked, failed, skipped FROM scheduled_posts WHERE id = ?", (post_id,), fetchone=True)
+        await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>отложенная рассылка «{html.escape(content['title'])}» завершена</b>\n\nвыбрано: <b>{r[0]}</b>\nдоставлено: <b>{r[1]}</b>\n"
+                           f"бот заблокирован или аккаунт недоступен: <b>{r[2]}</b>\nпрочие ошибки: <b>{r[3]}</b>\nпропущено (уже с plus): <b>{r[4]}</b>", TOPIC_MAIN)
+    except Exception as e:
+        logging.error(f"run_scheduled_post {post_id}: {e}")
+    finally:
+        _sched_running.discard(post_id)
+
+async def scheduled_posts_scheduler():
+    """каждые 20 с: берет рассылки, время которых пришло (pending), и недоделанные после перезапуска бота (running)"""
+    await asyncio.sleep(45)
+    while True:
+        try:
+            now = int(time.time())
+            for pid, key in db_query("SELECT id, key FROM scheduled_posts WHERE status IN ('pending', 'running') AND run_at <= ?", (now,), fetchall=True):
+                if pid not in _sched_running:
+                    asyncio.create_task(run_scheduled_post(pid, key))
+        except Exception as e:
+            logging.error(f"scheduled_posts_scheduler: {e}")
+        await asyncio.sleep(20)
 
 # --- автопродолжение после подписки на канал: бот сам видит подписку и продолжает с того же места ---
 
@@ -9715,6 +9829,7 @@ async def main():
     asyncio.create_task(discount_expiry_scheduler())
     asyncio.create_task(plus_payments_scheduler())
     asyncio.create_task(plus_renew_scheduler())
+    asyncio.create_task(scheduled_posts_scheduler())
     asyncio.create_task(ticket_watch_scheduler())
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
