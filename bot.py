@@ -3065,7 +3065,7 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             f"{what} для {html.escape(recipient)}\n\n"
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: <b>{amount_rub:.2f} руб.</b>\n"
             f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> оплата: <b>{method}</b>\n"
-            f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n"
+            + (f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n" if src is not None else "")   # src=None — строку «куплено» не показываем (grace plus)
             + (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> выдано за: <b>{humanize_sec(sec)}</b> после оплаты\n" if sec is not None else "") + "\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
@@ -4463,9 +4463,10 @@ async def plus_on_paid(payment_id: str, payment=None):
         who = html.escape(str(u[1])) if u and u[1] else "без юзернейма"
         # в топик покупок — как обычная продажа (сумма, оплата, где куплено, покупатель); автопродление помечено
         auto_note = "автопродление включено" if info["auto"] else "без автопродления"
-        what = f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: {'продление' if kind == 'renew' else 'подписка'} на {days} дн. (до {_plus_date(until)}, {auto_note})"
-        log_text = sale_log_text("<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji>", what, f"@{u[1]}" if u and u[1] else f"id {uid}", amount, uid, who,
-                                 "юkassa" + (" · автосписание" if kind == "renew" else (f" · {info['card']}" if info["card"] else "")), "auto" if kind == "renew" else "miniapp", "", False)
+        what = f"grace plus: {'продление' if kind == 'renew' else 'подписка'} на {days} дн. (до {_plus_date(until)}, {auto_note})"   # эмодзи уже в заголовке — во второй строке не дублируем
+        uname = str(u[1]).lstrip("@") if u and u[1] else ""   # username в базе хранится уже с «@» — раньше получалось «@@user»
+        log_text = sale_log_text("<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji>", what, f"@{uname}" if uname else f"id {uid}", amount, uid, who,
+                                 "юkassa" + (" · автосписание" if kind == "renew" else (f" · {info['card']}" if info["card"] else "")), None, "", False)
         await log_to_group(log_text, TOPIC_BUY)
     finally:
         _plus_locks.discard(payment_id)

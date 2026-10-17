@@ -121,7 +121,8 @@ async def main():
     check("в сообщении актуальный перечень, включая реферальные ставки 20% и 7%", "рефералы: 20% с первой покупки друга и 7%" in msg and "кэшбэк 2%" in msg, msg[:400])
     i_log = next((k for k, t in enumerate(logs) if "grace plus" in t), None)
     check("о покупке пишем в топик покупок", i_log is not None and topics[i_log] == B.TOPIC_BUY)
-    check("лог оформлен как продажа: «успешная продажа», сумма, оплата, где куплено, покупатель", all(x in logs[i_log] for x in ("успешная продажа", "99.00 руб.", "оплата:", "в мини-аппе", "покупатель:")), logs[i_log][:300])
+    check("лог оформлен как продажа: «успешная продажа», сумма, оплата, покупатель", all(x in logs[i_log] for x in ("успешная продажа", "99.00 руб.", "оплата:", "покупатель:")), logs[i_log][:300])
+    check("в логе нет строки «куплено», нет «@@», эмодзи plus не дублируется", "куплено" not in logs[i_log] and "@@" not in logs[i_log] and logs[i_log].count("5323408381942212983") == 1, logs[i_log][:300])
     hist = B.build_order_history(NP)
     check("в истории покупок клиента подписка показана как покупка", any(h["kind"] == "plus" and h["amount"] == 99.0 and h["status"].startswith("выдано") for h in hist))
     check("«мои заказы» в боте рисует plus без ошибок", "grace plus" in B._order_text(next(h for h in hist if h["kind"] == "plus")))
@@ -166,7 +167,7 @@ async def main():
     check("срок продлен на 30 дней от конца прошлого периода", abs(i["until"] - (now + 1800 + 30 * 86400)) < 60 and i["renewals"] == 1, str(i))
     check("клиент получил «продлён»", any("продлён" in t for _, t in sent))
     i_ren = max(k for k, t in enumerate(logs) if "grace plus" in t)
-    check("продление тоже в топике покупок, помечено автопродлением", topics[i_ren] == B.TOPIC_BUY and "автопродлением" in logs[i_ren] and "продление" in logs[i_ren], logs[i_ren][:260])
+    check("продление тоже в топике покупок, помечено автосписанием", topics[i_ren] == B.TOPIC_BUY and "автосписание" in logs[i_ren] and "продление" in logs[i_ren] and "куплено" not in logs[i_ren], logs[i_ren][:260])
     CALLS.clear(); await B.plus_renew_pass()
     check("повторный проход ничего не списывает", not CALLS)
 
