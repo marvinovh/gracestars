@@ -115,6 +115,7 @@ def need_user(handler):
             return err("unauthorized", 401)
         request["user"], request["admin"] = u, adm
         B.note_user_ip(int(u["id"]), client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
+        B.sync_username(int(u["id"]), u.get("username"), u.get("first_name"))
         if B.block_reason(int(u["id"])) is not None:
             return err("blocked", 403)
         # первый заход в мини-апп без /start — заводим пользователя так же, как бот

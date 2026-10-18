@@ -208,6 +208,8 @@ class SecurityMiddleware(BaseMiddleware):
 
     async def __call__(self, handler, event, data):
         user = getattr(event, "from_user", None)
+        if user and not user.is_bot:
+            sync_username(user.id, user.username, user.first_name)
         raw_state_ctx = data.get("raw_state") or ""
         cb_data = (event.data or "") if isinstance(event, types.CallbackQuery) else ""
         state_name = raw_state_ctx.split(":", 1)[1] if raw_state_ctx.startswith(("AdminStates:", "PromoCreate:")) else ""
@@ -806,6 +808,27 @@ def make_friend_promo(owner_id: int, pct: float) -> tuple[str, str]:
 def discount_until_text(user_id: int) -> str:
     exp = discount_expires_at(user_id)
     return f" (до {datetime.datetime.fromtimestamp(exp, MSK).strftime('%d.%m %H:%M')} мск)" if exp else ""
+
+_uname_seen: dict = {}   # user_id -> последнее имя, которое мы уже сверили с базой (чтобы не читать базу на каждое событие)
+
+def sync_username(user_id: int, username, first_name=None):
+    """Обновляет users.username, если человек сменил (или убрал) юзернейм в Telegram.
+    Формат как при регистрации: «@name», а без юзернейма — имя (экранированное). Незарегистрированных не трогает."""
+    try:
+        new = f"@{username}" if username else (html.escape(first_name) if first_name else None)
+        if not new or _uname_seen.get(user_id) == new:
+            return
+        row = db_query("SELECT username FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+        if row is None:
+            return
+        if row[0] != new:
+            db_query("UPDATE users SET username = ? WHERE user_id = ?", (new, user_id), commit=True)
+            logging.info(f"username {user_id}: {row[0]} -> {new}")
+        if len(_uname_seen) > 20000:
+            _uname_seen.clear()
+        _uname_seen[user_id] = new
+    except Exception as e:
+        logging.warning(f"sync_username {user_id}: {e}")
 
 def register_user(user_id: int, username: str, referrer_id: int = None):
     user = get_user(user_id)
