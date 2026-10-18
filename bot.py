@@ -9702,7 +9702,7 @@ async def anomaly_scheduler():
     while True:
         try:
             now = int(time.time())
-            checks = (("unpaid", _check_unpaid(now)), ("conv", _check_conv(now)),
+            checks = (("unpaid", _check_unpaid(now)),
                       ("errors", _check_errors(now)), ("delivery", _check_delivery(now)))
             for kind, text in checks:
                 if text and not _anomaly_fired(kind):
