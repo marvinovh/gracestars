@@ -725,6 +725,9 @@ function loading(v) {
 function errView(v, e) { $('v-' + v).innerHTML = `<div class="pagew"><div class="gate"><p>${esc(e.message)}</p><button class="btn2" type="button" id="e-re">повторить</button></div></div>`; $('e-re').onclick = route; }
 
 // ---- рулетка
+let _sfx = null;
+const sfx = () => (_sfx = _sfx || import('/s/js/sfx.js?v=1').then(m => m.default).catch(() => null));
+const soundOn = () => store.get('grace_sound') !== '0';   // по умолчанию звук включён
 const ICO = {
   pct: '<path d="M19 5L5 19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -781,7 +784,7 @@ async function viewRoulette() {
       <div style="display:flex;flex-direction:column;gap:18px">
         <div class="reel-card"><div>
           <div class="reel-wrap"><div class="pointer"></div><div class="reel" id="reel">${reelCells(odds, 24).map(cellHtml).join('')}</div></div>
-          <div class="r-status" id="r-state"></div>
+          <div class="r-status"><span id="r-state" style="display:flex;align-items:center;gap:10px"></span><button class="snd" type="button" id="snd" aria-label="звук"></button></div>
           <button class="pay center" type="button" id="spin"><span class="sh"></span><span class="t" id="spin-t">крутить</span></button>
         </div></div>
         <div id="r-res"></div>
@@ -803,13 +806,24 @@ async function viewRoulette() {
     else { msg = `следующий бесплатный спин через ${left(state.free_in)}`; can = false; label = 'спин через ' + left(state.free_in); }
     if (state.bonus > 0 && state.free) msg += ` · бонусных: ${state.bonus}`;
     $('r-state').innerHTML = `<span class="dot${can ? '' : ' bad'}"></span>${esc(msg)}`;
+    drawSnd();
     btn.disabled = !can; $('spin-t').textContent = label;
   }
+  function drawSnd() {
+    const on = soundOn();
+    $('snd').innerHTML = on ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>'
+      : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9l5 6M21 9l-5 6"/></svg>';
+    $('snd').classList.toggle('off', !on);
+    $('snd').title = on ? 'звук включён' : 'звук выключен';
+  }
+  $('snd').onclick = () => { store.set('grace_sound', soundOn() ? '0' : '1'); drawSnd(); if (soundOn()) sfx().then(x => { if (x) { x.init(); x.tick(0.5, 2); } }); };
   drawState();
   viewTimer = setInterval(() => { if (!state.free && state.free_in > 0) { state.free_in -= 30; if (state.free_in <= 0) route(); else drawState(); } }, 30000);
   $('spin').onclick = async () => {
     if (!state.sub) { window.open(state.channel_url, '_blank', 'noopener'); state.sub = true; drawState(); toast('подпишитесь и нажмите «крутить»'); return; }
     $('spin').disabled = true; $('r-res').innerHTML = '';
+    const S0 = soundOn() ? await sfx() : null;   // звук включаем по нажатию (иначе браузер не даст играть)
+    if (S0) S0.init();
     let r;
     try { r = await api('/api/roulette/spin', { method: 'POST', body: {} }); }
     catch (e) { toast(e.message); drawState(); return; }
@@ -825,7 +839,22 @@ async function viewRoulette() {
     const jitter = (Math.random() - 0.5) * reel.children[52].offsetWidth * 0.6;   // не по центру, но всегда внутри выигравшей ячейки
     reel.style.transition = 'transform 5.2s cubic-bezier(.12,.75,.15,1)';
     reel.style.transform = `translateX(${at(52) + jitter}px)`;
+    if (S0) S0.whoosh();
+    // щелчок на каждой ячейке, проходящей под стрелкой (тише и реже на скорости — как в мини-аппе)
+    let lastIdx = null, lastT = performance.now(), going = true;
+    const step = reel.children[1].offsetLeft - reel.children[0].offsetLeft, half = reel.children[0].offsetWidth / 2;
+    const follow = now => {
+      if (!going) return;
+      const x = new DOMMatrixReadOnly(getComputedStyle(reel).transform).m41;
+      const idx = Math.floor((reel.parentElement.clientWidth / 2 - x - reel.children[0].offsetLeft + (step - half * 2) / 2) / step);
+      if (lastIdx !== null && idx !== lastIdx && S0) { const dt = now - lastT; lastT = now; S0.tick(Math.min(1, 60 / Math.max(dt, 16)), idx); }
+      lastIdx = idx;
+      requestAnimationFrame(follow);
+    };
+    requestAnimationFrame(follow);
     await sleep(5400);
+    going = false;
+    if (S0) { const big = ['stars', 'vpn_bypass', 'gift_bear', 'gift_heart'].includes(r.type) || (r.type === 'discount' && r.val >= 10); prize(win).c === 'none' ? S0.lose() : S0.win(big); }
     reel.children[52].classList.add('win');
     const p = prize(win);
     const lcc = t => String(t || '').replace(/[А-ЯЁ]/g, c => c.toLowerCase());   // промокоды латиницей капсом не трогаем

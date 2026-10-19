@@ -453,3 +453,7 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 .promo-ok{margin-top:16px;height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:14px;background:linear-gradient(165deg,rgba(50,215,75,.14),rgba(50,215,75,.03) 70%);border:.5px solid rgba(50,215,75,.45);font-size:15px;animation:fade .25s}
 .promo-ok span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .promo-ok .eff{color:var(--ok);font-size:14px}
+.r-status{justify-content:center;gap:14px}
+.snd{width:34px;height:34px;border-radius:17px;background:var(--card2);border:.5px solid rgba(255,255,255,.1);color:var(--acc2);display:flex;align-items:center;justify-content:center;flex:none;transition:color .15s,border-color .15s}
+.snd:hover{border-color:rgba(255,165,58,.5)}
+.snd.off{color:var(--mut2)}
