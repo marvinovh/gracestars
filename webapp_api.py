@@ -569,8 +569,10 @@ async def checkout(request):
         return err(f"количество звезд — от {B.MIN_STARS} до {B.MAX_STARS}")
     price, d, src = await stars_price(uid, amount)
     B.track(uid, "amount", str(amount), via=request.get("via", "miniapp")); B.track(uid, "recipient", "сайт" if request.get("via") == "site" else "мини-апп", via=request.get("via", "miniapp"))
+    # промокод уже применен (его скидка действует в этой цене) — поле на странице оплаты показывает «промокод X применен»
+    promo = {"code": str(src)[9:].upper(), "pct": d} if d and src and str(src).startswith("промокод ") else None
     return ok(kind="stars", amount=amount, recipient=recipient, price=round(price, 2), unit=round(price / amount, 4),
-              discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
+              discount=d, discount_src=src, promo=promo, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
 
 async def pay(request):
     """создание счета (или списание с баланса) — та же логика, что у кнопок оплаты в боте"""
@@ -728,7 +730,11 @@ async def promo_apply(request):
     if not code:
         return err("введите промокод")
     okp, text = await B.apply_promo_code(uid, request["user"].get("username"), code, where="сайт" if request.get("via") == "site" else "мини-апп")
-    return ok(msg=text) if okp else err(text)
+    if not okp:
+        return err(text)
+    p = q1("SELECT type, value FROM promocodes WHERE code = ?", (code.strip().lower(),))
+    effect = (f"−{p[1]:g}%" if p[0] == "discount" else f"+{p[1]:g} ₽ на баланс" if p[0] == "balance" else f"+{int(p[1])} ⭐") if p else ""
+    return ok(msg=text, code=code.strip().upper(), effect=effect)
 
 async def review_offer_api(request):
     return ok(tx=B.review_offer(uid_of(request)))

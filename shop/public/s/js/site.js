@@ -382,6 +382,7 @@ const METHOD_ICON = {
 
 async function startCheckout() {
   S.tErr = null;
+  if (!$('modal')) S.promoApplied = null;
   const btn = $('pay');
   btn.disabled = true;
   let d;
@@ -394,7 +395,7 @@ async function startCheckout() {
   const body = openModal(`<h3>оплата</h3>
     <p class="mut" style="margin:0">${esc(what)} для <b style="color:#fff">${esc(d.recipient)}</b></p>
     ${d.discount ? `<p style="margin:8px 0 0"><span class="disc-badge">скидка ${d.discount}%</span></p>` : ''}
-    <div class="rowx" style="margin-top:16px"><label class="inp2 promo-in"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><input id="pc" type="text" placeholder="промокод" maxlength="40" autocomplete="off" spellcheck="false" aria-label="промокод"></label><button class="btn2 acc" type="button" id="pc-go">применить</button></div>
+    ${(S.promoApplied || d.promo) ? `<div class="promo-ok"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>промокод <b>${esc((S.promoApplied || d.promo).code)}</b> применён</span><b class="eff">${esc(S.promoApplied ? S.promoApplied.effect : '−' + d.promo.pct + '%')}</b></div>` : `<div class="rowx" style="margin-top:16px"><label class="inp2 promo-in"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><input id="pc" type="text" placeholder="промокод" maxlength="40" autocomplete="off" spellcheck="false" aria-label="промокод"></label><button class="btn2 acc" type="button" id="pc-go">применить</button></div>`}
     <div class="mlist" id="ml"></div>
     <button class="pay" id="go" type="button"><span class="sh"></span><span class="t" id="go-t">оплатить</span><span class="p" id="go-p"></span></button>
     <p class="err hidden" id="go-err" style="margin-top:10px"></p>`);
@@ -420,11 +421,13 @@ async function startCheckout() {
     const code = $('pc').value.replace(/\s/g, '');
     if (!code) { toast('введите промокод'); return; }
     $('pc-go').disabled = true;
-    try { const r = await api('/api/promo', { method: 'POST', body: { code } }); toast(r.msg); await loadMe(); startCheckout(); }
+    try { const r = await api('/api/promo', { method: 'POST', body: { code } }); toast(r.msg); S.promoApplied = { code: r.code, effect: r.effect }; await loadMe(); startCheckout(); }
     catch (e) { toast(e.message); $('pc-go').disabled = false; }
   };
-  $('pc-go').onclick = applyPc;
-  $('pc').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); applyPc(); } };
+  if ($('pc-go')) {
+    $('pc-go').onclick = applyPc;
+    $('pc').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); applyPc(); } };
+  }
 }
 
 async function doPay(d, st) {

@@ -168,6 +168,7 @@ class CheckoutScreen extends Screen {
     try {
       const r = await api('/promo', { body: { code } });
       UI.haptic('success'); UI.toast(r.msg);
+      this.state.applied = { code: r.code, effect: r.effect };
       const nq = await api('/checkout', { body: { kind: q.kind, amount: q.amount, months: q.months, to: q.recipient } });
       if (!this.alive) return;
       this.q = nq;
@@ -224,7 +225,10 @@ class CheckoutScreen extends Screen {
     if (st.phase === 'waiting') payLabel = 'Открыть оплату снова';
     if (st.phase === 'delivering') payLabel = prem ? 'Подключаем Premium…' : 'Отправляем звёзды…';
     return Object.assign(mix, {
-      showPromo: st.phase === 'select', promo: st.promo, promoBtn: st.promoBusy ? '…' : 'применить', promoOp: st.promo.trim() && !st.promoBusy ? '1' : '0.55',
+      // промокод уже применен (скидка по нему действует в этой цене или только что ввели) — показываем это на месте поля
+      ...(() => { const ap = st.applied || (q.promo ? { code: q.promo.code, effect: '−' + F.num(q.promo.pct) + '%' } : null);
+        return { promoApplied: !!ap, promoCode: ap ? ap.code : '', promoEffect: ap ? ap.effect : '', showPromo: !ap && st.phase === 'select' }; })(),
+      promo: st.promo, promoBtn: st.promoBusy ? '…' : 'применить', promoOp: st.promo.trim() && !st.promoBusy ? '1' : '0.55',
       promoBorder: st.promo.trim() ? 'rgba(255,165,58,0.5)' : 'rgba(255,255,255,0.08)',
       onPromo(e) { self.state.promo = e.target.value.replace(/\s/g, '').slice(0, 40); App.schedule(); },
       promoKey(e) { if (e.key === 'Enter') { e.preventDefault(); self.applyPromo(); } },

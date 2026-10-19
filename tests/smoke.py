@@ -610,9 +610,10 @@ async def main():
         bot.db_query("UPDATE users SET discount = 0, discount_src = NULL WHERE user_id = ?", (USER,), commit=True)
         before = jtext(await W.checkout(Req(USER, body={"kind": "stars", "amount": 500, "to": "smoke_user"})))["price"]
         r = jtext(await W.promo_apply(Req(USER, body={"code": " SmokePay "})))
-        assert "скидку 10%" in r.get("msg", ""), r
+        assert "скидку 10%" in r.get("msg", "") and r.get("code") == "SMOKEPAY" and r.get("effect") == "−10%", r
         after = jtext(await W.checkout(Req(USER, body={"kind": "stars", "amount": 500, "to": "smoke_user"})))
         assert after["discount"] == 10 and after["price"] < before, (before, after)
+        assert after["promo"] == {"code": "SMOKEPAY", "pct": 10}, after.get("promo")   # поле на странице оплаты покажет «промокод применён»
         assert "уже активировали" in jtext(await W.promo_apply(Req(USER, body={"code": "smokepay"})))["error"]
         assert "неверный" in jtext(await W.promo_apply(Req(USER, body={"code": "nope_zz"})))["error"]
         assert "неверный" in jtext(await W.promo_apply(Req(USER, body={"code": "'; drop"})))["error"]

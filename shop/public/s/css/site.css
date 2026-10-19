@@ -450,3 +450,6 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 .promo-in input{flex:1;min-width:0;height:44px;border:0;background:transparent;color:#fff;font-size:15px;outline:none;font-family:inherit}
 .promo-in input::placeholder{color:var(--mut2)}
 .promo-in:focus-within{border-color:rgba(255,165,58,.6)}
+.promo-ok{margin-top:16px;height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:14px;background:linear-gradient(165deg,rgba(50,215,75,.14),rgba(50,215,75,.03) 70%);border:.5px solid rgba(50,215,75,.45);font-size:15px;animation:fade .25s}
+.promo-ok span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.promo-ok .eff{color:var(--ok);font-size:14px}
