@@ -1352,8 +1352,43 @@ async def check_subscription(user_id: int) -> bool:
         logging.warning(f"Ошибка проверки подписки на {CHANNEL_USERNAME} (возможно, бот не админ в канале): {e}")
         return True
 
+_UID_IN_TEXT = re.compile(r"(?<![\w@/=.:#'\"&;-])(\d{6,12})(?![\w])((?:</(?:code|b|i|u)>)?)")
+
+def with_usernames(text: str) -> str:
+    """правило владельца: в логах рядом с telegram id всегда юзернейм. находит в тексте id пользователей из базы
+    и дописывает после первого упоминания «(@ник)», если ника в тексте еще нет; у кого ника нет — «(без @, имя)».
+    числа внутри ссылок/атрибутов (tg://user?id=…, emoji-id, хэши) не трогает"""
+    try:
+        if not text:
+            return text
+        ids = {int(m.group(1)) for m in _UID_IN_TEXT.finditer(text)}
+        if not ids:
+            return text
+        rows = db_query(f"SELECT user_id, username FROM users WHERE user_id IN ({','.join('?' * len(ids))})", tuple(ids), fetchall=True) or []
+        low = text.lower()
+        names = {}
+        for uid, un in rows:
+            un = str(un or "").strip()
+            if not un or (un.startswith("@") and un.lower() in low):
+                continue   # ника нет в базе или он уже есть в тексте
+            names[int(uid)] = un if un.startswith("@") else f"без @, {un}"
+        if not names:
+            return text
+        done = set()
+        def sub(m):
+            uid = int(m.group(1))
+            if uid not in names or uid in done:
+                return m.group(0)
+            done.add(uid)
+            return f"{m.group(1)}{m.group(2)} ({names[uid]})"
+        return _UID_IN_TEXT.sub(sub, text)
+    except Exception as e:
+        logging.warning(f"with_usernames: {e}")
+        return text
+
 async def log_to_group(text: str, topic_id: int = None):
-    """сообщение в группу логов; возвращает отправленное сообщение (или None)"""
+    """сообщение в группу логов; возвращает отправленное сообщение (или None). id пользователей дополняются юзернеймами"""
+    text = with_usernames(text)
     if LOG_GROUP_ID:
         try:
             return await bot.send_message(LOG_GROUP_ID, text, message_thread_id=topic_id)
@@ -1378,7 +1413,7 @@ async def append_purchase_log(tx_id: int, extra: str) -> bool:
     row = db_query("SELECT log_msg_id, log_text FROM transactions WHERE id = ?", (tx_id,), fetchone=True)
     if not row or not row[0] or not row[1] or not LOG_GROUP_ID:
         return False
-    new_text = (row[1] + extra)[:4000]
+    new_text = with_usernames(row[1] + extra)[:4000]
     try:
         await bot.edit_message_text(new_text, chat_id=LOG_GROUP_ID, message_id=row[0])
     except Exception as e:
@@ -3696,6 +3731,7 @@ async def send_daily_report():
     except Exception as e:
         logging.error(f"build_daily_report: {e}")
         return
+    text = with_usernames(text)   # юзернеймы рядом с id — до проверки длины подписи
     # отчет и бэкап базы — одним сообщением: файл с отчетом в подписи (лимит подписи 1024 видимых символа; длиннее — отчет отдельным текстом)
     fits = len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 1000
     ok = await send_db_backup(yesterday.strftime('%d.%m.%Y'), caption=text if fits else None)
@@ -9827,6 +9863,10 @@ def _topic_gone(e: Exception) -> bool:
     s = str(e).lower()
     return "thread not found" in s or "topic_id_invalid" in s or "topic not found" in s
 
+def _ticket_uname(uid: int) -> str:
+    r = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    return r[0] if r and r[0] and str(r[0]).startswith("@") else ""
+
 def _topic_name(label: str) -> str:
     return f"обращение · {label}"[:128]
 
@@ -9846,7 +9886,7 @@ async def _ticket_open(uid: int, label: str, now: int):
     tid = db_insert("INSERT INTO tickets (user_id, thread_id, status, created_at, last_at) VALUES (?, ?, 'open', ?, ?)", (uid, thread_id, now, now))
     try:
         await bot.send_message(LOG_GROUP_ID, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch новое обращение в поддержку{' — клиент grace plus, приоритет' if is_plus(uid) else ''}\n\n"
-                               f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}", message_thread_id=thread_id)
+                               f"клиент: <a href=\"tg://user?id={uid}\">{html.escape(label)}</a>, id {uid}" + (f" ({_ticket_uname(uid)})" if _ticket_uname(uid) and _ticket_uname(uid).lower() != str(label).lower() else ""), message_thread_id=thread_id)
     except Exception as e:
         logging.error(f"ticket announce error: {e}")
     return tid, thread_id
