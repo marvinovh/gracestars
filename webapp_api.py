@@ -1193,7 +1193,7 @@ def _web_label(t, v) -> str:
     if t == "friend": return "другу"
     if t == "gift_bear": return "мишка"
     if t == "gift_heart": return "сердце"
-    if t == "trust": return f"trust −{v:g}%"
+    if t == "trust": return "trust"   # плашка 50 px и ячейка барабана 70 px — «trust −5%» не влезает; скидка — в названии приза
     return "пусто"
 
 def _roulette_state(uid):
