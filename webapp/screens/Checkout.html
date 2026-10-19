@@ -48,6 +48,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 </div>
 
+<template data-if="showPromo"><div style="display: flex; gap: 8px; align-items: center">
+<label style="flex: 1; min-width: 0; height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 14px; background: #141217; border: 0.5px solid {{promoBorder}}">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
+<input type="text" value="{{promo}}" onChange="{{onPromo}}" onKeydown="{{promoKey}}" placeholder="промокод" aria-label="промокод" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" style="flex: 1; min-width: 0; height: 42px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 15px; padding: 0">
+</label>
+<button type="button" onClick="{{applyPromo}}" style="height: 46px; padding: 0 16px; border-radius: 14px; border: 0.5px solid rgba(255,165,58,0.45); background: rgba(255,140,39,0.12); color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; opacity: {{promoOp}}">{{promoBtn}}</button>
+</div></template>
+
 <div style="display: flex; flex-direction: column; gap: 10px">
 <h2 style="margin: 0; padding: 0 4px; font-size: 20px; font-weight: 700">Способ оплаты</h2>
 <template data-if="hasMix"><button type="button" onClick="{{mixToggle}}" aria-pressed="{{mixPressed}}" style="position: relative; min-height: 64px; border-radius: 18px; border: 1.5px solid {{mixBorder}}; background: {{mixBg}}; color: #FFFFFF; font-family: inherit; cursor: pointer; padding: 0 16px; display: flex; align-items: center; gap: 14px; text-align: left">

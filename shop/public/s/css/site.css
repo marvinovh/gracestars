@@ -1,5 +1,5 @@
-@font-face{font-family:Evolventa;src:url(/assets/fonts/Evolventa-Regular.woff2?v=3) format('woff2');font-weight:400;font-display:swap}
-@font-face{font-family:Evolventa;src:url(/assets/fonts/Evolventa-Bold.woff2?v=3) format('woff2');font-weight:700;font-display:swap}
+@font-face{font-family:Evolventa;src:url(/s/assets/fonts/Evolventa-Regular.woff2?v=3) format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:Evolventa;src:url(/s/assets/fonts/Evolventa-Bold.woff2?v=3) format('woff2');font-weight:700;font-display:swap}
 :root{--bg:#08070A;--card:#141217;--card2:#1D1A21;--chip:#221F26;--line:rgba(255,255,255,.07);--acc:#FFA53A;--acc2:#FFC46B;--mut:#9A949E;--mut2:#6F6A73;--ok:#4CE06A;--bad:#FF8A84;--grad:linear-gradient(135deg,#FF8C27,#FCB825)}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:24px}
@@ -446,3 +446,7 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 @media (max-width:900px){.bento{grid-template-columns:minmax(0,1fr)}.bx.w3,.bx.w2,.bx.w6{grid-column:auto}.bx{min-height:0}}
 .gem-ring{position:absolute;left:50%;top:50%;width:250px;height:250px;margin:-125px;border-radius:50%;border:1px dashed rgba(255,165,58,.22);animation:spin 40s linear infinite}
 .gem-box .spk{z-index:1}
+.promo-in{display:flex;align-items:center;gap:10px;padding:0 14px}
+.promo-in input{flex:1;min-width:0;height:44px;border:0;background:transparent;color:#fff;font-size:15px;outline:none;font-family:inherit}
+.promo-in input::placeholder{color:var(--mut2)}
+.promo-in:focus-within{border-color:rgba(255,165,58,.6)}

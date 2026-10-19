@@ -156,7 +156,23 @@ class CheckoutScreen extends Screen {
   constructor(p) {
     super(p);
     this.q = p.quote;
-    this.state = { method: this.q && this.q.methods[0] ? this.q.methods[0].id : 'sbp', phase: 'select', order: null, url: null, crypto: null, useBal: !!(this.q && this.q.mix) };
+    this.state = { method: this.q && this.q.methods[0] ? this.q.methods[0].id : 'sbp', phase: 'select', order: null, url: null, crypto: null, useBal: !!(this.q && this.q.mix), promo: '', promoBusy: false };
+  }
+  // промокод: активируем (как ссылка promo_ в боте) и заново считаем заказ — скидка или баланс сразу видны в цене
+  async applyPromo() {
+    const st = this.state, q = this.q;
+    if (st.promoBusy || st.phase !== 'select') return;
+    const code = st.promo.trim();
+    if (!code) { UI.toast('введите промокод', 'err'); return; }
+    this.setState({ promoBusy: true });
+    try {
+      const r = await api('/promo', { body: { code } });
+      UI.haptic('success'); UI.toast(r.msg);
+      const nq = await api('/checkout', { body: { kind: q.kind, amount: q.amount, months: q.months, to: q.recipient } });
+      if (!this.alive) return;
+      this.q = nq;
+      this.setState({ promo: '', promoBusy: false, useBal: !!nq.mix, method: nq.methods.find(m => m.id === st.method) ? st.method : nq.methods[0].id });
+    } catch (e) { UI.err(e); this.setState({ promoBusy: false }); }
   }
   async load() { if (!this.q) throw new Error('заказ не найден'); }
   async poll() {
@@ -208,6 +224,11 @@ class CheckoutScreen extends Screen {
     if (st.phase === 'waiting') payLabel = 'Открыть оплату снова';
     if (st.phase === 'delivering') payLabel = prem ? 'Подключаем Premium…' : 'Отправляем звёзды…';
     return Object.assign(mix, {
+      showPromo: st.phase === 'select', promo: st.promo, promoBtn: st.promoBusy ? '…' : 'применить', promoOp: st.promo.trim() && !st.promoBusy ? '1' : '0.55',
+      promoBorder: st.promo.trim() ? 'rgba(255,165,58,0.5)' : 'rgba(255,255,255,0.08)',
+      onPromo(e) { self.state.promo = e.target.value.replace(/\s/g, '').slice(0, 40); App.schedule(); },
+      promoKey(e) { if (e.key === 'Enter') { e.preventDefault(); self.applyPromo(); } },
+      applyPromo() { self.applyPromo(); },
       big: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount), bigSub: prem ? 'Telegram Premium для' : F.plural(q.amount, 'звезда', 'звезды', 'звёзд') + ' для', recipient: shortRcpt(q.recipient),
       r1l: prem ? 'Срок' : 'Количество', r1v: prem ? q.months + ' ' + F.plural(q.months, 'месяц', 'месяца', 'месяцев') : F.money(q.amount) + ' ★',
       r2l: prem ? 'Подписка' : 'Цена за звезду', r2v: prem ? 'Telegram Premium' : F.num(q.unit, 2) + ' ₽' + (q.discount ? ' · −' + F.num(q.discount) + '%' : ''),

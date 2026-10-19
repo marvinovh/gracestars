@@ -1,7 +1,7 @@
 // 3d-звезда на первом экране: пухлая глянцевая звезда в цветах бренда.
 // покачивается, следит за мышкой, крутится по инерции, если дернуть. не рисует, когда не видна.
-import * as THREE from '/vendor/three.module.min.js';
-import { RoomEnvironment } from '/vendor/RoomEnvironment.js';
+import * as THREE from '/s/vendor/three.module.min.js';
+import { RoomEnvironment } from '/s/vendor/RoomEnvironment.js';
 
 export function mountStar(el, opt = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });   // бросит исключение без webgl — тогда остается svg-звезда

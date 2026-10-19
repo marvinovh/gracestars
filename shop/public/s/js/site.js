@@ -316,7 +316,7 @@ async function openLogin(then) {
     try { d = await api('/api/site/login', { method: 'POST', body: {} }); }
     catch (e) { const er = $('l-err'); if (er) { er.textContent = e.message; er.classList.remove('hidden'); } return; }
     if (!alive) return;
-    $('l-qr').innerHTML = qrSvg(d.link) + `<span class="logo-c"><img src="/assets/logo.png" width="42" height="42" alt="" style="border-radius:10px"></span>`;
+    $('l-qr').innerHTML = qrSvg(d.link) + `<span class="logo-c"><img src="/s/assets/logo.png" width="42" height="42" alt="" style="border-radius:10px"></span>`;
     $('l-tg').href = d.tg;
     $('l-web').href = d.link;
     while (alive) {
@@ -375,7 +375,7 @@ function orderBody() {
 
 const METHOD_ICON = {
   balance: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 7l11-3v3"/></svg>',
-  sbp: '<img src="/assets/sbp.svg" alt="" style="width:24px;height:24px;object-fit:contain">',
+  sbp: '<img src="/s/assets/sbp.svg" alt="" style="width:24px;height:24px;object-fit:contain">',
   card: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/></svg>',
   crypto: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linejoin="round"><path d="M4.5 5h15L12 20z"/><path d="M12 5v15"/></svg>',
 };
@@ -394,6 +394,7 @@ async function startCheckout() {
   const body = openModal(`<h3>оплата</h3>
     <p class="mut" style="margin:0">${esc(what)} для <b style="color:#fff">${esc(d.recipient)}</b></p>
     ${d.discount ? `<p style="margin:8px 0 0"><span class="disc-badge">скидка ${d.discount}%</span></p>` : ''}
+    <div class="rowx" style="margin-top:16px"><label class="inp2 promo-in"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><input id="pc" type="text" placeholder="промокод" maxlength="40" autocomplete="off" spellcheck="false" aria-label="промокод"></label><button class="btn2 acc" type="button" id="pc-go">применить</button></div>
     <div class="mlist" id="ml"></div>
     <button class="pay" id="go" type="button"><span class="sh"></span><span class="t" id="go-t">оплатить</span><span class="p" id="go-p"></span></button>
     <p class="err hidden" id="go-err" style="margin-top:10px"></p>`);
@@ -414,6 +415,16 @@ async function startCheckout() {
   }
   draw();
   $('go').onclick = () => doPay(d, st);
+  // промокод: активируем как ссылку promo_ в боте и заново считаем заказ — окно откроется с новой ценой
+  const applyPc = async () => {
+    const code = $('pc').value.replace(/\s/g, '');
+    if (!code) { toast('введите промокод'); return; }
+    $('pc-go').disabled = true;
+    try { const r = await api('/api/promo', { method: 'POST', body: { code } }); toast(r.msg); await loadMe(); startCheckout(); }
+    catch (e) { toast(e.message); $('pc-go').disabled = false; }
+  };
+  $('pc-go').onclick = applyPc;
+  $('pc').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); applyPc(); } };
 }
 
 async function doPay(d, st) {
@@ -461,7 +472,7 @@ function afterPay(d, r, win) {
 function openOrder(ref, o = {}) {
   let alive = true, lastSt = null;
   const isInv = ref.startsWith('o');
-  const left = o.qr ? `<div class="qr">${qrSvg(o.qr)}<span class="logo-c"><img src="/assets/sbp.svg" width="40" height="40" alt=""></span></div>` : '';
+  const left = o.qr ? `<div class="qr">${qrSvg(o.qr)}<span class="logo-c"><img src="/s/assets/sbp.svg" width="40" height="40" alt=""></span></div>` : '';
   const body = openModal(`<div class="${o.qr ? 'split' : ''}" id="o-wrap">${left}
     <div>
       <h3 id="o-h">${o.qr ? 'отсканируйте камерой телефона' : o.internal ? 'отправляем' : 'ждём оплату'}</h3>
@@ -661,7 +672,7 @@ async function init() {
   if (pg) route();
   // звезда — после всего остального, чтобы тяжелая библиотека не задерживала цены
   try {
-    const m = await import('/js/star3d.js?v=3');
+    const m = await import('/s/js/star3d.js?v=3');
     S.star = m.mountStar($('star3d'));
     $('star-fallback').classList.add('hidden');
   } catch (e) {
@@ -887,7 +898,7 @@ async function viewPlus() {
       <details class="qa"><summary>можно оплатить один раз, без привязки карты?</summary><p>да — снимите галочку «продлевать автоматически» перед оплатой: подписка будет на ${d.days} дней, карта не сохранится.</p></details>
     </div>
   </div>`;
-  import('/js/star3d.js?v=3').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
+  import('/s/js/star3d.js?v=3').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
   if ($('p-auto')) $('p-auto').onclick = async () => {
     try { await api('/api/plus/auto', { method: 'POST', body: { on: !d.auto } }); toast(d.auto ? 'автопродление отключено' : 'автопродление включено'); viewPlus(); } catch (e) { toast(e.message); }
   };

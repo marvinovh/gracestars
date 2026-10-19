@@ -252,7 +252,7 @@ async def approve_web_login(message, nonce: str):
     await B.bot.send_message(uid,
         "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>запрос входа в веб-админку</b>\n\n"
         f"ip: <code>{html.escape(row[1] or '?')}</code>\nбраузер: {html.escape(_browser(row[2]))}\n\n"
-        "подтверждайте, только если вы сами только что нажали «войти через Telegram» на grace.richvpn.fun. "
+        "подтверждайте, только если вы сами только что нажали «войти через Telegram» в веб-админке (grace.richvpn.fun или grace.eande.dev/admin). "
         "если ссылку прислал кто-то другой — нажмите «отклонить».",
         reply_markup=kb)
 
@@ -720,6 +720,15 @@ async def order_status(request):
         s = _order_state(uid, int(ref[1:]))
         return ok(**s) if s else err("не найдено", 404)
     return err("не найдено", 404)
+
+async def promo_apply(request):
+    """поле «промокод» на странице оплаты: та же активация, что ссылка promo_ в боте; после нее страница заново считает цену"""
+    uid = uid_of(request)
+    code = str((await body(request)).get("code") or "").strip()
+    if not code:
+        return err("введите промокод")
+    okp, text = await B.apply_promo_code(uid, request["user"].get("username"), code, where="сайт" if request.get("via") == "site" else "мини-апп")
+    return ok(msg=text) if okp else err(text)
 
 async def review_offer_api(request):
     return ok(tx=B.review_offer(uid_of(request)))
@@ -2008,7 +2017,11 @@ def user_insights(uid: int, money: bool = True) -> dict:
     out["seg"] = {"status": st, "text": text, "avg_check": round(rev / n, 2) if n else 0, "med_days": round(med, 1) if med is not None else None,
                   "since_days": round(since, 1) if since is not None else None,
                   "next_ts": int(txs[-1][3] + med * 86400) if n >= 3 and med else None,
-                  "overdue_days": round(max(0, now - (txs[-1][3] + med * 86400)) / 86400.0, 1) if n >= 3 and med else None}
+                  "overdue_days": round(max(0, now - (txs[-1][3] + med * 86400)) / 86400.0, 1) if n >= 3 and med else None,
+                  # сравнение по календарным дням МСК: 0 — ждём сегодня, >0 — через N дней, <0 — опаздывает на N дней
+                  # (раньше по часам: в 00:20 показывало «ждём 19.10», хотя 19.10 уже прошло)
+                  "next_in_days": ((datetime.datetime.fromtimestamp(txs[-1][3] + med * 86400, B.MSK).date() - datetime.datetime.now(B.MSK).date()).days
+                                   if n >= 3 and med else None)}
 
     # --- прибыль с клиента (как в карточке заказа: цена − себестоимость записи − рефбонус за покупку; плюс бесплатные зачисления ему)
     if money:
@@ -2527,6 +2540,8 @@ def limit_group(request):
         return "sl_poll", 120
     if p == "/api/site/recipient":
         return "rcp", 25
+    if p == "/api/promo":
+        return "promo", 10   # перебор промокодов
     if p.startswith("/avatar/"):
         return "avatar", 600
     if p.startswith("/api/"):
@@ -2562,6 +2577,11 @@ def make_app() -> web.Application:
     r.add_get("/", index)
     for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
         r.add_get("/" + _p, index)
+    # админка на сайте: grace.eande.dev/admin и /admin/<страница> (на сайте всё, кроме «/» и «/s/…», идет сюда)
+    r.add_get("/admin", index)
+    r.add_get("/admin/", index)
+    for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):
+        r.add_get("/admin/" + _p, index)
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)
     r.add_post("/api/logout", logout)
@@ -2584,6 +2604,7 @@ def make_app() -> web.Application:
     r.add_post("/api/review", U(review_rate_api))
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
+    r.add_post("/api/promo", U(promo_apply))
     r.add_post("/api/site/order/{ref}/tg", U(site_order_tg))
     r.add_get("/api/profile", U(profile))
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))

@@ -212,6 +212,9 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if
 const DESK_PATH = { 'desk/Dashboard': 'dashboard', 'desk/Orders': 'payments', 'desk/Clients': 'clients', 'desk/Marketing': 'marketing', 'desk/Settings': 'settings', 'desk/Support': 'support', 'desk/Competitors': 'competitors', 'desk/Audit': 'audit', 'desk/Plus': 'plus', 'desk/Login': 'login' };
 const DESK_TITLE = { 'desk/Dashboard': 'Сводка', 'desk/Orders': 'Оплаты', 'desk/Clients': 'Клиенты', 'desk/Marketing': 'Маркетинг', 'desk/Settings': 'Настройки', 'desk/Support': 'Поддержка', 'desk/Competitors': 'Конкуренты', 'desk/Audit': 'Журнал', 'desk/Plus': 'Grace Plus', 'desk/Login': 'Вход' };
 const DESK_BY_PATH = Object.fromEntries(Object.entries(DESK_PATH).map(([k, v]) => [v, k]));
+// админка на сайте открывается по адресу /admin/… (grace.eande.dev/admin), на старом домене — от корня
+const DESK_BASE = /^\/admin(\/|$)/.test(location.pathname) ? '/admin' : '';
+const deskPage = () => location.pathname.slice(DESK_BASE.length).replace(/^\/|\/$/g, '');
 DESK_BY_PATH.orders = 'desk/Orders';   // старый адрес /orders открывает «оплаты»
 const App = {
   stack: [], cur: null, curName: null, el: null, pending: false, seq: 0, snaps: {}, firstPaint: true,
@@ -305,7 +308,7 @@ const App = {
   syncUrl(name, opts) {
     if (!G.desk || IN_TG || opts.nohistory) return;
     const p = DESK_PATH[name]; if (!p) return;
-    const url = '/' + p;
+    const url = DESK_BASE + '/' + p;
     document.title = (DESK_TITLE[name] ? DESK_TITLE[name] + ' · ' : '') + 'Grace Stars';
     if (location.pathname === url) return;
     try { history[opts.replace || !history.state ? 'replaceState' : 'pushState']({ n: name }, '', url); } catch (e) { }
@@ -504,7 +507,7 @@ const App = {
     if (G.session) {
       try { G.me = await api('/me'); } catch (e) { G.me = null; }
       if (G.me && G.me.is_admin) {
-        const want = DESK_BY_PATH[location.pathname.replace(/^\/|\/$/g, '')];   // открыли /orders — попадаем сразу туда
+        const want = DESK_BY_PATH[deskPage()];   // открыли /orders — попадаем сразу туда
         await this.go(want && want !== 'desk/Login' ? want : 'desk/Dashboard', {}, { replace: true });
         setTimeout(() => this.prefetchAll(), 300); return;
       }
@@ -517,7 +520,7 @@ window.App = App;
 // кнопки браузера «назад/вперёд» на десктопе
 window.addEventListener('popstate', () => {
   if (!G.desk || IN_TG) return;
-  const name = DESK_BY_PATH[location.pathname.replace(/^\/|\/$/g, '')];
+  const name = DESK_BY_PATH[deskPage()];
   if (name && name !== 'desk/Login' && G.me && G.me.is_admin) App.go(name, {}, { nohistory: true });
 });
 App.start();

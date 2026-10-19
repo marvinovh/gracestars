@@ -387,7 +387,12 @@ function showUserInsights(u) {
   if (i.n) {
     h += row('Средний чек', F.money0(sg.avg_check) + ' ₽') + row('Последняя покупка', ago(sg.since_days));
     if (sg.med_days != null) h += row('Обычно покупает раз в', sg.med_days < 1 ? 'меньше суток' : F.num(sg.med_days) + ' дн.');
-    if (sg.next_ts) h += sg.overdue_days > 0.5 ? row('Должен был купить', F.dm(sg.next_ts) + ' · опаздывает на ' + (sg.overdue_days < 1 ? 'меньше суток' : F.int(sg.overdue_days) + ' дн.'), '#FFC46B') : row('Ждём следующую примерно', F.dm(sg.next_ts));
+    if (sg.next_ts) {   // по календарным дням МСК (next_in_days считает сервер): прошедшая дата — всегда «опаздывает», не «ждём»
+      const dd = sg.next_in_days != null ? sg.next_in_days : Math.round((sg.next_ts - Date.now() / 1000) / 86400);
+      h += dd < 0 ? row('Должен был купить', F.dm(sg.next_ts) + ' · опаздывает на ' + F.int(-dd) + ' ' + F.plural(-dd, 'день', 'дня', 'дней'), '#FFC46B')
+        : dd === 0 ? row('Ждём следующую', 'сегодня, ' + F.dm(sg.next_ts))
+        : row('Ждём следующую примерно', F.dm(sg.next_ts) + (dd === 1 ? ' · завтра' : ' · через ' + F.int(dd) + ' ' + F.plural(dd, 'день', 'дня', 'дней')));
+    }
     if (i.habits.hours) h += row('Любимое время', i.habits.hours);
   }
   if (i.profit) {

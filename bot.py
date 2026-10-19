@@ -3031,6 +3031,43 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             await pause_fragment(kind, str(e))
         return False
 
+async def apply_promo_code(user_id: int, tg_username: str | None, code: str, is_new: bool = False, where: str = "бот") -> tuple[bool, str]:
+    """активация промокода: ссылка /start promo_<код> в боте и поле «промокод» на странице оплаты (мини-апп, сайт).
+    (успех, текст для человека). правила те же: один раз на человека, личный промокод «другу» — не себе и только новичкам"""
+    promo_code = str(code or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_\-]{2,40}", promo_code):
+        return False, "неверный или уже истекший промокод."
+    promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ? AND deleted_at IS NULL", (promo_code,), fetchone=True)
+    friend = db_query("SELECT owner_id, COALESCE(new_only, 0) FROM promocodes WHERE code = ?", (promo_code,), fetchone=True) if promo else None
+    me_row = get_user(user_id)
+    if not promo or promo[2] <= 0:
+        return False, "неверный или уже истекший промокод."
+    if friend and friend[0] and friend[0] == user_id:
+        return False, "это ваш промокод для друга — перешлите ссылку тому, кто еще не покупал."
+    if friend and friend[1] and me_row and (me_row[3] or 0) > 0:
+        return False, "этот промокод только для первой покупки, а вы уже покупали."
+    if db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, user_id), fetchone=True):
+        return False, "вы уже активировали этот промокод."
+    p_type, p_val, _ = promo
+    if p_type == 'balance':
+        balance_change(user_id, p_val, "promo", promo_code)
+        text = f"промокод успешно активирован! на баланс зачислено {p_val} руб."
+    elif p_type == 'discount':
+        db_query("UPDATE users SET discount = ?, discount_expires = NULL, discount_src = ? WHERE user_id = ?", (p_val, f"промокод {promo_code}", user_id), commit=True)
+        text = f"промокод успешно активирован! вы получили скидку {p_val:g}% на следующую покупку."
+    elif p_type == 'stars':
+        if not tg_username:
+            return False, "для получения звезд по промокоду у вас должен быть установлен @username."
+        asyncio.create_task(send_promo_stars(user_id, f"@{tg_username}", int(p_val)))
+        text = f"промокод успешно активирован! {int(p_val)} звезд скоро поступят на ваш аккаунт."
+    else:
+        return False, "неверный или уже истекший промокод."
+    db_query("UPDATE promocodes SET uses_left = uses_left - 1, used_count = used_count + 1 WHERE code = ?", (promo_code,), commit=True)
+    db_query("INSERT OR IGNORE INTO promo_uses (code, user_id, used_at, is_new) VALUES (?, ?, ?, ?)", (promo_code, user_id, int(time.time()), int(bool(is_new))), commit=True)
+    uname = f"@{tg_username}" if tg_username else str(user_id)
+    await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> пользователь {user_id} ({html.escape(uname)}) применил промокод <b>{html.escape(promo_code)}</b>" + (f" ({where})" if where != "бот" else ""), TOPIC_PROMO)
+    return True, text
+
 async def send_promo_stars(user_id: int, username: str, amount: int):
     success = await issue_stars_via_fragment(username, amount)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
@@ -3952,40 +3989,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
         except: pass
             
     if len(args) > 1 and args[1].startswith("promo_"):
-        promo_code = args[1].replace("promo_", "", 1).lower()
-        promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ? AND deleted_at IS NULL", (promo_code,), fetchone=True)
-        friend = db_query("SELECT owner_id, COALESCE(new_only, 0) FROM promocodes WHERE code = ?", (promo_code,), fetchone=True) if promo else None
-        me_row = get_user(message.from_user.id)
-        if promo and friend and friend[0] and friend[0] == message.from_user.id:
-            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> это ваш промокод для друга — перешлите ссылку тому, кто еще не покупал.\n\n"
-        elif promo and friend and friend[1] and me_row and (me_row[3] or 0) > 0:
-            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> этот промокод только для первой покупки, а вы уже покупали.\n\n"
-        elif promo and db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, message.from_user.id), fetchone=True):
-            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> вы уже активировали этот промокод.\n\n"
-        elif promo and promo[2] > 0:
-            p_type, p_val, p_uses = promo
-            apply_promo = True
-            
-            if p_type == 'balance':
-                balance_change(message.from_user.id, p_val, "promo", promo_code)
-                promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! на баланс зачислено {p_val} руб.\n\n"
-            elif p_type == 'discount':
-                db_query("UPDATE users SET discount = ?, discount_expires = NULL, discount_src = ? WHERE user_id = ?", (p_val, f"промокод {promo_code}", message.from_user.id), commit=True)
-                promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! вы получили скидку {p_val}% на следующую покупку.\n\n"
-            elif p_type == 'stars':
-                if message.from_user.username:
-                    asyncio.create_task(send_promo_stars(message.from_user.id, f"@{message.from_user.username}", int(p_val)))
-                    promo_msg = f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> промокод успешно активирован! {int(p_val)} звезд скоро поступят на ваш аккаунт.\n\n"
-                else:
-                    promo_msg = "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> для получения звезд по промокоду у вас должен быть установлен @username.\n\n"
-                    apply_promo = False
-            
-            if apply_promo:
-                db_query("UPDATE promocodes SET uses_left = uses_left - 1, used_count = used_count + 1 WHERE code = ?", (promo_code,), commit=True)
-                db_query("INSERT OR IGNORE INTO promo_uses (code, user_id, used_at, is_new) VALUES (?, ?, ?, ?)", (promo_code, message.from_user.id, int(time.time()), int(bool(is_new))), commit=True)
-                await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> пользователь {message.from_user.id} ({username}) применил промокод <b>{html.escape(promo_code)}</b>", TOPIC_PROMO)
-        else:
-            promo_msg = "<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> неверный или уже истекший промокод.\n\n"
+        okp, text = await apply_promo_code(message.from_user.id, message.from_user.username, args[1].replace("promo_", "", 1), is_new=bool(is_new))
+        promo_msg = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> " if okp else f"<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> ") + text + "\n\n"
     
     if len(args) > 1 and args[1].startswith("buy_"):
         n = parse_int(args[1][4:], MIN_STARS, MAX_STARS)

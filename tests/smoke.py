@@ -603,6 +603,21 @@ async def main():
         assert W.auth(bad) == (None, False)
         assert jtext(await W.site_shop(Req(USER)))["packs"]
     await check("сайт: вход через бота, токен, оплата СБП с QR, канал заказа", site_flow())
+    async def promo_field():
+        # поле «промокод» на странице оплаты: та же активация, что promo_ в боте; цена после него со скидкой
+        bot.db_query("INSERT OR IGNORE INTO promocodes (code, type, value, uses_left, used_count) VALUES ('smokepay', 'discount', 10, 5, 0)", commit=True)
+        bot.db_query("DELETE FROM promo_uses WHERE code = 'smokepay'", commit=True)
+        bot.db_query("UPDATE users SET discount = 0, discount_src = NULL WHERE user_id = ?", (USER,), commit=True)
+        before = jtext(await W.checkout(Req(USER, body={"kind": "stars", "amount": 500, "to": "smoke_user"})))["price"]
+        r = jtext(await W.promo_apply(Req(USER, body={"code": " SmokePay "})))
+        assert "скидку 10%" in r.get("msg", ""), r
+        after = jtext(await W.checkout(Req(USER, body={"kind": "stars", "amount": 500, "to": "smoke_user"})))
+        assert after["discount"] == 10 and after["price"] < before, (before, after)
+        assert "уже активировали" in jtext(await W.promo_apply(Req(USER, body={"code": "smokepay"})))["error"]
+        assert "неверный" in jtext(await W.promo_apply(Req(USER, body={"code": "nope_zz"})))["error"]
+        assert "неверный" in jtext(await W.promo_apply(Req(USER, body={"code": "'; drop"})))["error"]
+        bot.db_query("UPDATE users SET discount = 0, discount_src = NULL WHERE user_id = ?", (USER,), commit=True)
+    await check("промокод на странице оплаты: скидка в цене, повтор и неверный код", promo_field())
 
     # ---- экраны бота
     section("кнопки бота: все обработчики")
