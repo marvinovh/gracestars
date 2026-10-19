@@ -1311,7 +1311,7 @@ def track(user_id: int, step: str, meta: str | None = None, via: str | None = No
     if user_id in ADMIN_IDS:
         return
     try:
-        db_query("INSERT INTO events (user_id, step, ts, meta, via) VALUES (?, ?, ?, ?, ?)", (user_id, step, int(time.time()), meta, via if via == "miniapp" else None), commit=True)
+        db_query("INSERT INTO events (user_id, step, ts, meta, via) VALUES (?, ?, ?, ?, ?)", (user_id, step, int(time.time()), meta, via if via in ("miniapp", "site") else None), commit=True)
     except Exception as e:
         logging.error(f"track error: {e}")
 
@@ -2424,7 +2424,10 @@ def payment_description(amount_rub: float, user_id: int) -> str:
         n = n[:-3]
     return f"Пополнение баланса на {n} ₽ (ID {user_id})"
 
-async def create_yookassa_payment(amount_rub: float, description: str, pay_method: str = "sbp", user_id: int | None = None):
+async def create_yookassa_payment(amount_rub: float, description: str, pay_method: str = "sbp", user_id: int | None = None,
+                                  qr: bool = False, return_url: str | None = None):
+    """qr=True (только СБП юkassa) — подтверждение QR-кодом: ссылка НСПК в payment.confirmation.confirmation_data, ее рисует сайт.
+    return_url — куда вернуть после оплаты на странице юkassa (по умолчанию бот)"""
     if user_id is not None:
         description = payment_description(amount_rub, user_id)
     if pay_method.startswith("platega_"):
@@ -2435,7 +2438,7 @@ async def create_yookassa_payment(amount_rub: float, description: str, pay_metho
         return Payment.create({
             "amount": {"value": f"{amount_rub:.2f}", "currency": "RUB"},
             "payment_method_data": {"type": pay_method},
-            "confirmation": {"type": "redirect", "return_url": f"https://t.me/{BOT_USERNAME}"},
+            "confirmation": {"type": "qr"} if qr and pay_method == "sbp" else {"type": "redirect", "return_url": return_url or f"https://t.me/{BOT_USERNAME}"},
             "capture": True,
             "description": description
         }, uuid.uuid4())
@@ -2858,6 +2861,52 @@ async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
         logging.warning(f"прямая покупка fragment: {type(e).__name__}: {e} — идем через fragment-api")
         return None
 
+_rcp_cache: dict = {}             # ник (нижний регистр) -> (время, ответ)
+_rcp_calls: deque = deque()       # время обращений к fragment за последнюю минуту (общий предел на всех посетителей сайта)
+RCP_PER_MIN = 30
+
+async def recipient_lookup(username: str):
+    """кто получит звезды: имя и фото аккаунта по @нику (поиск получателя на fragment.com, как при покупке; денег не тратит).
+    {'ok': True, 'name', 'photo'} | {'ok': False, 'reason': 'not_found'|'not_user'} | None — проверить сейчас нельзя.
+    кэш 10 мин и общий предел RCP_PER_MIN в минуту: это та же сессия fragment, что выдает звезды, ее нельзя завалить запросами"""
+    key = username.lstrip("@").lower()
+    hit = _rcp_cache.get(key)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    if fragment_direct is None or not (FRAGMENT_COOKIES and FRAGMENT_LOCAL_STORAGE and FRAGMENT_SEED):
+        return None
+    now = time.time()
+    while _rcp_calls and now - _rcp_calls[0] > 60:
+        _rcp_calls.popleft()
+    if len(_rcp_calls) >= RCP_PER_MIN:
+        return None
+    _rcp_calls.append(now)
+    try:
+        if "wallet" not in _direct:
+            w = fragment_direct.Wallet(FRAGMENT_SEED.strip().strip("'").strip('"'), WALLET_ADDRESS, TONCENTER_API_KEY)
+            _direct["site"] = fragment_direct.FragmentSite(FRAGMENT_COOKIES.strip().strip("'").strip('"'), FRAGMENT_LOCAL_STORAGE.strip().strip("'").strip('"'), w.private_key)
+            _direct["wallet"] = w
+        j = await asyncio.wait_for(_direct["site"]._call("stars/buy", method="searchStarsRecipient", query=key, quantity="50"), 8)
+        f = j.get("found") or {}
+        m = re.search(r'src="([^"]+)"', str(f.get("photo") or ""))
+        res = {"ok": True, "name": html.unescape(str(f.get("name") or "")), "photo": m.group(1) if m else None} if f.get("recipient") else {"ok": False, "reason": "not_found"}
+    except fragment_direct.DirectError as e:
+        low = str(e).lower()
+        if "assigned to a user" in low:
+            res = {"ok": False, "reason": "not_user"}
+        elif "no telegram users" in low or "not found" in low:
+            res = {"ok": False, "reason": "not_found"}
+        else:
+            logging.info(f"recipient_lookup {key}: {e}")
+            return None
+    except Exception as e:
+        logging.info(f"recipient_lookup {key}: {type(e).__name__}: {e}")
+        return None
+    if len(_rcp_cache) > 2000:
+        _rcp_cache.clear()
+    _rcp_cache[key] = (time.time(), res)
+    return res
+
 def fragment_transient(e) -> str | None:
     """временная ошибка отправки заказа в fragment-api: 'busy' — занят другой покупкой (заказ точно не принят),
     'conn' — оборвалось соединение при отправке (заказ мог дойти — перед повтором сверяемся с кошельком). таймаут ответа сюда не входит"""
@@ -3141,7 +3190,7 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             f"{what} для {html.escape(recipient)}\n\n"
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> сумма: <b>{amount_rub:.2f} руб.</b>\n"
             f"<tg-emoji emoji-id='5323799404354776679'>❤️</tg-emoji> оплата: <b>{method}</b>\n"
-            + (f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n" if src is not None else "")   # src=None — строку «куплено» не показываем (grace plus)
+            + (f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'на сайте' if src == 'site' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n" if src is not None else "")   # src=None — строку «куплено» не показываем (grace plus)
             + (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> выдано за: <b>{humanize_sec(sec)}</b> после оплаты\n" if sec is not None else "") + "\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
@@ -3395,6 +3444,9 @@ async def abandoned_invoice_reminder_scheduler():
                     continue
                 if payment.status != "pending" or not getattr(payment, "confirmation", None):
                     continue
+                pay_link = getattr(payment.confirmation, "confirmation_url", None) or getattr(payment.confirmation, "confirmation_data", None)   # у счета с сайта (QR СБП) ссылки нет — есть ссылка НСПК, она открывает банк на телефоне
+                if not pay_link:
+                    continue
                 what = (f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> {stars} ⭐ для {html.escape(str(recipient))}" if pay_type == "stars"
                         else f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> telegram premium ({PREMIUM_NAMES.get(stars, stars)}) для {html.escape(str(recipient))}" if pay_type == "premium"
                         else "<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> пополнение баланса")
@@ -3405,7 +3457,7 @@ async def abandoned_invoice_reminder_scheduler():
                     "счет еще активен — завершите оплату по кнопке ниже, и все придет автоматически."
                 )
                 kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="оплатить счет", url=payment.confirmation.confirmation_url, style="success", icon_custom_emoji_id="5323467815699655644")],
+                    [InlineKeyboardButton(text="оплатить счет", url=pay_link, style="success", icon_custom_emoji_id="5323467815699655644")],
                     [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
                     [InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
                 ])
@@ -3873,6 +3925,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
     args = message.text.split()
     await maybe_auto_lite(message.from_user.id)
+    if len(args) > 1 and args[1].startswith("sl_"):   # вход клиента на сайт grace.eande.dev
+        return await webapp_api.approve_site_login(message, args[1][3:])
     if len(args) > 1 and args[1].startswith("wl_"):   # вход в веб-админку через бота
         return await webapp_api.approve_web_login(message, args[1][3:])
     referrer_id = None
@@ -3938,6 +3992,11 @@ async def cmd_start(message: types.Message, state: FSMContext):
             await state.update_data(amount=n)
             return await ask_recipient(message, state)
     await show_home(message, promo_msg)
+
+@dp.callback_query(F.data.startswith(("site_ok:", "site_no:")))
+async def cb_site_login(callback: types.CallbackQuery):
+    act, nonce = callback.data.split(":", 1)
+    await webapp_api.confirm_site_login(callback, nonce, act == "site_ok")
 
 @dp.callback_query(F.data.startswith(("admin_wl_ok:", "admin_wl_no:")))
 async def cb_web_login(callback: types.CallbackQuery):
@@ -5838,7 +5897,7 @@ async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.
     """после успешной выдачи — отдельное сообщение с оценкой после каждого заказа.
     покупка из мини-аппа: сначала ждем экран «готово» (review_offer создает строку в reviews); если за 3 мин
     его не было (оплатил СБП в банке и не вернулся) — спрашиваем в чате"""
-    if via == "miniapp":
+    if via in ("miniapp", "site"):   # на сайте оценку тоже спрашивает экран «готово»
         delay = max(delay, REVIEW_MINIAPP_FALLBACK)
     try:
         await asyncio.sleep(delay)

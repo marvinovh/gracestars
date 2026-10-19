@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grace stars — звёзды telegram за 5 секунд</title>
+<meta name="description" content="купить звёзды telegram и telegram premium дешевле, чем в приложении. оплата по СБП, картой или криптой, выдача за секунды.">
+<meta name="theme-color" content="#08070A">
+<meta property="og:title" content="grace stars — звёзды telegram за 5 секунд">
+<meta property="og:description" content="звёзды и premium дешевле, чем в telegram. СБП, карта, крипта.">
+<meta property="og:image" content="/assets/icon-512.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/icon-32.png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="preload" href="/assets/fonts/Evolventa-Bold.woff2?v=3" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/css/site.css?v=11">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient>
+<symbol id="st" viewBox="0 0 24 24"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></symbol>
+<symbol id="tgi" viewBox="0 0 24 24"><path fill="currentColor" d="M21.5 4.3L2.9 11.5c-1.3.5-1.2 1.3-.2 1.6l4.8 1.5 1.8 5.6c.2.6.4.8.9.8.4 0 .6-.2.9-.5l2.3-2.2 4.8 3.5c.9.5 1.5.2 1.7-.8l3.1-14.7c.3-1.3-.5-1.9-1.5-1.5zM9.4 14.3l9-5.7c.4-.3.8-.1.5.2l-7.7 7-.3 3.2z"/></symbol>
+<symbol id="crown" viewBox="0 0 24 24"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z"/></symbol>
+<symbol id="gem" viewBox="0 0 24 24"><path d="M6.5 3.5h11L22 9l-10 11.5L2 9z"/></symbol>
+</defs></svg>
+
+<div class="page">
+<div class="glow pl" style="left:-180px;top:-220px;width:700px;height:700px;background:radial-gradient(circle,rgba(255,140,39,.30),rgba(255,140,39,0) 68%)"></div>
+<div class="glow pl" style="right:-220px;top:300px;width:640px;height:640px;background:radial-gradient(circle,rgba(252,184,37,.13),rgba(252,184,37,0) 70%);animation-delay:-2.5s"></div>
+<div class="glow" style="left:200px;top:1300px;width:700px;height:700px;background:radial-gradient(circle,rgba(255,140,39,.10),rgba(255,140,39,0) 70%)"></div>
+
+<header class="top" id="top">
+  <a class="logo" href="/"><img src="/assets/logo.png" alt=""><span>grace stars</span></a>
+  <nav class="nav" aria-label="разделы">
+    <a href="#/" data-v="buy">купить</a><a href="#/roulette" data-v="roulette">рулетка</a><a href="#/plus" data-v="plus">grace plus</a><a href="#/refs" data-v="refs">рефералы</a>
+  </nav>
+  <div class="top-r">
+    <a class="ghost tg-open" id="tg-open" href="#" target="_blank" rel="noopener"><svg width="16" height="16"><use href="#tgi"/></svg><span>открыть в Telegram</span></a>
+    <button class="ghost acc" id="login-btn" type="button">войти</button>
+    <div class="me hidden" id="me">
+      <button class="me-btn" id="me-btn" type="button"><span class="ava" id="me-ava">g</span><span id="me-name"></span><span class="mut" id="me-bal"></span></button>
+      <div class="me-menu hidden" id="me-menu">
+        <div class="row" id="me-row"></div>
+        <a href="#/profile" id="me-prof">профиль</a>
+        <a href="#/profile" id="me-orders">мои заказы</a>
+        <a href="#" id="me-bot" target="_blank" rel="noopener">открыть бота</a>
+        <button type="button" id="logout">выйти</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap view" id="v-buy">
+  <div class="col">
+    <section class="hero">
+      <div>
+        <h1 class="h1">звёзды telegram<br><span class="grad-t">за 5 секунд</span></h1>
+        <p class="lead" id="lead">выберите пакет и впишите @ник — свой или друга. оплата по СБП с телефона, картой или криптой.</p>
+        <div class="chips" id="chips"></div>
+      </div>
+      <div class="star-box" aria-hidden="true">
+        <div class="halo pl"></div><div class="shadow"></div>
+        <svg class="spk tw" width="16" height="16" style="left:14%;top:16%;fill:#FCB825"><use href="#spark"/></svg>
+        <svg class="spk tw" width="11" height="11" style="left:80%;top:12%;fill:#FFD27A;animation-delay:-1s"><use href="#spark"/></svg>
+        <svg class="spk tw" width="15" height="15" style="left:86%;top:66%;fill:#FF9F30;animation-delay:-1.8s"><use href="#spark"/></svg>
+        <svg class="spk tw" width="10" height="10" style="left:8%;top:72%;fill:#FFC46B;animation-delay:-.6s"><use href="#spark"/></svg>
+        <svg class="spk tw" width="8" height="8" style="left:60%;top:3%;fill:#fff;animation-delay:-2.2s"><use href="#spark"/></svg>
+        <svg class="star-fallback" id="star-fallback" viewBox="0 0 24 24" fill="url(#gsg)"><use href="#st"/></svg>
+        <div id="star3d"></div>
+      </div>
+    </section>
+
+    <section id="packs">
+      <div class="sec-h"><h2 class="sec">выберите пакет</h2><span class="mut" style="font-size:14px" id="packs-note">чем больше — тем дешевле звезда</span></div>
+      <div class="packs" id="pack-grid"></div>
+    </section>
+
+    <section id="premium">
+      <div class="sec-h"><div style="display:flex;align-items:center;gap:10px"><svg width="22" height="22" fill="url(#gsg)"><use href="#crown"/></svg><h2 class="sec">Telegram Premium</h2></div><span class="mut" style="font-size:14px">себе или в подарок</span></div>
+      <div class="prems" id="prem-grid"></div>
+    </section>
+
+    <section id="how">
+      <div class="sec-h"><h2 class="sec">как это работает</h2></div>
+      <div class="cards3">
+        <div class="cardx"><span class="num">1</span><b style="font-size:17px">выберите пакет</b><span class="mut">и впишите @ник — свой или друга. покажем, на чей аккаунт уйдут звёзды</span></div>
+        <div class="cardx"><span class="num">2</span><b style="font-size:17px">войдите и оплатите</b><span class="mut">вход через Telegram в одно касание. СБП — QR-кодом с телефона, банк откроется с вписанной суммой</span></div>
+        <div class="cardx"><span class="num">3</span><b style="font-size:17px">звёзды на аккаунте</b><span class="mut" id="how3">через несколько секунд после оплаты. страница сама покажет, когда дошло</span></div>
+      </div>
+    </section>
+
+    <section id="reviews" class="hidden">
+      <div class="sec-h"><h2 class="sec">отзывы</h2><span id="rv-sum" style="color:var(--acc2);font-weight:700"></span></div>
+      <div class="cards3" id="rv-grid"></div>
+    </section>
+
+    <section id="faq">
+      <div class="sec-h"><h2 class="sec">вопросы</h2></div>
+      <details class="qa"><summary>нужно ли давать доступ к аккаунту?</summary><p>нет. для звёзд нужен только @username получателя — как при подарке внутри telegram. пароли и коды мы никогда не спрашиваем.</p></details>
+      <details class="qa"><summary>что если ошибся в нике?</summary><p>перед оплатой мы показываем имя и фото аккаунта, на который уйдут звёзды. если карточка не та — просто исправьте ник. после выдачи вернуть звёзды нельзя, поэтому проверьте внимательно.</p></details>
+      <details class="qa"><summary>зачем входить через telegram?</summary><p>чтобы заказ был привязан к вам: работают скидки, баланс и реферальные бонусы из бота, история покупок, а бот пришлёт подтверждение. вход — одна кнопка в боте, без паролей и номера телефона.</p></details>
+      <details class="qa"><summary>почему дешевле, чем внутри telegram?</summary><p>мы покупаем звёзды напрямую на fragment — официальной площадке telegram — за TON, без комиссий магазинов приложений. внутри telegram звёзды дороже из-за комиссии apple и google.</p></details>
+      <details class="qa"><summary>сколько ждать звёзды?</summary><p>обычно несколько секунд после оплаты. если что-то пойдёт не так, заказ не потеряется — мы выдадим его автоматически или вернём деньги на баланс. поддержка — в боте.</p></details>
+    </section>
+  </div>
+
+  <aside class="side">
+    <div class="side-in">
+      <div class="ticket"><div class="ticket-in">
+        <div class="t-head">
+          <svg class="tw" width="12" height="12" style="position:absolute;left:60px;top:26px;fill:#FCB825"><use href="#spark"/></svg>
+          <svg class="tw" width="10" height="10" style="position:absolute;right:70px;top:50px;fill:#FFD27A;animation-delay:-1.2s"><use href="#spark"/></svg>
+          <svg width="48" height="48" fill="url(#gsg)" style="filter:drop-shadow(0 8px 22px rgba(255,140,39,.7))" id="t-icon"><use href="#st"/></svg>
+          <div class="t-big grad-t" id="t-big">500</div>
+          <div class="mut" style="font-size:14px" id="t-sub">звёзд telegram</div>
+        </div>
+        <div class="t-cut"></div>
+        <div class="t-body">
+          <div class="lbl">кому отправить</div>
+          <div class="seg hidden" id="seg"><button type="button" id="to-self">себе</button><button type="button" id="to-other" class="on">в подарок</button></div>
+          <label class="inp" id="to-box"><b>@</b><input id="to" type="text" autocomplete="off" spellcheck="false" maxlength="33" placeholder="username получателя" aria-label="юзернейм получателя"></label>
+          <div id="rcp"></div>
+          <div class="lines" id="lines"></div>
+          <button class="pay" id="pay" type="button"><span class="sh"></span><span class="t" id="pay-t">оплатить</span><span class="p" id="pay-p">—</span></button>
+          <div class="err hidden" id="t-err"></div>
+          <div class="paynote"><img src="/assets/sbp.svg" width="16" height="16" alt="">СБП · карта · крипта</div>
+        </div>
+      </div></div>
+      <div class="hint" id="login-hint">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v8H4v-8M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg></span>
+        <span class="tx"><b>уже покупали в боте?</b><br><span class="mut">войдите — подтянем скидку, баланс и цену для вас</span></span>
+        <button type="button" id="login-btn2">войти</button>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<main class="view hidden" id="v-roulette"></main>
+<main class="view hidden" id="v-plus"></main>
+<main class="view hidden" id="v-profile"></main>
+<main class="view hidden" id="v-refs"></main>
+
+<footer class="foot">
+  <span>© grace stars</span>
+  <a href="#" id="f-offer" target="_blank" rel="noopener">оферта</a>
+  <a href="#" id="f-policy" target="_blank" rel="noopener">политика конфиденциальности</a>
+  <a href="#" id="f-support" target="_blank" rel="noopener">поддержка</a>
+  <span><a href="#" id="f-bot" target="_blank" rel="noopener">@gracestars_bot</a> · <a href="https://t.me/grace_stars" target="_blank" rel="noopener">канал @grace_stars</a></span>
+  <a class="made r" href="https://eande.dev/?utm_source=grace.eande.dev&amp;utm_medium=footer" target="_blank" rel="noopener">разработано <img src="/assets/ee-logo.svg?v=1" alt="E&amp;E" width="60" height="18"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 10h13M11 4l6 6-6 6"/></svg></a>
+</footer>
+</div>
+
+<div id="modal-root"></div>
+<script src="/vendor/qrcode.js"></script>
+<script type="module" src="/js/site.js?v=6"></script>
+</body>
+</html>

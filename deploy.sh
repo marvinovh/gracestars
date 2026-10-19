@@ -39,11 +39,13 @@ git merge --ff-only -q origin/main
 CHANGED=$(git diff --name-only "$OLD" "$NEW")
 SERVICES=""
 echo "$CHANGED" | grep -q '^scraper/' && SERVICES="$SERVICES scraper"
-echo "$CHANGED" | grep -qvE '^(scraper/|\.github/|README\.md|CLAUDE\.md|\.gitignore|deploy\.sh)' && SERVICES="$SERVICES bot"
+echo "$CHANGED" | grep -qE '^(shop/nginx\.conf|docker-compose\.yml)' && SERVICES="$SERVICES site"   # статика сайта (shop/public) смонтирована — ей пересборка не нужна
+echo "$CHANGED" | grep -qvE '^(scraper/|shop/|\.github/|README\.md|CLAUDE\.md|\.gitignore|deploy\.sh)' && SERVICES="$SERVICES bot"
 echo "изменения ${OLD:0:7}..${NEW:0:7}, пересобираю:${SERVICES:- ничего}"
 
 if [ -n "$SERVICES" ]; then
   docker compose up -d --build $SERVICES
+  echo "$SERVICES" | grep -q site && docker compose restart site
   if echo "$SERVICES" | grep -q bot; then
     for i in $(seq 1 30); do
       docker logs --since 2m grace_stars_bot 2>&1 | grep -q "Start polling" && break

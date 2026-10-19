@@ -106,9 +106,10 @@ bot.is_subscribed_strict = _sub
 
 PAID = set()
 _pay_n = iter(range(1, 10_000))
-async def _create_payment(amount, desc, method="sbp", user_id=None):
+async def _create_payment(amount, desc, method="sbp", user_id=None, qr=False, return_url=None):
     assert amount > 0, amount
-    return SimpleNamespace(id=f"smoke:{next(_pay_n)}", status="pending", confirmation=SimpleNamespace(confirmation_url="https://pay.example/x"), crypto_label=None)
+    conf = SimpleNamespace(confirmation_data="https://qr.nspk.ru/SMOKE") if qr else SimpleNamespace(confirmation_url="https://pay.example/x")
+    return SimpleNamespace(id=f"smoke:{next(_pay_n)}", status="pending", confirmation=conf, crypto_label=None)
 async def _check_payment(pid):
     return SimpleNamespace(id=pid, status="succeeded" if pid in PAID else "pending", captured_at=None)
 bot.create_yookassa_payment, bot.check_yookassa_payment = _create_payment, _check_payment
@@ -269,7 +270,7 @@ class Req(dict):
 def api_gets():
     out = []
     for path, wrap, fn in re.findall(r'r\.add_get\("([^"]+)", (?:([AU])\()?(\w+)(?:, [^)]*)?\)?\)', open(W.__file__, encoding="utf-8").read()):
-        if hasattr(W, fn) and path.startswith("/api/") and fn not in ("weblogin_poll",):
+        if hasattr(W, fn) and path.startswith("/api/") and fn not in ("weblogin_poll", "site_login_poll"):
             out.append((path, wrap, fn))
     return out
 
@@ -546,7 +547,8 @@ async def main():
         if fn in ("admin_orders",): variants = [{}, {"f": "problem"}, {"f": "paid"}]
         if fn in ("admin_clients",): variants = [{}, {"f": "susp"}, {"f": "refs"}, {"sort": "spent"}, {"q": "smoke"}]
         if fn == "shop": variants = [{}, {"open": "1"}]
-        if fn == "custom_price": variants = [{"n": "120"}]
+        if fn in ("custom_price", "site_price"): variants = [{"n": "120"}]
+        if fn == "site_recipient": variants = [{"u": "smoke_user"}, {"u": "x"}]
         for v in variants:
             async def one(fn=fn, v=v, uid=uid, match=match):
                 r = await getattr(W, fn)(Req(uid, query=v, match=match))
@@ -581,6 +583,26 @@ async def main():
         assert jtext(await W.admin_user_action(Req(ADMIN, match={"uid": str(USER), "action": "ref_freeze"})))["frozen"] is False
         assert jtext(await W.admin_user_action(Req(ADMIN, match={"uid": str(USER), "action": "risk_clear"}))).get("done")
     await check("админка: выдать баланс, заморозка бонусов, «всё чисто», журнал в карточке", api_user_actions())
+    async def site_flow():
+        # сайт: вход через бота → токен X-Site → тот же api мини-аппа, заказ помечен via='site', СБП с QR
+        nonce = jtext(await W.site_login_start(Req(USER)))["nonce"]
+        assert jtext(await W.site_login_poll(Req(USER, match={"nonce": nonce})))["status"] == "wait"
+        async def _noop(*a, **k): return None
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=USER), answer=_noop, message=SimpleNamespace(edit_text=_noop, edit_reply_markup=_noop))
+        await W.confirm_site_login(cb, nonce, True)
+        tok = jtext(await W.site_login_poll(Req(USER, match={"nonce": nonce})))["token"]
+        assert jtext(await W.site_login_poll(Req(USER, match={"nonce": nonce}))).get("error") == "expired"   # токен отдается один раз
+        rq = Req(USER, body={"kind": "stars", "amount": 50, "to": "smoke_user", "method": "sbp", "qr": True})
+        rq.headers = {**rq.headers, "X-Site": tok}
+        u, adm = W.auth(rq)
+        assert u and u["id"] == USER and adm is False, (u, adm)
+        r = jtext(await W.need_user(W.pay)(rq))
+        assert r.get("qr", "").startswith("https://qr.nspk.ru/") and r["order"].startswith("o"), r
+        assert q("SELECT via FROM orders WHERE id = ?", (int(r["order"][1:]),))[0][0] == "site"
+        bad = Req(USER); bad.headers = {**bad.headers, "X-Site": "nope"}
+        assert W.auth(bad) == (None, False)
+        assert jtext(await W.site_shop(Req(USER)))["packs"]
+    await check("сайт: вход через бота, токен, оплата СБП с QR, канал заказа", site_flow())
 
     # ---- экраны бота
     section("кнопки бота: все обработчики")

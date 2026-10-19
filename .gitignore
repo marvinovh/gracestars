@@ -5,6 +5,7 @@
 data/
 scraper_data/
 comp_prices/
+acme/
 *.session
 *.session-journal
 *.bak*

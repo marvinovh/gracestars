@@ -23,6 +23,9 @@ B = None                     # модуль бота, задается в start(
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 PORT = int(os.getenv("WEBAPP_PORT", "8095"))
 WEBAPP_URL = os.getenv("WEBAPP_URL", "https://grace.richvpn.fun")
+SITE_URL = os.getenv("SITE_URL", "https://grace.eande.dev").rstrip("/")
+SITE_HOST = SITE_URL.split("://", 1)[-1]
+SITE_SESSION_TTL = 90 * 86400
 INIT_DATA_TTL = 7 * 86400
 SESSION_TTL = 30 * 86400
 PACKS = [50, 100, 250, 500, 1000, 2500]
@@ -45,6 +48,10 @@ def init_tables():
     qc("CREATE TABLE IF NOT EXISTS web_sessions (token TEXT PRIMARY KEY, user_id INTEGER, created_at INTEGER, expires_at INTEGER)")
     qc("CREATE TABLE IF NOT EXISTS user_achievements (user_id INTEGER, key TEXT, claimed_at INTEGER, PRIMARY KEY (user_id, key))")
     qc("CREATE TABLE IF NOT EXISTS web_logins (nonce TEXT PRIMARY KEY, created_at INTEGER, user_id INTEGER, token TEXT)")
+    # клиенты сайта (SITE_URL): вход через бота, своя таблица — сессия сайта не дает прав админки, даже если вошел сотрудник
+    qc("CREATE TABLE IF NOT EXISTS site_sessions (token TEXT PRIMARY KEY, user_id INTEGER, created_at INTEGER, expires_at INTEGER, last_at INTEGER, ua TEXT)")
+    qc("CREATE INDEX IF NOT EXISTS idx_site_sessions_user ON site_sessions (user_id)")
+    qc("CREATE TABLE IF NOT EXISTS site_logins (nonce TEXT PRIMARY KEY, created_at INTEGER, ip TEXT, ua TEXT, user_id INTEGER, token TEXT, status TEXT)")
     cols = [r[1] for r in B.db_query("PRAGMA table_info(web_logins)", fetchall=True)]
     for c in ("ip", "ua"):
         if c not in cols:
@@ -99,6 +106,16 @@ def auth(request):
         if u and u.get("id"):
             return u, B.is_staff(int(u["id"]))
         return None, False
+    stok = request.headers.get("X-Site", "")
+    if stok:   # сайт: обычный клиент, без прав админки
+        row = q1("SELECT user_id, expires_at, last_at FROM site_sessions WHERE token = ?", (stok,))
+        if row and row[1] > time.time():
+            if time.time() - (row[2] or 0) > 600:
+                qc("UPDATE site_sessions SET last_at = ? WHERE token = ?", (int(time.time()), stok))
+            u = B.get_user(row[0])
+            name = (u[1] if u else None) or ""
+            return {"id": row[0], "username": name[1:] if name.startswith("@") else None, "first_name": name.lstrip("@") or "клиент"}, False
+        return None, False
     tok = request.headers.get("X-Session", "")
     if tok:
         row = q1("SELECT user_id, expires_at FROM web_sessions WHERE token = ?", (tok,))
@@ -114,6 +131,7 @@ def need_user(handler):
         if not u:
             return err("unauthorized", 401)
         request["user"], request["admin"] = u, adm
+        request["via"] = "site" if request.headers.get("X-Site") else "miniapp"   # канал: заказы и воронка с сайта помечаются отдельно
         B.note_user_ip(int(u["id"]), client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
         B.sync_username(int(u["id"]), u.get("username"), u.get("first_name"))
         if B.block_reason(int(u["id"])) is not None:
@@ -438,8 +456,9 @@ async def saved_with_grace(uid: int) -> dict:
 async def shop(request):
     uid = uid_of(request)
     # главный экран мини-аппа = «купить»: открытие пишем в воронку не чаще раза в 30 мин на человека
-    if request.query.get("open") and not q1("SELECT 1 FROM events WHERE user_id = ? AND step = 'buy_open' AND via = 'miniapp' AND ts > ?", (uid, int(time.time()) - 1800)):
-        B.track(uid, "buy_open", "мини-апп", via="miniapp")
+    via = request.get("via", "miniapp")
+    if request.query.get("open") and not q1("SELECT 1 FROM events WHERE user_id = ? AND step = 'buy_open' AND via = ? AND ts > ?", (uid, via, int(time.time()) - 1800)):
+        B.track(uid, "buy_open", "сайт" if via == "site" else "мини-апп", via=via)
     unit = await B.get_unit_price(uid)
     d, src = B.current_discount_info(uid)
     unit_eff = unit * (1 - d / 100.0)
@@ -543,13 +562,13 @@ async def checkout(request):
         price = await B.premium_price_rub(months)
         if not price:
             return err("цена premium обновляется, попробуйте через минуту")
-        B.track(uid, "premium_open", via="miniapp")
+        B.track(uid, "premium_open", via=request.get("via", "miniapp"))
         return ok(kind="premium", months=months, recipient=recipient, price=price, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
     amount = B.parse_int(str(data.get("amount", "")), B.MIN_STARS, B.MAX_STARS)
     if amount is None:
         return err(f"количество звезд — от {B.MIN_STARS} до {B.MAX_STARS}")
     price, d, src = await stars_price(uid, amount)
-    B.track(uid, "amount", str(amount), via="miniapp"); B.track(uid, "recipient", "мини-апп", via="miniapp")
+    B.track(uid, "amount", str(amount), via=request.get("via", "miniapp")); B.track(uid, "recipient", "сайт" if request.get("via") == "site" else "мини-апп", via=request.get("via", "miniapp"))
     return ok(kind="stars", amount=amount, recipient=recipient, price=round(price, 2), unit=round(price / amount, 4),
               discount=d, discount_src=src, methods=method_list(uid, balance, price), balance=balance, mix=mix_of(balance, price))
 
@@ -584,7 +603,7 @@ async def pay(request):
         B.create_sub_check(uid, amount, price, recipient, kind)
         return ok(need_sub=True, channel_url=B.CHANNEL_URL)
     B.pass_sub_check(uid)
-    B.track(uid, "pay_method", method, via="miniapp")
+    B.track(uid, "pay_method", method, via=request.get("via", "miniapp"))
 
     if method == "internal":
         user = B.get_user(uid)
@@ -593,21 +612,21 @@ async def pay(request):
         jid = secrets.token_hex(8)
         jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time()}
         if kind == "premium":
-            B.track(uid, "premium_paid", "balance", via="miniapp")
+            B.track(uid, "premium_paid", "balance", via=request.get("via", "miniapp"))
             B.remember_pay_method(uid, "internal")
-            B.balance_change(uid, -price, "purchase", f"premium {amount} мес. для {recipient} (мини-апп)")
+            B.balance_change(uid, -price, "purchase", f"premium {amount} мес. для {recipient} ({'сайт' if request.get('via') == 'site' else 'мини-апп'})")
             asyncio.create_task(_job_premium(jid, uid, {"prem_months": amount, "prem_recipient": recipient}, price))
         else:
             prev_discount = user[8] if len(user) > 8 and user[8] else 0
             prev_exp = B.discount_expires_at(uid)
             eff_pct, eff_src = B.current_discount_info(uid, amount)
             flash_wins = bool(eff_src and str(eff_src).startswith("акция"))
-            B.track(uid, "invoice", "balance", via="miniapp"); B.track(uid, "paid", "balance", via="miniapp")
+            B.track(uid, "invoice", "balance", via=request.get("via", "miniapp")); B.track(uid, "paid", "balance", via=request.get("via", "miniapp"))
             B.remember_pay_method(uid, "internal")
             if flash_wins:
-                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
+                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} ({'сайт' if request.get('via') == 'site' else 'мини-апп'})")
             else:
-                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} (мини-апп)")
+                B.balance_change(uid, -price, "purchase", f"{amount} ⭐ для {recipient} ({'сайт' if request.get('via') == 'site' else 'мини-апп'})")
                 if eff_pct:   # сгорает только примененная скидка
                     qc("UPDATE users SET discount = 0 WHERE user_id = ?", (uid,))
             asyncio.create_task(_job_stars(jid, uid, {"amount": amount, "recipient": recipient}, price, prev_discount, prev_exp, eff_pct, eff_src))
@@ -616,7 +635,9 @@ async def pay(request):
     split = B.balance_split((B.get_user(uid) or [0, 0, 0])[2], price) if data.get("use_balance") else None
     bp, invoice_rub = split if split else (0.0, price)
     try:
-        payment = await B.create_yookassa_payment(invoice_rub, "", method, user_id=uid)
+        site = request.get("via") == "site"
+        payment = await B.create_yookassa_payment(invoice_rub, "", method, user_id=uid, qr=site and method == "sbp" and bool(data.get("qr")),
+                                                  return_url=f"{SITE_URL}/?paid=1" if site else None)
     except Exception as ex:
         logging.error(f"webapp: не удалось создать счет ({method}): {ex}")
         return err("не удалось создать счет — попробуйте другой способ оплаты")
@@ -624,15 +645,16 @@ async def pay(request):
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'premium', 'pending', ?, 0, ?, 0, ?, ?)",
            (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, method, bp))
         B.order_stamp_price(payment.id, uid, amount, premium=True)
-        B.track(uid, "premium_invoice", method, via="miniapp")
+        B.track(uid, "premium_invoice", method, via=request.get("via", "miniapp"))
     else:
         qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, discount_pct, discount_src, pay_method, balance_part) VALUES (?, ?, ?, ?, ?, 'stars', 'pending', ?, 0, ?, 0, ?, ?, ?, ?)",
            (payment.id, uid, invoice_rub, amount, recipient, int(time.time()), uid, d_pct or None, d_src, method, bp))
         B.order_stamp_price(payment.id, uid, amount)
-        B.track(uid, "invoice", method, via="miniapp")
+        B.track(uid, "invoice", method, via=request.get("via", "miniapp"))
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
-    qc("UPDATE orders SET via = 'miniapp' WHERE id = ?", (oid,))
-    return ok(order=f"o{oid}", pay_url=payment.confirmation.confirmation_url, method=method,
+    qc("UPDATE orders SET via = ? WHERE id = ?", (request.get("via", "miniapp"), oid))
+    conf = getattr(payment, "confirmation", None)
+    return ok(order=f"o{oid}", pay_url=getattr(conf, "confirmation_url", None), qr=getattr(conf, "confirmation_data", None), method=method,
               crypto=getattr(payment, "crypto_label", None), balance_part=bp, to_pay=invoice_rub)
 
 async def _job_stars(jid, uid, data, price, prev_discount, prev_exp, eff_pct, eff_src):
@@ -739,6 +761,180 @@ async def order_check(request):
             logging.warning(f"webapp check {ref}: {ex}")
         return ok(paid=False)
     return ok(paid=True)
+
+
+# ---------------------------------------------------------------- сайт (SITE_URL): витрина без входа, вход через бота
+
+SITE_PACKS = [50, 100, 250, 500, 1000, 2500, 5000]
+_site_rv = {"ts": 0.0, "rows": []}
+
+async def guest_price(n: int) -> float:
+    """цена N звезд до входа: обычная наценка (база + время + спрос + конкуренты) и поправка за объем, без личных скидок.
+    после входа сайт берет цены из /api/shop — со скидками, ценой новичка и grace plus"""
+    cost_ton = B.get_star_cost_ton_db()
+    ton_rub = (await B.get_rates())[0]
+    if ton_rub > 0:
+        price = n * cost_ton * ton_rub * (1 + B.get_markup_percent(None) / 100.0)
+    else:
+        price = n * await B.get_dynamic_star_price()
+    return price * B.volume_factor(n, None)
+
+def _mask_name(name) -> str:
+    n = str(name or "").lstrip("@")
+    if not n or not re.match(r"^[A-Za-z0-9_]+$", n):
+        return "клиент"
+    return "@" + (n[0] + "***" + n[-1] if len(n) > 2 else n[0] + "***")
+
+_RV_BAD = re.compile(r"(х[уy][йияеё]|п[иi]зд|еб[аaуил]|ёб|бля|сук[аи]|жоп|пис[яюье]|сиськ|член|говн|муд[аи]|хер|нах|дерьм|гандон|шлюх|яйц|яич|залуп|секс|порн|http|t\.me|@)", re.I)
+
+def _review_ok(t: str) -> bool:
+    """на публичную витрину — только приличные отзывы: без мата и пошлятины, ссылок и упоминаний людей по имени
+    (слово с заглавной буквы не в начале фразы — скорее всего имя: «у Егора …»)"""
+    t = t.strip()
+    if len(t) < 8 or _RV_BAD.search(t):
+        return False
+    words = re.findall(r"[А-ЯЁA-Zа-яёa-z]+", t)
+    return not any(w[0].isupper() and len(w) > 2 and i > 0 for i, w in enumerate(words))
+
+def site_reviews() -> list:
+    """последние отзывы с текстом и оценкой 4–5 для витрины (ник скрыт), кэш 10 мин"""
+    if time.time() - _site_rv["ts"] < 600:
+        return _site_rv["rows"]
+    rows = qa("SELECT r.rating, r.text, u.username, t.stars, COALESCE(t.premium_months, 0) FROM reviews r LEFT JOIN users u ON u.user_id = r.user_id "
+              "LEFT JOIN transactions t ON t.id = r.tx_id WHERE r.rating >= 4 AND r.text IS NOT NULL AND LENGTH(TRIM(r.text)) >= 8 AND r.user_id NOT IN " + B.NOT_ADMIN +
+              " ORDER BY r.rated_at DESC LIMIT 60")
+    out = [{"rating": int(r[0]), "text": str(r[1]).strip()[:220], "who": _mask_name(r[2]),
+            "item": f"premium {r[4]} мес" if r[4] else (f"{int(r[3]):,} ★".replace(",", " ") if r[3] else "")} for r in rows if _review_ok(str(r[1]))][:6]
+    _site_rv.update(ts=time.time(), rows=out)
+    return out
+
+async def site_shop(request):
+    packs = [{"n": n, "price": round(await guest_price(n), 2)} for n in SITE_PACKS]
+    prem = [{"m": m, "price": await B.premium_price_rub(m)} for m in B.PREMIUM_MONTHS]
+    avg, cnt = B.reviews_summary()
+    dlv = B.delivery_avg_sec()
+    return ok(packs=packs, premium=prem, unit=round(await guest_price(250) / 250, 4), hit=hit_pack(), min=B.MIN_STARS, max=B.MAX_STARS,
+              rating=round(avg, 2) if cnt >= B.REVIEWS_MIN_SHOW else None, reviews_n=cnt, delivery=round(dlv, 1) if dlv else None,
+              reviews=site_reviews(), paused=B.fragment_paused(), bot=B.BOT_USERNAME, offer=B.OFFER_URL, policy=B.POLICY_URL, channel=B.CHANNEL_URL)
+
+async def site_price(request):
+    n = B.parse_int(str(request.query.get("n", "")), B.MIN_STARS, B.MAX_STARS)
+    if n is None:
+        return err(f"от {B.MIN_STARS} до {B.MAX_STARS}")
+    return ok(n=n, price=round(await guest_price(n), 2))
+
+async def site_recipient(request):
+    """кто получит звезды: имя и фото по @нику (fragment). state: ok / not_found / not_user / unknown"""
+    u = str(request.query.get("u", "")).strip().lstrip("@")
+    if not B.USERNAME_RE.match("@" + u):
+        return ok(state="bad")
+    r = await B.recipient_lookup(u)
+    if r is None:
+        return ok(state="unknown")
+    if not r["ok"]:
+        return ok(state=r["reason"])
+    photo = r.get("photo") if r.get("photo") and re.match(r"^https://cdn\d*\.telesco\.pe/", r["photo"]) else None
+    return ok(state="ok", name=r.get("name") or "", photo=photo)
+
+async def site_login_start(request):
+    nonce = secrets.token_urlsafe(18)
+    qc("DELETE FROM site_logins WHERE created_at < ?", (int(time.time()) - 900,))
+    if (q1("SELECT COUNT(*) FROM site_logins")[0] or 0) > 500:
+        return err("слишком много запросов входа — попробуйте через пару минут", 429)
+    qc("INSERT INTO site_logins (nonce, created_at, ip, ua) VALUES (?, ?, ?, ?)",
+       (nonce, int(time.time()), client_ip(request), (request.headers.get("User-Agent") or "?")[:200]))
+    return ok(nonce=nonce, link=f"https://t.me/{B.BOT_USERNAME}?start=sl_{nonce}", tg=f"tg://resolve?domain={B.BOT_USERNAME}&start=sl_{nonce}")
+
+async def site_login_poll(request):
+    nonce = request.match_info["nonce"]
+    row = q1("SELECT created_at, status, token FROM site_logins WHERE nonce = ?", (nonce,))
+    if not row or time.time() - row[0] > 900:
+        return err("expired", 410)
+    if row[1] == "no":
+        qc("DELETE FROM site_logins WHERE nonce = ?", (nonce,))
+        return ok(status="denied")
+    if row[1] != "ok":
+        return ok(status="wait")
+    qc("DELETE FROM site_logins WHERE nonce = ?", (nonce,))   # токен отдаем один раз
+    return ok(status="ok", token=row[2])
+
+async def site_logout(request):
+    tok = request.headers.get("X-Site", "")
+    if tok:
+        qc("DELETE FROM site_sessions WHERE token = ?", (tok,))
+    return ok()
+
+async def approve_site_login(message, nonce: str):
+    """/start sl_<nonce>: клиент подтверждает вход на сайте кнопкой. без подтверждения чужая ссылка, подсунутая человеку,
+    отдала бы злоумышленнику вход в его аккаунт (баланс, скидки)"""
+    uid = message.from_user.id
+    row = q1("SELECT created_at, ip, ua, status FROM site_logins WHERE nonce = ?", (nonce,))
+    if not B.get_user(uid):
+        name = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name or "")
+        B.register_user(uid, name, None)
+        qc("UPDATE users SET source = ? WHERE user_id = ?", ("сайт", uid))
+        B.track(uid, "start", "сайт", via="site")
+    if not row or time.time() - row[0] > 900 or row[3]:
+        return await B.bot.send_message(uid, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ссылка для входа устарела. обновите страницу сайта и нажмите «войти» еще раз.")
+    kb = B.InlineKeyboardMarkup(inline_keyboard=[[
+        B.InlineKeyboardButton(text="да, это я", callback_data=f"site_ok:{nonce}", style="success", icon_custom_emoji_id="5323615283401763691"),
+        B.InlineKeyboardButton(text="это не я", callback_data=f"site_no:{nonce}", icon_custom_emoji_id="5323510593573923702"),
+    ]])
+    await B.bot.send_message(uid,
+        f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>вход на сайт {html.escape(SITE_HOST)}</b>\n\n"
+        f"браузер: {html.escape(_browser(row[2]))}\nip: <code>{html.escape(row[1] or '?')}</code>\n\n"
+        "подтвердите, если это вы только что нажали «войти» на сайте. если ссылку прислал кто-то другой — нажмите «это не я»: "
+        "иначе он сможет покупать с вашего баланса.",
+        reply_markup=kb)
+
+async def confirm_site_login(callback, nonce: str, yes: bool):
+    uid = callback.from_user.id
+    row = q1("SELECT created_at, status, ua FROM site_logins WHERE nonce = ?", (nonce,))
+    if not row or time.time() - row[0] > 900 or row[1]:
+        await callback.answer("запрос устарел — нажмите «войти» на сайте еще раз", show_alert=True)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+    await callback.answer()
+    if not yes:
+        qc("UPDATE site_logins SET status = 'no', user_id = ? WHERE nonce = ?", (uid, nonce))
+        return await callback.message.edit_text("<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> вход отклонен. если это были не вы — просто не переходите по чужим ссылкам для входа.")
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    qc("INSERT INTO site_sessions (token, user_id, created_at, expires_at, last_at, ua) VALUES (?, ?, ?, ?, ?, ?)", (token, uid, now, now + SITE_SESSION_TTL, now, row[2]))
+    qc("UPDATE site_logins SET status = 'ok', user_id = ?, token = ? WHERE nonce = ?", (uid, token, nonce))
+    await callback.message.edit_text("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> вход подтвержден — вернитесь в браузер, сайт откроется сам.")
+
+async def site_order_tg(request):
+    """«прислать счет в telegram»: ссылка на оплату неоплаченного заказа с сайта приходит в чат с ботом — платить с телефона"""
+    uid = uid_of(request)
+    ref = request.match_info["ref"]
+    if not ref.startswith("o") or not ref[1:].isdigit():
+        return err("не найдено", 404)
+    o = q1("SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, status FROM orders WHERE id = ?", (int(ref[1:]),))
+    if not o or o[2] != uid:
+        return err("не найдено", 404)
+    if o[7] != "pending":
+        return err("счет уже оплачен")
+    try:
+        p = await B.check_yookassa_payment(o[1])
+        conf = getattr(p, "confirmation", None)
+        link = getattr(conf, "confirmation_url", None) or getattr(conf, "confirmation_data", None)
+    except Exception as ex:
+        logging.warning(f"site tg {ref}: {ex}")
+        link = None
+    if not link:
+        return err("не удалось получить ссылку на оплату — оплатите на сайте")
+    what = (f"telegram premium на {o[4]} мес." if o[6] == "premium" else f"{o[4]} ⭐") + f" для {html.escape(str(o[5]))}"
+    kb = B.InlineKeyboardMarkup(inline_keyboard=[[B.InlineKeyboardButton(text=f"оплатить {o[3]:.2f} руб.", url=link, style="success", icon_custom_emoji_id="5323467815699655644")]])
+    try:
+        await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323791918226781408'>❤️</tg-emoji> <b>счет с сайта</b>\n\n{what}\nк оплате: <b>{o[3]:.2f} руб.</b>\n\n"
+                                      "нажмите кнопку — откроется банк. после оплаты звезды придут сами, а сайт покажет статус.", reply_markup=kb)
+    except Exception as ex:
+        return err("не удалось написать вам в telegram — запустите бота и попробуйте еще раз")
+    return ok()
 
 
 # ---------------------------------------------------------------- клиент: профиль, рефералы
@@ -929,7 +1125,9 @@ async def plus_get(request):
     pending = bool(q1("SELECT 1 FROM plus_payments WHERE user_id = ? AND status = 'pending' AND created_at > ?", (uid, now - 1200)))
     return ok(price=B.PLUS_PRICE, days=B.PLUS_DAYS, cashback_pct=B.PLUS_CASHBACK_PCT, spins_per_day=B.PLUS_SPINS_PER_DAY, active=i["active"], until=i["until"], auto=i["auto"],
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
-              cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "")
+              cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "",
+              ref_first_base=B.REF_FIRST_PCT, ref_next_base=B.REF_NEXT_PCT, small_adj=B.VOL_SMALL_ADJ, small_max=B.VOL_SMALL_MAX,
+              evening_max=max([v for v in B.HOUR_MARKUP_ADJ.values()] + [0]), retry_max=B.PLUS_RETRY_MAX)
 
 async def plus_subscribe(request):
     """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
@@ -974,7 +1172,10 @@ async def referrals(request):
     refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (uid,))
     total = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ?", (uid,))[0]
     fp, np_ = B.ref_pcts(uid)
+    earned = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ?", (uid,))[0] or 0
+    buyers = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ? AND orders_count > 0", (uid,))[0] or 0
     return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
+              earned=round(float(earned), 2), buyers=buyers, unit=round(await B.get_unit_price(), 4),
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
 
@@ -1039,7 +1240,7 @@ async def _roulette_spin(request, uid):
     ptype, pval = B.roll_roulette_prize(bool(u_row and u_row[3] and u_row[3] > 0))
     qc("INSERT INTO roulette_history (user_id, prize_type, prize_val, created_at) VALUES (?, ?, ?, ?)", (uid, ptype, pval, int(time.time())))
     plog = B.prize_name(ptype, pval)
-    await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {uid} (@{username}) выиграл в рулетке (мини-апп): {plog}", B.TOPIC_ROULETTE)
+    await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> пользователь {uid} (@{username}) выиграл в рулетке ({'сайт' if request.get('via') == 'site' else 'мини-апп'}): {plog}", B.TOPIC_ROULETTE)
     title, text, link, link_text = "Пусто", "Не повезло — попробуйте завтра", None, None
     if ptype == "spin":
         qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
@@ -2298,6 +2499,12 @@ def limit_group(request):
         return "wl_start", 6
     if p.startswith("/api/weblogin/"):
         return "wl_poll", 90
+    if p == "/api/site/login" and m == "POST":
+        return "sl_start", 8
+    if p.startswith("/api/site/login/"):
+        return "sl_poll", 120
+    if p == "/api/site/recipient":
+        return "rcp", 25
     if p.startswith("/avatar/"):
         return "avatar", 600
     if p.startswith("/api/"):
@@ -2336,6 +2543,12 @@ def make_app() -> web.Application:
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)
     r.add_post("/api/logout", logout)
+    r.add_get("/api/site/shop", site_shop)
+    r.add_get("/api/site/price", site_price)
+    r.add_get("/api/site/recipient", site_recipient)
+    r.add_post("/api/site/login", site_login_start)
+    r.add_get("/api/site/login/{nonce}", site_login_poll)
+    r.add_post("/api/site/logout", site_logout)
     U, A = need_user, need_admin
     r.add_get("/api/me", U(me))
     r.add_get("/api/shop", U(shop))
@@ -2349,6 +2562,7 @@ def make_app() -> web.Application:
     r.add_post("/api/review", U(review_rate_api))
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
+    r.add_post("/api/site/order/{ref}/tg", U(site_order_tg))
     r.add_get("/api/profile", U(profile))
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))
     r.add_post("/api/profile/alert", U(profile_alert))
