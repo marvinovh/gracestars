@@ -143,7 +143,7 @@ class DeskDashboard extends Screen {
         { label: 'Продано звёзд', value: F.int(per.stars) + ' ★', sub: 'по ' + F.num(d.price, 3) + ' ₽', subColor: '#9A949E' },
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет', subColor: d.problems.length ? '#FF8A84' : '#4CE06A' },
         { label: 'Пользователи', value: F.int(per.new_users), sub: 'новых · на балансах ' + F.money0(d.balances) + ' ₽', subColor: '#9A949E' },
-        { label: 'Хитовый пакет', value: F.int(d.hit) + ' ★', sub: d.hit_buyers ? F.int(d.hit_buyers) + ' ' + F.plural(d.hit_buyers, 'покупатель', 'покупателя', 'покупателей') + ' за 90 дней' : 'за 90 дней', subColor: '#9A949E' },
+        { label: 'Курс TON', value: d.ton_rub ? F.num(d.ton_rub, 2) + ' ₽' : '—', sub: 'за 1 TON', subColor: '#9A949E' },
       ],
       hv: st.hv != null && st.hv < n, hvX: n > 1 && st.hv != null ? (st.hv / (n - 1) * 100) + '%' : '0%',
       hvY1: st.hv != null && pts[st.hv] ? (pts[st.hv][1] / 220 * 100) + '%' : '0%', hvY2: st.hv != null && pp[st.hv] ? (pp[st.hv][1] / 220 * 100) + '%' : '0%',
