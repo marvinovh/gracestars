@@ -661,7 +661,7 @@ async function init() {
   if (pg) route();
   // звезда — после всего остального, чтобы тяжелая библиотека не задерживала цены
   try {
-    const m = await import('/js/star3d.js');
+    const m = await import('/js/star3d.js?v=3');
     S.star = m.mountStar($('star3d'));
     $('star-fallback').classList.add('hidden');
   } catch (e) {
@@ -827,14 +827,6 @@ async function viewPlus() {
   let d;
   try { d = await api('/api/plus'); } catch (e) { return errView('plus', e); }
   const daysLeft = d.active ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
-  const perks = [
-    ['spin', `${d.spins_per_day} спина в сутки`, 'крутите рулетку дважды в день, и действующая скидка не блокирует прокрутку'],
-    ['pct', 'цена без надбавок', `не действуют вечерняя надбавка (до +${d.evening_max}%), надбавка за спрос и за мелкий заказ (+${pct(d.small_adj)})`],
-    ['star', `кэшбэк ${d.cashback_pct}%`, 'с каждой покупки звёзд — на баланс, им можно платить за звёзды и premium'],
-    ['friend', `рефералы ${pct(d.ref_first)} / ${pct(d.ref_next)}`, `вместо ${pct(d.ref_first_base)} / ${pct(d.ref_next_base)} — с покупок приглашённых друзей`],
-    ['clock', 'акции раньше всех', 'новые скидки открываются вам сразу, остальным — позже'],
-    ['shield', 'приоритет в поддержке', 'ваши обращения — первыми, плюс значок grace plus в профиле'],
-  ];
   const rows = [
     ['рулетка', '1 раз в сутки', `${d.spins_per_day} раза в сутки`],
     ['скидка блокирует рулетку', 'да', 'нет'],
@@ -865,18 +857,24 @@ async function viewPlus() {
         <span class="kicker"><svg width="14" height="14" fill="url(#gsg)"><use href="#gem"/></svg>подписка grace</span>
         <h1 class="h1" style="font-size:64px">grace <span class="grad-t">plus</span></h1>
         <p class="lead" style="margin:0;max-width:560px">звёзды без надбавок, кэшбэк с каждой покупки, рулетка дважды в день и всё новое — раньше остальных.</p>
-        <div class="bigchips"><div><b class="grad-t">×${d.spins_per_day}</b><span>спина в день</span></div><div><b class="grad-t">0%</b><span>надбавок</span></div><div><b class="grad-t">${d.cashback_pct}%</b><span>кэшбэк</span></div></div>
         ${cta}
       </div>
       <div class="ticket"><div class="ticket-in">
-        <div class="gem-box"><div class="halo pl"></div><svg class="star-fallback" id="gem-fb" viewBox="0 0 24 24" fill="url(#gsg)"><use href="#gem"/></svg><div id="gem3d"></div></div>
+        <div class="gem-box"><div class="halo pl"></div><svg class="spk tw" width="16" height="16" style="position:absolute;left:16%;top:18%;fill:#FCB825;animation-delay:0s"><use href="#spark"/></svg><svg class="spk tw" width="11" height="11" style="position:absolute;left:82%;top:14%;fill:#FFD27A;animation-delay:-1s"><use href="#spark"/></svg><svg class="spk tw" width="15" height="15" style="position:absolute;left:86%;top:70%;fill:#FF9F30;animation-delay:-1.8s"><use href="#spark"/></svg><svg class="spk tw" width="10" height="10" style="position:absolute;left:10%;top:74%;fill:#FFC46B;animation-delay:-0.6s"><use href="#spark"/></svg><svg class="spk tw" width="8" height="8" style="position:absolute;left:56%;top:6%;fill:#fff;animation-delay:-2.2s"><use href="#spark"/></svg><div class="gem-ring"></div><svg class="star-fallback" id="gem-fb" viewBox="0 0 24 24" fill="url(#gsg)"><use href="#gem"/></svg><div id="gem3d"></div></div>
         <div class="t-cut"></div>
         <div style="padding:22px;text-align:center"><div style="font-size:52px;font-weight:700;letter-spacing:-.03em;line-height:1" class="grad-t">${money(d.price)} ₽</div>
           <div class="mut" style="margin-top:6px">за ${d.days} дней · ≈ ${money(Math.round(d.price / d.days * 10) / 10)} ₽ в день</div></div>
       </div></div>
     </div>
     <div><h2 class="sec" style="margin-bottom:14px">что входит</h2>
-      <div class="steps3 perks6">${perks.map(p => `<div class="step3"><span class="ci">${ico(p[0])}</span><b>${esc(p[1])}</b><span>${esc(p[2])}</span></div>`).join('')}</div></div>
+      <div class="bento">
+        <div class="bx w3"><span class="bg-ic">${ico('pct')}</span><span class="tagx">главное</span><b class="bnum grad-t">0%</b><h3>цена без надбавок</h3><p>не действуют вечерняя надбавка (до +${d.evening_max}%), надбавка за спрос и за мелкий заказ (+${pct(d.small_adj)}). всегда базовая цена — и все скидки сверху.</p></div>
+        <div class="bx w3"><span class="bg-ic">${ico('star')}</span><b class="bnum grad-t">${d.cashback_pct}%</b><h3>кэшбэк с каждой покупки</h3><p>возвращаем на баланс с каждой покупки звёзд. балансом можно платить за звёзды и premium.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>рулетка дважды в день, и скидка не блокирует прокрутку.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('friend')}</span><b class="bnum grad-t">${pct(d.ref_first)}</b><h3>с покупок друзей</h3><p>вместо ${pct(d.ref_first_base)} с первой и ${pct(d.ref_next)} вместо ${pct(d.ref_next_base)} — со следующих.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки открываются вам сразу, остальным — позже.</p></div>
+        <div class="bx w6 slim"><span class="ic2">${ico('shield')}</span><div><h3>приоритет в поддержке и значок в профиле</h3><p>на ваши обращения отвечаем первыми</p></div></div>
+      </div></div>
     <div class="card"><h2>обычный аккаунт и grace plus</h2>
       <div class="cmp"><div class="cmp-h"><span></span><span>обычный</span><span class="grad-t">grace plus</span></div>
       ${rows.map(r => `<div class="cmp-r"><span>${esc(r[0])}</span><span class="mut">${esc(r[1])}</span><b>${esc(r[2])}</b></div>`).join('')}</div></div>
@@ -887,7 +885,7 @@ async function viewPlus() {
       <details class="qa"><summary>можно оплатить один раз, без привязки карты?</summary><p>да — снимите галочку «продлевать автоматически» перед оплатой: подписка будет на ${d.days} дней, карта не сохранится.</p></details>
     </div>
   </div>`;
-  import('/js/star3d.js').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
+  import('/js/star3d.js?v=3').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
   if ($('p-auto')) $('p-auto').onclick = async () => {
     try { await api('/api/plus/auto', { method: 'POST', body: { on: !d.auto } }); toast(d.auto ? 'автопродление отключено' : 'автопродление включено'); viewPlus(); } catch (e) { toast(e.message); }
   };

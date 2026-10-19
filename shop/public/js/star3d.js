@@ -32,11 +32,12 @@ export function mountStar(el, opt = {}) {
   });
   let geo, mat;
   if (opt.shape === 'gem') {   // ограненный кристалл (grace plus): профиль «бриллианта», вращенный по 8 граням
-    const prof = [new THREE.Vector2(0, -1.45), new THREE.Vector2(1.35, 0.25), new THREE.Vector2(1.05, 0.75), new THREE.Vector2(0, 0.75)];
-    geo = new THREE.LatheGeometry(prof, 8);
+    // огранка «бриллиант»: шип снизу, пояс, корона, площадка; 16 граней по кругу, плоские грани ловят блики
+    const prof = [new THREE.Vector2(0, -1.5), new THREE.Vector2(1.38, 0.05), new THREE.Vector2(1.38, 0.18), new THREE.Vector2(1.12, 0.52), new THREE.Vector2(0.74, 0.78), new THREE.Vector2(0, 0.78)];
+    geo = new THREE.LatheGeometry(prof, 16);
     geo = geo.toNonIndexed(); geo.computeVertexNormals();
-    mat = new THREE.MeshPhysicalMaterial({ color: 0xff9a2e, roughness: 0.12, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.04, flatShading: true,
-      iridescence: 0.35, sheen: 0.5, sheenColor: new THREE.Color(0xffe0a0), emissive: 0x5a2400, emissiveIntensity: 0.4 });
+    mat = new THREE.MeshPhysicalMaterial({ color: 0xffa23a, roughness: 0.06, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.02, flatShading: true,
+      iridescence: 0.5, iridescenceIOR: 1.6, sheen: 0.6, sheenColor: new THREE.Color(0xffe6b0), emissive: 0x6a2a00, emissiveIntensity: 0.45 });
   } else {
     geo = new THREE.ExtrudeGeometry(shape, { depth: 0.32, bevelEnabled: true, bevelThickness: 0.34, bevelSize: 0.26, bevelSegments: 12, curveSegments: 24 });
     geo.center();
