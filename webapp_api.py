@@ -1193,6 +1193,7 @@ def _web_label(t, v) -> str:
     if t == "friend": return "другу"
     if t == "gift_bear": return "мишка"
     if t == "gift_heart": return "сердце"
+    if t == "trust": return f"trust −{v:g}%"
     return "пусто"
 
 def _roulette_state(uid):
@@ -1311,6 +1312,27 @@ async def _roulette_spin(request, uid):
             left_c = B.vpn_stock(tier)
             if left_c in (10, 5, 0):
                 await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch купоны richvpn ({tier_name}): осталось <b>{left_c}</b>", B.TOPIC_MAIN)
+    elif ptype == "trust":
+        code = B.take_trust_coupon(uid)
+        if not code:   # промокоды кончились между розыгрышем и выдачей — без приза не оставляем
+            qc("UPDATE users SET bonus_spins = bonus_spins + 1 WHERE user_id = ?", (uid,))
+            qc("UPDATE roulette_history SET prize_type = 'spin', prize_val = 1 WHERE id = (SELECT MAX(id) FROM roulette_history WHERE user_id = ?)", (uid,))
+            ptype, pval, title, text = "spin", 1, "Бонусный спин", "Крутите ещё раз прямо сейчас"
+        else:
+            in_chat = True
+            try:
+                await B.bot.send_message(uid, f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> <b>скидка {pval:g}% в trust market</b>\n\n"
+                                              f"ваш промокод: <code>{code}</code>\n\nвведите его при покупке в <a href=\"{B.TRUST_BOT_URL}\">боте trust market</a> или на сайте "
+                                              f"<a href=\"{B.TRUST_SITE_URL}\">{B.TRUST_SITE_URL.split('://')[-1]}</a>. промокод одноразовый.", disable_web_page_preview=True)
+            except Exception as ex:
+                in_chat = False
+                logging.error(f"webapp trust coupon {uid}: {ex}")
+            title = f"Скидка {pval:g}% в Trust Market"
+            text = f"Промокод {code} — " + ("он же пришёл в чат с ботом" if in_chat else "сохраните его") + ". Введите при покупке в Trust Market"
+            link, link_text = B.TRUST_BOT_URL, "Открыть Trust Market"
+            left_c = B.trust_stock()
+            if left_c in (20, 10, 5, 0):
+                await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch промокоды trust market для рулетки: осталось <b>{left_c}</b>", B.TOPIC_MAIN)
     elif ptype == "stars":
         fctx = {}
         okk = await B.issue_stars_via_fragment(f"@{username}", pval, fctx)

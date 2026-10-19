@@ -548,8 +548,8 @@ class RouletteScreen extends Screen {
     const prizes = d.odds.map(o => {
       const lbl = o.label === 'VPN LTE' ? 'LTE' : o.label;
       const T2 = { discount_fast: 'Скидка ' + F.num(o.val) + '% на 2 часа', discount_min: 'Скидка ' + F.num(o.val) + '% на заказ от 300 звёзд', bonus_stars: '+' + F.num(o.val) + ' звёзд к следующей покупке',
-        friend: 'Скидка ' + F.num(o.val) + '% для друга', gift_bear: 'Подарок Telegram: мишка', gift_heart: 'Подарок Telegram: сердечко' };
-      const S2 = { discount_fast: 'сгорает через 2 часа', discount_min: 'действует 3 дня', bonus_stars: 'придут вместе с покупкой', friend: 'промокод на первую покупку друга', gift_bear: 'после первой покупки', gift_heart: 'после первой покупки' };
+        friend: 'Скидка ' + F.num(o.val) + '% для друга', gift_bear: 'Подарок Telegram: мишка', gift_heart: 'Подарок Telegram: сердечко', trust: 'Скидка ' + F.num(o.val) + '% в Trust Market' };
+      const S2 = { discount_fast: 'сгорает через 2 часа', discount_min: 'действует 3 дня', bonus_stars: 'придут вместе с покупкой', friend: 'промокод на первую покупку друга', gift_bear: 'после первой покупки', gift_heart: 'после первой покупки', trust: 'одноразовый промокод — наш магазин аккаунтов' };
       const title = T2[o.type] ? T2[o.type] : o.type === 'discount' ? 'Скидка ' + o.label : o.type === 'stars' ? o.val + ' звёзд на аккаунт' : o.type.indexOf('vpn') === 0 ? 'Подписка richvpn на месяц' : o.type === 'spin' ? 'Бонусный спин' : o.label;
       const sub = S2[o.type] ? S2[o.type] : o.type === 'stars' ? 'после первой покупки; новичкам — бонусный спин или скидка 7%' : (SUBS[o.label] || '');
       return { label: lbl, title, sub, hasSub: !!sub, pct: F.num(o.chance) + '%', bg: 'rgba(255,140,39,0.16)', fg: '#FFC46B' };

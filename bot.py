@@ -606,6 +606,8 @@ def init_db():
     
     cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
+    # промокоды trust market (одноразовые −5%, заведены в базе trust), приз рулетки 'trust'
+    cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS pending_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, gift_id TEXT, price INTEGER, text TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_err TEXT, sent_at INTEGER)")
 
@@ -4183,7 +4185,7 @@ def roulette_label(prize_type: str, prize_val: int) -> str:
 # шансы в процентах: скидки 3/5/7 — основные, 10 и 15 — редкие, 50⭐ только тем, кто уже покупал
 ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount_fast', 7, 5), ('discount_min', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
                          ('vpn_std', 1, 5), ('vpn_bypass', 1, 1), ('stars', 50, 2),
-                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('gift_bear', 15, 0.5), ('gift_heart', 15, 0.5)]
+                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('gift_bear', 15, 0.5), ('gift_heart', 15, 0.5), ('trust', 5, 3)]
 # новые призы (13.10.2026): discount_fast — скидка на DISC_FAST_HOURS часов; discount_min — скидка на заказ от DISC_MIN_STARS ⭐;
 # bonus_stars — «+N ⭐ к следующей покупке»; friend — промокод на скидку другу (первая покупка); gift_* — подарок telegram без подписи (только покупавшим)
 GIFT_HEART_ID = os.getenv("GIFT_HEART_ID", "5170145012310081615")
@@ -4198,6 +4200,7 @@ def prize_name(t, v) -> str:
     if t == 'friend': return f"скидка {v:g}% для друга"
     if t in ROULETTE_GIFTS: return f"подарок «{ROULETTE_GIFTS[t][1]}»"
     if t in VPN_TIERS: return f"подписка richvpn ({VPN_TIERS[t][1]})"
+    if t == 'trust': return f"скидка {v:g}% в trust market"
     if t == 'stars': return f"{v:g} ⭐"
     if t == 'spin': return "бонусный спин"
     return "ничего"
@@ -4230,6 +4233,30 @@ def take_vpn_coupon(tier: str, user_id: int):
     db_query("UPDATE vpn_coupons SET user_id = ?, used_at = ? WHERE code = ? AND user_id IS NULL", (user_id, int(time.time()), row[0]), commit=True)
     return row[0], f"{VPN_URL}?start=coupon_{row[0]}"
 
+# trust market (наш магазин, t.me/trstmrktbot, trust.eande.dev): одноразовые промокоды −5% заведены в его базе (promo_codes, max_uses 1)
+# и продублированы в trust_coupons; рулетка раздает по одному. новые: создать в trust и INSERT OR IGNORE INTO trust_coupons (code, created_at)
+TRUST_BOT_URL = os.getenv("TRUST_BOT_URL", "https://t.me/trstmrktbot")
+TRUST_SITE_URL = os.getenv("TRUST_SITE_URL", "https://trust.eande.dev")
+
+def trust_stock() -> int:
+    return db_query("SELECT COUNT(*) FROM trust_coupons WHERE user_id IS NULL", fetchone=True)[0]
+
+def take_trust_coupon(user_id: int) -> str | None:
+    row = db_query("SELECT code FROM trust_coupons WHERE user_id IS NULL ORDER BY RANDOM() LIMIT 1", fetchone=True)
+    if not row:
+        return None
+    db_query("UPDATE trust_coupons SET user_id = ?, used_at = ? WHERE code = ? AND user_id IS NULL", (user_id, int(time.time()), row[0]), commit=True)
+    return row[0]
+
+def roulette_add_trust():
+    """один раз: приз «−5% в trust market» в сохраненные шансы (3% — из «пусто»)"""
+    if _setting("roulette_prize_trust"):
+        return
+    if not any(t == "trust" for t, _, _ in ROULETTE_ODDS) and sum(c for _, _, c in ROULETTE_ODDS) + 3 <= 100:
+        ROULETTE_ODDS.append(("trust", 5, 3))
+        _save_odds()
+    _set_setting("roulette_prize_trust", "1")
+
 ROULETTE_ODDS = list(ROULETTE_ODDS_DEFAULT)
 
 def roll_roulette_prize(has_purchase: bool):
@@ -4243,6 +4270,8 @@ def roll_roulette_prize(has_purchase: bool):
                 return ('spin', 1) if random.random() < 0.5 else ('discount', 7)
             if ptype in VPN_TIERS and vpn_stock(VPN_TIERS[ptype][0]) <= 0:
                 return 'spin', 1   # купоны закончились — вместо подписки бонусный спин
+            if ptype == 'trust' and trust_stock() <= 0:
+                return 'spin', 1
             if ptype in ROULETTE_GIFTS and not has_purchase:
                 return 'spin', 1   # подарок стоит звезд с баланса бота: без покупок его не выдаем (иначе фермы аккаунтов)
             return ptype, val
@@ -7981,6 +8010,7 @@ async def cfg_hours_reset(callback: types.CallbackQuery, state: FSMContext):
 # шансы рулетки
 def _odds_name(t, v) -> str:
     if t in VPN_TIERS: return f"подписка richvpn ({VPN_TIERS[t][1]}) — купонов: {vpn_stock(VPN_TIERS[t][0])}"
+    if t == 'trust': return f"{prize_name(t, v)} — промокодов: {trust_stock()}"
     if t == 'stars' or t in ROULETTE_GIFTS: return prize_name(t, v) + " (после первой покупки)"
     return prize_name(t, v)
 
@@ -9953,6 +9983,7 @@ async def main():
     await backfill_star_costs()
     cfg_apply_all()
     roulette_migrate_v2()
+    roulette_add_trust()
     backfill_events()
     backfill_referral_bonuses()
     backfill_balance_rub()

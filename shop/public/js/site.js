@@ -738,6 +738,7 @@ function prize(o) {
     case 'vpn_bypass': return { ic: 'shield', t: 'VPN LTE', s: 'обход глушилок, месяц', c: 'vpn' };
     case 'gift_bear': return { ic: 'gift', t: 'мишка', s: 'подарок в telegram', c: 'gift' };
     case 'gift_heart': return { ic: 'heart', t: 'сердце', s: 'подарок в telegram', c: 'gift' };
+    case 'trust': return { ic: 'gift', t: `−${v}% trust`, s: 'промокод в trust market', c: 'vpn' };
     default: return { ic: 'x', t: 'пусто', s: 'повезёт в другой раз', c: 'none' };
   }
 }
@@ -813,7 +814,8 @@ async function viewRoulette() {
     await sleep(5400);
     reel.children[52].classList.add('win');
     const p = prize(win);
-    $('r-res').innerHTML = `<div class="result c-${p.c}"><span class="ci">${ico(p.ic)}</span><div style="flex:1"><h3>${esc(r.title.toLowerCase())}</h3><p>${esc(r.text.toLowerCase())}</p></div>${r.link ? `<a class="btn2 acc" href="${esc(r.link)}" target="_blank" rel="noopener">${esc((r.link_text || 'открыть').toLowerCase())}</a>` : r.type !== 'none' && r.type !== 'spin' ? '<a class="btn2 acc" href="#/">к покупке</a>' : ''}</div>`;
+    const lcc = t => String(t || '').replace(/[А-ЯЁ]/g, c => c.toLowerCase());   // промокоды латиницей капсом не трогаем
+    $('r-res').innerHTML = `<div class="result c-${p.c}"><span class="ci">${ico(p.ic)}</span><div style="flex:1"><h3>${esc(lcc(r.title))}</h3><p>${esc(lcc(r.text))}</p></div>${r.link ? `<a class="btn2 acc" href="${esc(r.link)}" target="_blank" rel="noopener">${esc((r.link_text || 'открыть').toLowerCase())}</a>` : r.type !== 'none' && r.type !== 'spin' ? '<a class="btn2 acc" href="#/">к покупке</a>' : ''}</div>`;
     state = { ...state, free: r.free, free_in: r.free_in, bonus: r.bonus, lock: r.lock, plus_left: state.plus_left != null ? Math.max(0, state.plus_left - (state.free ? 1 : 0)) : null };
     drawState();
     if (S.me) loadMe();
