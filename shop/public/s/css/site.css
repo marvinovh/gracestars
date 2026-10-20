@@ -10,7 +10,7 @@ input{font-family:inherit}
 button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
 .hidden{display:none!important}
 .mut{color:var(--mut)}.mut2{color:var(--mut2)}
-.grad-t{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.grad-t{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;padding-top:.08em;padding-bottom:.08em}   /* градиент красится только внутри рамки элемента — без запаса верх и низ крупных букв срезаются */
 
 @keyframes tw{0%,100%{opacity:.2;transform:scale(.6) rotate(0)}50%{opacity:1;transform:scale(1) rotate(20deg)}}
 @keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(650%) skewX(-20deg)}}
@@ -432,7 +432,7 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 .bx{position:relative;overflow:hidden;border-radius:26px;padding:26px;background:radial-gradient(120% 90% at 100% 0%,rgba(255,140,39,.16),rgba(255,140,39,0) 55%),var(--card);border:.5px solid rgba(255,255,255,.07);display:flex;flex-direction:column;gap:6px;min-height:220px;transition:transform .2s,border-color .2s}
 .bx:hover{transform:translateY(-3px);border-color:rgba(255,165,58,.35)}
 .bx.w3{grid-column:span 3}.bx.w2{grid-column:span 2}.bx.w6{grid-column:span 6}
-.bx .bnum{font-size:76px;font-weight:700;letter-spacing:-.05em;line-height:.95;margin-bottom:10px}
+.bx .bnum{font-size:76px;font-weight:700;letter-spacing:-.05em;line-height:1.05;margin-bottom:4px;align-self:flex-start;padding-right:.04em}
 .bx h3{margin:0;font-size:20px}
 .bx p{margin:0;color:var(--mut);font-size:15px;line-height:1.45;max-width:440px}
 .bx .bg-ic{position:absolute;right:-18px;bottom:-22px;width:150px;height:150px;color:#FF8C27;opacity:.07;transform:rotate(-12deg)}
