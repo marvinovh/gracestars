@@ -829,7 +829,7 @@ async def site_shop(request):
     avg, cnt = B.reviews_summary()
     dlv = B.delivery_avg_sec()
     return ok(packs=packs, premium=prem, unit=round(await guest_price(250) / 250, 4), hit=hit_pack(), min=B.MIN_STARS, max=B.MAX_STARS,
-              rating=round(avg, 2) if cnt >= B.REVIEWS_MIN_SHOW else None, reviews_n=cnt, delivery=round(dlv, 1) if dlv else None,
+              rating=f"{avg:.1f}" if cnt >= B.REVIEWS_MIN_SHOW else None, reviews_n=cnt, delivery=round(dlv, 1) if dlv else None,
               reviews=site_reviews(), paused=B.fragment_paused(), bot=B.BOT_USERNAME, offer=B.OFFER_URL, policy=B.POLICY_URL, channel=B.CHANNEL_URL)
 
 async def site_price(request):

@@ -87,7 +87,7 @@ async function loadCustomPrice(n) {
 function renderChips() {
   const g = S.guest; if (!g) return;
   const c = [];
-  if (g.rating) c.push(`<span class="tchip"><span style="color:var(--acc2);font-weight:700">★ ${String(g.rating).replace('.', ',')}</span>${g.reviews_n} ${plural(g.reviews_n, 'оценка', 'оценки', 'оценок')}</span>`);
+  if (g.rating) c.push(`<span class="tchip"><span style="color:var(--acc2);font-weight:700">★ ${String(g.rating).replace('.', ',')}</span>${g.reviews_n} ${plural(g.reviews_n, 'отзыв', 'отзыва', 'отзывов')}</span>`);
   c.push(g.paused ? `<span class="tchip"><span class="dot bad"></span>продажи на паузе</span>` : `<span class="tchip"><span class="dot"></span>продажи идут</span>`);
   if (g.delivery) c.push(`<span class="tchip">выдача ≈ ${secTxt(g.delivery)}</span>`);
   const unit = S.pshop ? S.pshop.unit : g.unit;
@@ -226,7 +226,7 @@ function renderMe() {
 function renderReviews() {
   const g = S.guest; if (!g || !g.reviews || !g.reviews.length) return;
   $('reviews').classList.remove('hidden');
-  $('rv-sum').innerHTML = g.rating ? `★ ${String(g.rating).replace('.', ',')} <span class="mut" style="font-weight:400">· ${g.reviews_n} ${plural(g.reviews_n, 'оценка', 'оценки', 'оценок')}</span>` : '';
+  $('rv-sum').innerHTML = g.rating ? `★ ${String(g.rating).replace('.', ',')} <span class="mut" style="font-weight:400">· ${g.reviews_n} ${plural(g.reviews_n, 'отзыв', 'отзыва', 'отзывов')}</span>` : '';
   $('rv-grid').innerHTML = g.reviews.slice(0, 6).map(r => `<div class="cardx"><span class="rv-stars">${'★'.repeat(r.rating)}</span><span>«${esc(r.text)}»</span>
     <span class="mut2" style="font-size:13px">${esc(r.who)}${r.item ? ' · ' + esc(r.item) : ''}</span></div>`).join('');
 }
