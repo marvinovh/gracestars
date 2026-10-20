@@ -108,7 +108,7 @@ function renderPacks(full = true) {
     const price = info.old ? `<span class="pr disc">${money(info.price)} ₽</span><span class="old">${money(info.old)} ₽</span>` : `<span class="pr">${money(info.price)} ₽</span>`;
     return `<button type="button" class="pk${on ? ' on' : ''}" data-n="${n}" aria-pressed="${on}">${n === g.hit ? '<span class="hit">хит</span>' : ''}<span class="stars fl" style="animation-delay:${-i * 0.7}s">${stars}</span><b>${int(n)}</b>${price}${per}</button>`;
   });
-  const con = S.sel.kind === 'stars' && S.sel.custom;
+  const con = !!(S.sel.kind === 'stars' && S.sel.custom);   // строго true/false: classList.toggle(x, undefined) просто переключает класс туда-обратно
   const cp = con && S.custom ? S.customPrice[(S.token ? 'u' : 'g') + S.sel.n] : null;
   tiles.push(`<div class="pk custom${con ? ' on' : ''}" id="custom-tile">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>
