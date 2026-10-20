@@ -499,6 +499,7 @@ const App = {
       TabBar.refresh(); this.schedule();
       await firstP;
       setTimeout(() => this.prefetchAll(), 300);
+      offerSite(pg);
       return;
     }
     // браузер: десктопная админка со входом через бота
@@ -515,6 +516,51 @@ const App = {
     this.go('desk/Login', {}, { replace: true });
   },
 };
+
+/* зашли в мини-апп с компьютера — предлагаем продолжить на сайте (там удобнее на большом экране).
+   окно своё (UI.sheet), а не TG.showPopup: telegram для macOS/iOS открывает ссылку только после нажатия внутри
+   мини-аппа, нажатие на кнопку попапа telegram таким не считается. после «нет» (или закрытия окна) не спрашиваем 10 минут —
+   время отказа в CloudStorage telegram (общее для устройств клиента) и в localStorage (запасной) */
+const DESKTOP_PF = ['tdesktop', 'macos', 'unigram', 'weba', 'webk', 'web'];
+const SITE_OFFER_KEY = 'grace_site_offer_no_at', SITE_OFFER_PAUSE = 10 * 60 * 1000;
+const SITE_PAGE = { roulette: '#/roulette', plus: '#/plus', referrals: '#/refs', profile: '#/profile' };
+function siteOfferDeclinedAt() {
+  let local = 0;
+  try { local = Number(localStorage.getItem(SITE_OFFER_KEY)) || 0; } catch (e) { }
+  return new Promise(res => {
+    const cs = TG && TG.CloudStorage;
+    if (!cs || !TG.isVersionAtLeast || !TG.isVersionAtLeast('6.9')) { res(local); return; }
+    let done = false;
+    const fin = v => { if (done) return; done = true; res(Math.max(local, Number(v) || 0)); };
+    setTimeout(() => fin(0), 1500);   // облако не ответило — не ждём
+    try { cs.getItem(SITE_OFFER_KEY, (err, v) => fin(err ? 0 : v)); } catch (e) { fin(0); }
+  });
+}
+function siteOfferDecline() {
+  const now = String(Date.now());
+  try { localStorage.setItem(SITE_OFFER_KEY, now); } catch (e) { }
+  try { if (TG && TG.CloudStorage && TG.isVersionAtLeast && TG.isVersionAtLeast('6.9')) TG.CloudStorage.setItem(SITE_OFFER_KEY, now); } catch (e) { }
+}
+async function offerSite(page) {
+  const site = G.me && G.me.site_url;
+  if (!IN_TG || !site || !TG || DESKTOP_PF.indexOf(TG.platform) < 0) return;
+  if (Date.now() - await siteOfferDeclinedAt() < SITE_OFFER_PAUSE) return;
+  const url = site + '/' + (SITE_PAGE[page] || '');
+  const btn = 'height:54px;border-radius:27px;border:0;font-family:inherit;font-size:17px;font-weight:700;cursor:pointer';
+  const res = await UI.sheet({
+    title: 'продолжить на сайте?', text: 'на компьютере так удобнее',
+    html: `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <button type="button" data-no style="${btn};background:#221F26;color:#E7E2E9">нет</button>
+      <button type="button" data-yes style="${btn};background:linear-gradient(135deg, #FF8C27, #FCB825);color:#1A0E00;box-shadow:0 12px 30px rgba(255,140,39,0.4)">да</button>
+    </div>`,
+    onMount(bg, close) {
+      // ссылку открываем прямо в обработчике нажатия — иначе telegram может её не открыть
+      bg.querySelector('[data-yes]').addEventListener('click', () => { UI.haptic('light'); UI.open(url); close('yes'); });
+      bg.querySelector('[data-no]').addEventListener('click', () => { UI.haptic('light'); close('no'); });
+    },
+  });
+  if (res !== 'yes') siteOfferDecline();   // «нет», крестик или нажатие мимо окна
+}
 
 window.App = App;
 // кнопки браузера «назад/вперёд» на десктопе

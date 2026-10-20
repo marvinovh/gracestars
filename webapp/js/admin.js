@@ -185,6 +185,7 @@ class AdminFunnel extends Screen {
       nudges: d.nudges.map((x, i) => ({ name: nn[i], sent: F.int(x[0]), paid: F.int(x[1]) })),
       sources: d.sources.map(s => ({ src: s.src, came: F.int(s.came), bought: F.int(s.bought), pct: s.came ? Math.round(s.bought / s.came * 100) + '%' : '0%', rev: F.money0(s.rev) })),
       abShow: abLines.length > 0, abTitle: 'тест наценки новичков', abLines: abLines.map(t => ({ t })),
+      ...deviceRows(d.devices),
       nudgeBg: on ? GRAD : '#3A3540', nudgeKnob: on ? '22px' : '2px', nudgeAria: on ? 'true' : 'false',
       async toggleNudge() { UI.haptic('select'); d.nudges_on = !on; App.schedule(); try { const r = await api('/admin/funnel/nudges', { method: 'POST' }); d.nudges_on = r.nudges_on; App.schedule(); } catch (e) { UI.err(e); } },
     };

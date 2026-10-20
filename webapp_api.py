@@ -52,6 +52,9 @@ def init_tables():
     qc("CREATE TABLE IF NOT EXISTS site_sessions (token TEXT PRIMARY KEY, user_id INTEGER, created_at INTEGER, expires_at INTEGER, last_at INTEGER, ua TEXT)")
     qc("CREATE INDEX IF NOT EXISTS idx_site_sessions_user ON site_sessions (user_id)")
     qc("CREATE TABLE IF NOT EXISTS site_logins (nonce TEXT PRIMARY KEY, created_at INTEGER, ip TEXT, ua TEXT, user_id INTEGER, token TEXT, status TEXT)")
+    # с каких устройств и откуда заходят клиенты (статистика в воронке и сводке): строка на пару «устройство + откуда»
+    qc("CREATE TABLE IF NOT EXISTS user_devices (user_id INTEGER, device TEXT, app TEXT, first_at INTEGER, last_at INTEGER, PRIMARY KEY (user_id, device, app))")
+    qc("CREATE INDEX IF NOT EXISTS idx_user_devices_last ON user_devices (last_at)")
     cols = [r[1] for r in B.db_query("PRAGMA table_info(web_logins)", fetchall=True)]
     for c in ("ip", "ua"):
         if c not in cols:
@@ -125,6 +128,93 @@ def auth(request):
             return {"id": row[0], "username": (name or "").lstrip("@") or None, "first_name": name or "админ"}, True
     return None, False
 
+# ---------------------------------------------------------------- устройства
+
+DEVICE_LABELS = {"iphone": "iPhone", "ipad": "iPad", "android": "Android", "windows": "Windows",
+                 "macos": "macOS", "linux": "Linux", "other": "другое"}
+APP_LABELS = {"tg_mobile": "Telegram на телефоне", "tg_desktop": "Telegram на компьютере", "tg_web": "Telegram Web", "site": "сайт"}
+TG_MOBILE = {"ios", "android", "android_x"}
+TG_DESKTOP = {"tdesktop", "macos", "unigram"}
+TG_WEB = {"weba", "webk", "web"}
+_dev_seen: dict = {}   # (uid, устройство, откуда) -> когда записали; пишем в базу не чаще раза в 10 минут
+
+
+def detect_device(platform: str, ua: str) -> tuple[str, str]:
+    """(устройство, откуда) по платформе Telegram (для сайта — «site») и User-Agent"""
+    ua = (ua or "").lower()
+    if "ipad" in ua:
+        dev = "ipad"
+    elif "iphone" in ua or "ipod" in ua:
+        dev = "iphone"
+    elif "android" in ua:
+        dev = "android"
+    elif "windows" in ua:
+        dev = "windows"
+    elif "macintosh" in ua or "mac os x" in ua:
+        dev = "macos"
+    elif "linux" in ua or "x11" in ua or "cros" in ua:
+        dev = "linux"
+    else:
+        dev = "other"
+    # платформа telegram точнее user-agent: ipad в режиме «как на компьютере» представляется macintosh
+    if platform == "ios" and dev not in ("iphone", "ipad"):
+        dev = "ipad" if dev == "macos" else "iphone"
+    elif platform in ("android", "android_x"):
+        dev = "android"
+    elif platform == "macos":
+        dev = "macos"
+    elif platform == "unigram":
+        dev = "windows"
+    if platform == "site":
+        app = "site"
+    elif platform in TG_MOBILE:
+        app = "tg_mobile"
+    elif platform in TG_DESKTOP:
+        app = "tg_desktop"
+    elif platform in TG_WEB:
+        app = "tg_web"
+    else:
+        app = "tg_mobile" if dev in ("iphone", "ipad", "android") else "tg_desktop"
+    return dev, app
+
+
+def note_device(request, uid: int):
+    """мини-апп шлет платформу telegram в X-Tg-Platform, сайт — свой токен X-Site; веб-админку (X-Session) не считаем"""
+    if request.headers.get("X-Init-Data"):
+        platform = request.headers.get("X-Tg-Platform", "").strip().lower()[:16]
+        if not platform.replace("_", "").isalnum():
+            platform = ""
+    elif request.headers.get("X-Site"):
+        platform = "site"
+    else:
+        return
+    dev, app = detect_device(platform, request.headers.get("User-Agent", ""))
+    key, now = (uid, dev, app), int(time.time())
+    if now - _dev_seen.get(key, 0) < 600:
+        return
+    if len(_dev_seen) > 50000:
+        _dev_seen.clear()
+    _dev_seen[key] = now
+    qc("INSERT INTO user_devices (user_id, device, app, first_at, last_at) VALUES (?, ?, ?, ?, ?) "
+       "ON CONFLICT(user_id, device, app) DO UPDATE SET last_at = excluded.last_at", (uid, dev, app, now, now))
+
+
+def device_stats(since: int = 0, until: int | None = None) -> dict:
+    """сколько разных клиентов (без админов) заходило с каждого устройства и откуда за период (по последнему заходу)"""
+    cond, args = "last_at >= ? AND user_id NOT IN " + B.NOT_ADMIN, [since]
+    if until:
+        cond += " AND last_at < ?"
+        args.append(until)
+
+    def part(col, labels):
+        got = dict(qa(f"SELECT {col}, COUNT(DISTINCT user_id) FROM user_devices WHERE {cond} GROUP BY {col}", tuple(args)))
+        rows = [{"key": k, "label": lbl, "users": got[k]} for k, lbl in labels.items() if got.get(k)]
+        return sorted(rows, key=lambda r: r["users"], reverse=True)
+
+    seen = q1(f"SELECT COUNT(DISTINCT user_id) FROM user_devices WHERE {cond}", tuple(args))[0] or 0
+    return {"seen": seen, "devices": part("device", DEVICE_LABELS), "apps": part("app", APP_LABELS)}
+
+
 def need_user(handler):
     async def wrap(request):
         u, adm = auth(request)
@@ -134,6 +224,10 @@ def need_user(handler):
         request["via"] = "site" if request.headers.get("X-Site") else "miniapp"   # канал: заказы и воронка с сайта помечаются отдельно
         B.note_user_ip(int(u["id"]), client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
         B.sync_username(int(u["id"]), u.get("username"), u.get("first_name"))
+        try:
+            note_device(request, int(u["id"]))   # статистика устройств — не должна ломать запрос
+        except Exception:
+            logging.exception("note_device")
         if B.block_reason(int(u["id"])) is not None:
             return err("blocked", 403)
         # первый заход в мини-апп без /start — заводим пользователя так же, как бот
@@ -379,7 +473,8 @@ async def me(request):
     row = B.get_user(uid_of(request))
     role = B.role_of(uid_of(request)) if adm else None
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
-              perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME)
+              perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME,
+              site_url=SITE_URL)
 
 _hit_cache = {"ts": 0.0, "n": 500}
 
@@ -1471,7 +1566,8 @@ async def admin_summary(request):
         median24=B._percentile(dl24, 0.5) if dl24 else None,
         paused=B.fragment_paused(),
         period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups + B.plus_income(int(st), int(en))[1], "stars": turn[1],
-                "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS]},
+                "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS],
+                "devices": device_stats(int(st), int(en))},
         recent=recent, health=B.health_report(limit=5), days7=days7)
 
 
@@ -1569,7 +1665,7 @@ async def admin_funnel(request):
     since_ev = int(B._setting("events_since", 0) or 0)
     return ok(counts=[c[s] for s, _ in B.FUNNEL_STEPS], via=via, mid_missing=since < since_ev, repeat=repeat, sub_gate=sg, sub_pass=sp,
               nudges=[ns["cart"], ns["invoice"], ns["idle"]], sources=src, nudges_on=B._setting("funnel_nudges", "1") == "1",
-              ab_test=ab_test_payload())
+              ab_test=ab_test_payload(), devices=device_stats(since))
 
 def ab_test_payload() -> dict:
     ab = B.newbie_test_stats(7)

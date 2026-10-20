@@ -32,6 +32,14 @@ if (IN_TG && !TG) {   // скрипт telegram не загрузился — м�
 }
 const G = { me: null, session: null, cache: {} };
 
+/* статистика устройств: блоки «устройства» / «откуда заходят» (воронка мини-апп-админки и сводка десктопа) */
+function deviceRows(dv) {
+  const seen = (dv && dv.seen) || 0;
+  const rows = list => (list || []).map((r, i) => ({ label: r.label, n: F.int(r.users), pct: seen ? Math.round(r.users / seen * 100) + '%' : '',
+    w: Math.max(2, seen ? r.users / seen * 100 : 0).toFixed(1) + '%', d: (i * 0.06) + 's' }));
+  return { devs: rows(dv && dv.devices), apps: rows(dv && dv.apps), devSeen: F.int(seen), devShow: seen > 0, devNone: !seen };
+}
+
 /* ---------------- форматирование ---------------- */
 // строки теста наценки новичков (воронка десктопа и мини-аппа)
 function abTestLines(t) {
@@ -114,8 +122,11 @@ function lcTree(node) {
 async function api(path, opts) {
   opts = opts || {};
   const headers = { 'Content-Type': 'application/json' };
-  if (IN_TG) headers['X-Init-Data'] = INIT_DATA;
-  else if (G.session) headers['X-Session'] = G.session;
+  if (IN_TG) {
+    headers['X-Init-Data'] = INIT_DATA;
+    const pf = TG && TG.platform;   // ios / android / tdesktop / macos / weba… — сервер считает устройства (статистика в воронке)
+    if (pf) headers['X-Tg-Platform'] = pf;
+  } else if (G.session) headers['X-Session'] = G.session;
   let res;
   try {
     res = await fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
