@@ -675,7 +675,7 @@ async function init() {
   if (pg) route();
   // звезда — после всего остального, чтобы тяжелая библиотека не задерживала цены
   try {
-    const m = await import('/s/js/star3d.js?v=3');
+    const m = await import('/s/js/star3d.js?v=4');
     S.star = m.mountStar($('star3d'));
     $('star-fallback').classList.add('hidden');
   } catch (e) {
@@ -930,7 +930,7 @@ async function viewPlus() {
       <details class="qa"><summary>можно оплатить один раз, без привязки карты?</summary><p>да — снимите галочку «продлевать автоматически» перед оплатой: подписка будет на ${d.days} дней, карта не сохранится.</p></details>
     </div>
   </div>`;
-  import('/s/js/star3d.js?v=3').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
+  import('/s/js/star3d.js?v=4').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
   if ($('p-auto')) $('p-auto').onclick = async () => {
     try { await api('/api/plus/auto', { method: 'POST', body: { on: !d.auto } }); toast(d.auto ? 'автопродление отключено' : 'автопродление включено'); viewPlus(); } catch (e) { toast(e.message); }
   };

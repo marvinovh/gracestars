@@ -68,7 +68,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{o
 .star-box .spk{position:absolute}
 #star3d{position:absolute;inset:0;cursor:grab;touch-action:pan-y}
 #star3d:active{cursor:grabbing}
-#star3d canvas{display:block}
+#star3d canvas{display:block;width:100%!important;height:100%!important}
 .star-fallback{position:absolute;left:50%;top:50%;width:210px;height:210px;margin:-105px;filter:drop-shadow(0 18px 40px rgba(255,140,39,.6));animation:fl 4.5s ease-in-out infinite}
 
 .sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
@@ -416,7 +416,7 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 .gem-box{position:relative;height:300px}
 .gem-box .halo{position:absolute;left:50%;top:50%;width:380px;height:380px;margin:-190px;border-radius:50%;background:radial-gradient(circle,rgba(255,140,39,.4),rgba(255,140,39,0) 62%)}
 #gem3d{position:absolute;inset:0;cursor:grab}
-#gem3d canvas{display:block}
+#gem3d canvas{display:block;width:100%!important;height:100%!important}
 .perks6{grid-template-columns:repeat(3,minmax(0,1fr))}
 .cmp{display:flex;flex-direction:column}
 .cmp-h,.cmp-r{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:center;padding:12px 0}

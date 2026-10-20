@@ -50,15 +50,19 @@ export function mountStar(el, opt = {}) {
   const rim = new THREE.DirectionalLight(0xffb347, 3.0); rim.position.set(4, -2, -3); scene.add(rim);
   scene.add(new THREE.AmbientLight(0xff9b40, 0.35));
 
+  let lastW = 0, lastH = 0;
   function size() {
     const w = el.clientWidth, h = el.clientHeight;
-    if (!w || !h) return;
+    if (!w || !h || (w === lastW && h === lastH)) return;
+    lastW = w; lastH = h;
     renderer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
   size();
   window.addEventListener('resize', size);
+  // блок мог быть скрыт (открыт другой раздел сайта) — размер 0 или старый; пересчитываем, как только блок меняет размер или появляется
+  try { new ResizeObserver(() => { size(); go(); }).observe(el); } catch (_) {}
 
   let mx = 0, my = 0, tx = 0, ty = 0, drag = null, spin = 0, vel = 0, hop = 0, visible = true, raf = 0;
   window.addEventListener('pointermove', e => {
@@ -73,7 +77,7 @@ export function mountStar(el, opt = {}) {
   const clock = new THREE.Clock();
   function tick() {
     raf = 0;
-    if (!visible || document.hidden) return;
+    if (!visible || document.hidden || !el.clientWidth) return;
     if (!el.isConnected) { renderer.dispose(); return; }
     const t = clock.getElapsedTime();
     if (drag == null) { vel *= 0.95; spin += vel; }
