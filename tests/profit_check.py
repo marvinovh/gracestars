@@ -33,8 +33,11 @@ async def main():
     row = B.db_query("SELECT user_id, stars, cost_rub, reason FROM gift_costs", fetchall=True)
     check("записан расход: 15 ⭐ × 1,25 ₽ = 18,75 ₽", len(row) == 1 and row[0][1] == 15 and abs(row[0][2] - 18.75) < 0.01 and row[0][0] == U, str(row))
     p1 = B.net_profit(now - 5, now + 600)[2]
-    check("чистая прибыль НЕ изменилась от подарка (решение владельца)", abs(p0 - p1) < 0.001, f"{p0} → {p1}")
-    check("расходы на бонусы подарков не содержат", B.bonus_expense(now - 5, now + 600) == (0, 0) and abs(B.gift_expense(now - 5, now + 600) - 18.75) < 0.01)
+    check("чистая прибыль уменьшилась ровно на стоимость подарка (18,75 ₽)", abs((p0 - p1) - 18.75) < 0.01, f"{p0} → {p1}")
+    check("подарки вычитаются из прибыли (по умолчанию)", B.bonus_expense(now - 5, now + 600) == (0, 18.75) and abs(B.gift_expense(now - 5, now + 600) - 18.75) < 0.01)
+    B._set_setting("gifts_in_profit", "0")
+    check("выключатель: подарки не в прибыли", B.bonus_expense(now - 5, now + 600) == (0, 0))
+    B._set_setting("gifts_in_profit", "1")
     SENT["err"] = "Bad Request: user blocked"
     r = await B.send_telegram_gift(U, "gid", "тест", reason="")
     check("отказ telegram — расхода нет", r == "failed" and B.db_query("SELECT COUNT(*) FROM gift_costs", fetchone=True)[0] == 1)

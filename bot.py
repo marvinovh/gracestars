@@ -2831,6 +2831,13 @@ def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, 
 
 FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")   # зачисления на баланс, за которые никто не платил
 
+def gifts_in_profit() -> bool:
+    """подарки от бота вычитаются из чистой прибыли (решение владельца 21.10.2026; до этого, с 17.10, не вычитались). выключатель settings.gifts_in_profit = '0'"""
+    return _setting("gifts_in_profit", "1") != "0"
+
+def gift_in_profit(since: int = 0, until: int | None = None) -> float:
+    return gift_expense(since, until) if gifts_in_profit() else 0.0
+
 def gift_expense(since: int = 0, until: int | None = None) -> float:
     until = until if until is not None else 1 << 40
     return float(db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0] or 0)
@@ -2843,7 +2850,10 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     ref = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
     free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ?",
                     (*FREE_BALANCE_REASONS, since, until), fetchone=True)[0]
-    return ref, free   # подарки от бота в чистую прибыль НЕ входят (решение владельца, 17.10.2026): gift_expense() — только справочно
+    # подарки от бота (gift_costs: звезды × себестоимость звезды на момент отправки) — расход в момент отправки подарка, идут во вторую часть.
+    # пополнение звезд бота владельцем (free-выдачи) в прибыль не входит, поэтому двойного счета нет: деньги, потраченные на звезды для подарков, возвращаются
+    # из прибыли по мере отправки подарков, а не «из кармана»
+    return ref, free + gift_in_profit(since, until)
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
     try:
@@ -3784,8 +3794,11 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     L.append(f"чистая прибыль: <b>{_rub(profit)}</b>{_delta(profit, p_profit)}" + (f", маржа {profit / rev * 100:.1f}%" if rev else ""))
     if plus_n:
         L.append(f"grace plus: {plus_n} оплат · {_rub(plus_sum)} (уже в прибыли)")
-    if ref_exp > 0.005 or abs(free_exp) > 0.005:
-        L.append(f"на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(free_exp)}" if abs(free_exp) > 0.005 else ""))
+    gift_exp = gift_in_profit(start_ts, end_ts)
+    other_exp = free_exp - gift_exp
+    if ref_exp > 0.005 or abs(other_exp) > 0.005 or gift_exp > 0.005:
+        L.append(f"на бонусы (уже вычтено из прибыли): рефералам {_rub(ref_exp)}" + (f", прочие зачисления на баланс {_rub(other_exp)}" if abs(other_exp) > 0.005 else "")
+                 + (f", подарки бота {_rub(gift_exp)}" if gift_exp > 0.005 else ""))
     L.append(f"заказов: {n_tx} · средний чек {_rub(rev / n_tx if n_tx else 0)} · звёзд продано {stars}" + (f" · premium {prem_n}" if prem_n else ""))
     L.append(f"пополнения баланса: {top_n} на {_rub(top_sum)} · скидок отдано {d_n} на {_rub(d_sum)}")
     if days:
