@@ -333,6 +333,7 @@ async def main():
     nowi = int(time.time())
     for pid in ("hang-1", "paid-1", "err-1"):
         B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, 70, 50, '@x', 'stars', 'pending', ?, 0, ?, 0)", (pid, USER, nowi, USER), commit=True)
+    B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES ('late-1', ?, 70, 50, '@x', 'stars', 'pending', ?, 0, ?, 0)", (USER, int(time.time()) - 24 * 60, USER), commit=True)   # оплатят через 24 мин после счета (заказ #348)
     calls, done_orders = collections.Counter() if False else {}, []
     class _P: status = "succeeded"; captured_at = None
     async def _chk(pid):
@@ -349,6 +350,8 @@ async def main():
     check("оплаченный счет подхвачен за секунду, хотя соседний запрос висит", done_orders == ["paid-1"], str(done_orders))
     await asyncio.sleep(4.5)
     check("зависший запрос обрывается по пределу и повторяется, сбойный — тоже повторяется", calls.get("hang-1", 0) >= 2 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
+    await asyncio.sleep(12)
+    check("счет старше 15 минут (оплата через 24 мин, заказ #348) подхватывается без рестарта бота", "late-1" in done_orders, str(done_orders))
     check("сбои опроса пишутся в лог (раньше молчали)", "опрос оплат" in buf.getvalue(), buf.getvalue()[:120])
     task.cancel(); logging.getLogger().removeHandler(hnd); logging.disable(logging.CRITICAL)
 

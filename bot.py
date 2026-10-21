@@ -3457,7 +3457,7 @@ WATCH_CHECK_TIMEOUT = 12   # с: предел на один запрос ста�
 
 async def auto_payment_watcher_scheduler():
     """фоновая задача: проверяет счета в ЮKassa и автоматически выдает звезды без нажатия кнопки.
-    свежие счета (до 10 минут, юзер как раз платит) — каждые 1.5 с, более старые — реже, чтобы не нагружать api"""
+    свежие счета (до 10 минут, юзер как раз платит) — каждые 1.5 с, более старые — реже (до часа ~15 с, до 3 суток раз в минуту), чтобы не нагружать api"""
     global WATCH_WIDE
     cycle = 0
     sem = asyncio.Semaphore(6)
@@ -3487,12 +3487,15 @@ async def auto_payment_watcher_scheduler():
             now = int(time.time())
             recent_orders = db_query(
                 "SELECT id, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id, created_at FROM orders WHERE status = 'pending' AND created_at > ?",
-                (now - (3 * 86400 if WATCH_WIDE else 900),), fetchall=True
+                (now - 3 * 86400,), fetchall=True
             )
             for o in recent_orders:
                 if o[1] in payment_locks or o[1] in flying:
                     continue
-                if now - o[9] <= 600 or WATCH_WIDE or cycle % 5 == 0:
+                # чем старше счет, тем реже спрашиваем: до 10 мин — каждые 1,5 с, до 15 — ~7 с, до часа — ~15 с, до 3 суток — раз в минуту.
+                # раньше счета старше 15 минут не опрашивались вообще: оплата через 24 мин (заказ #348) ждала рестарта бота или кнопки «проверить»
+                age = now - o[9]
+                if age <= 600 or WATCH_WIDE or (age <= 900 and cycle % 5 == 0) or (age <= 3600 and cycle % 10 == 0) or cycle % 40 == 0:
                     flying.add(o[1])
                     asyncio.create_task(check(o))   # не ждем завершения: следующий проход через 1.5 с идет в любом случае
             WATCH_WIDE = False
