@@ -289,7 +289,7 @@ class DoneScreen extends Screen {
   }
   async sendText() {
     const rv = this.state.rv; if (!rv || rv.busy) return;
-    if (!rv.text.trim()) return UI.toast('напишите хотя бы пару слов', 'err');
+    if (!rv.text.trim()) { rv.phase = 'done'; rv.skipped = true; UI.haptic('success'); App.schedule(); return; }   // текст необязателен (оценка уже сохранена): пустое поле — просто «готово», а не требование «напишите пару слов»
     rv.busy = true; App.schedule();
     try { await api('/review/text', { body: { tx: rv.tx, text: rv.text } }); rv.phase = 'done'; UI.haptic('success'); }
     catch (e) { UI.err(e); }
@@ -310,7 +310,7 @@ class DoneScreen extends Screen {
       onRvText(e) { rv.text = e.target.value; },
       rvSkip() { rv.phase = 'done'; rv.skipped = true; App.schedule(); }, rvSend() { self.sendText(); },
       toSupport() { UI.haptic('select'); App.go('Support', {}); },
-      rvBtn: rv && rv.busy ? 'отправляем…' : 'отправить', rvOp: rv && rv.busy ? '0.6' : '1',
+      rvBtn: rv && rv.busy ? 'отправляем…' : (rv && rv.text.trim() ? 'отправить' : 'готово'), rvOp: rv && rv.busy ? '0.6' : '1',
       rvThanksText: rv && rv.skipped ? 'спасибо за оценку ' + '★'.repeat(rv.rating) + '!' : 'спасибо! отзыв сохранен',
       headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
       plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
