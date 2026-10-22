@@ -5,13 +5,13 @@ set -euo pipefail
 cd /root/grace
 
 notify() {   # сообщение в инфо-топик группы логов (токен и id берем из .env)
-  local BOT_TOKEN LOG_GROUP_ID TOPIC_MAIN
+  local BOT_TOKEN LOG_GROUP_ID TOPIC_INFO
   BOT_TOKEN=$(grep -E '^BOT_TOKEN=' .env | head -1 | cut -d= -f2- | tr -d "\"'")
   LOG_GROUP_ID=$(grep -E '^LOG_GROUP_ID=' .env | head -1 | cut -d= -f2- | tr -d "\"'")
-  TOPIC_MAIN=$(grep -E '^TOPIC_MAIN=' .env | head -1 | cut -d= -f2- | tr -d "\"'")
+  TOPIC_INFO=$(grep -E '^TOPIC_INFO=' .env | head -1 | cut -d= -f2- | tr -d "\"'")
   [ -n "${BOT_TOKEN:-}" ] && [ -n "${LOG_GROUP_ID:-}" ] || return 0
   curl -s -o /dev/null --max-time 10 "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-    --data-urlencode "chat_id=${LOG_GROUP_ID}" --data-urlencode "message_thread_id=${TOPIC_MAIN:-}" \
+    --data-urlencode "chat_id=${LOG_GROUP_ID}" --data-urlencode "message_thread_id=${TOPIC_INFO:-1706}" \
     --data-urlencode "parse_mode=HTML" --data-urlencode "text=$1" || true
 }
 

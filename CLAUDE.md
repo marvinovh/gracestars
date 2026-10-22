@@ -284,6 +284,7 @@
 - `drop_pending_updates=False`: апдейты, пришедшие пока бот лежал, обрабатываются (на `/start` отвечаем один раз на юзера).
 
 ## Окружение (`.env`, значения не хранить здесь)
+**Топики группы логов (22.10.2026):** `.env` `TOPIC_MAIN` (4) — в коде `TOPIC_REPORTS`, **только** дневной/месячный отчет и бэкап базы; в коде `TOPIC_MAIN` = `TOPIC_INFO` (по умолчанию 1706) — вся остальная админ-информация (и уведомления `deploy.sh`); `TOPIC_EVENTS` (1704) — логи событий: золотой час (старт и конец), головоломка (старт, решения), турнир крестиков-ноликов (старт, победы с картинкой, итог), цель недели. Новый лог события — в `TOPIC_EVENTS`, новый админ-алерт — в `TOPIC_MAIN`, в 4 ничего кроме отчетов.
 `BOT_TOKEN BOT_USERNAME YOO_SHOP_ID YOO_SECRET_KEY FRAGMENT_SEED ADMIN_IDS LOG_GROUP_ID WALLET_ADDRESS TOPIC_MAIN TOPIC_BUY TOPIC_ROULETTE TOPIC_UNPAID TOPIC_PROMO TOPIC_REF TOPIC_GIFT GIFT_BEAR_ID OFFER_URL POLICY_URL`.
 Опционально: `FRAGMENT_COOKIES` + `FRAGMENT_LOCAL_STORAGE` (KYC-режим, комиссия 0% — **сейчас заполнены**), `PLATEGA_MERCHANT_ID` + `PLATEGA_SECRET` (**заполнены 06.10.2026**; крипта работает, иностранная карта скрыта до `PLATEGA_CARD=1`), `TONCENTER_API_KEY` (**задан 12.10.2026**, тариф 10 запросов/с; без ключа лимит ~1 rps и прямая покупка упиралась в 429; новый ключ toncenter начинает работать через 1–2 минуты после создания — до этого отвечает 401 «API key does not exist»), `TG_API_ID/TG_API_HASH/TG_SESSION` (для Telethon, **не получены** — my.telegram.org выдаёт ERROR при создании приложения).
 

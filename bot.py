@@ -73,7 +73,11 @@ CHANNEL_URL = "https://t.me/grace_stars"
 ADMIN_IDS = [int(id.strip()) for id in os.getenv("ADMIN_IDS", "").split(",") if id.strip().isdigit()]
 LOG_GROUP_ID = os.getenv("LOG_GROUP_ID")
 
-TOPIC_MAIN = int(os.getenv("TOPIC_MAIN", 0)) or None
+# топики группы логов (владелец, 22.10.2026): отчеты — отдельно, события — отдельно, вся остальная админ-информация — в «инфо».
+# переменная TOPIC_MAIN в .env (4) теперь — топик только для отчетов; в коде TOPIC_MAIN = админ-инфо
+TOPIC_REPORTS = int(os.getenv("TOPIC_MAIN", 0)) or None          # 4 — только дневной/месячный отчет и бэкап базы
+TOPIC_MAIN = int(os.getenv("TOPIC_INFO", 1706)) or None           # 1706 — вся остальная админ-информация
+TOPIC_EVENTS = int(os.getenv("TOPIC_EVENTS", 1704)) or None       # 1704 — логи событий: золотой час, головоломка, турнир, цель недели
 TOPIC_BUY = int(os.getenv("TOPIC_BUY", 0)) or None
 TOPIC_ROULETTE = int(os.getenv("TOPIC_ROULETTE", 0)) or None
 TOPIC_UNPAID = int(os.getenv("TOPIC_UNPAID", 0)) or None
@@ -3772,7 +3776,7 @@ async def send_daily_report():
     fits = len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 1000
     ok = await send_db_backup(yesterday.strftime('%d.%m.%Y'), caption=text if fits else None)
     if not ok or not fits:
-        await log_to_group(text, TOPIC_MAIN)
+        await log_to_group(text, TOPIC_REPORTS)
 
 async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     """отчет за месяц [start_ts, end_ts): деньги, дни, клиенты, воронка, выдача, рефералы"""
@@ -3861,7 +3865,7 @@ async def send_monthly_report(next_run: datetime.datetime):
     except Exception as e:
         logging.error(f"build_monthly_report: {e}")
         return
-    await log_to_group(text, TOPIC_MAIN)
+    await log_to_group(text, TOPIC_REPORTS)
 
 def hours_suggest_calc() -> dict:
     """расписание наценки по часам из реальных покупок за 30 дней (мск, без админов): сглаживаем соседними часами, чтобы не гнаться за шумом;
@@ -6171,7 +6175,7 @@ async def send_db_backup(day_label: str, caption: str | None = None) -> bool:
         await asyncio.to_thread(_make_db_backup, path)
         doc = FSInputFile(path, filename=f"grace_db_{day_label}.db.gz")
         try:
-            await bot.send_document(LOG_GROUP_ID, doc, caption=caption, message_thread_id=TOPIC_MAIN)
+            await bot.send_document(LOG_GROUP_ID, doc, caption=caption, message_thread_id=TOPIC_REPORTS)
         except Exception:
             await bot.send_document(LOG_GROUP_ID, FSInputFile(path, filename=f"grace_db_{day_label}.db.gz"), caption=caption)
         return True
@@ -8329,7 +8333,7 @@ async def close_flash_sale(sid: int, by: int | None = None):
     _unit_price_cache["ts"] = 0.0
     st = flash_stats(row[:6] + (0,))
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(row[1])}» завершена</b>" + (f" (админом {by})" if by else "") +
-                       f"\nзаказов по акции: {st['orders']}, выручка {st['revenue']:.2f} руб., скидок отдано {st['discount_given']:.2f} руб.", TOPIC_MAIN)
+                       f"\nзаказов по акции: {st['orders']}, выручка {st['revenue']:.2f} руб., скидок отдано {st['discount_given']:.2f} руб.", TOPIC_EVENTS if row[1] == "золотой час" else TOPIC_MAIN)
 
 @dp.callback_query(F.data == "fl_new")
 async def fl_new(callback: types.CallbackQuery, state: FSMContext):
@@ -8492,7 +8496,7 @@ async def start_golden_hour(by: int | None = None) -> int | None:
     sid = db_query("SELECT MAX(id) FROM flash_sales", fetchone=True)[0]
     _unit_price_cache["ts"] = 0.0
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>золотой час</b>: скидка {GOLDEN_PCT:g}% всем до {_fmt_dt(ends)} мск"
-                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_EVENTS)
     asyncio.create_task(broadcast_flash(sid))
     return sid
 
@@ -8526,7 +8530,7 @@ async def team_reward_pass():
         return
     if not _setting("team_reached_" + week):
         _set_setting("team_reached_" + week, str(int(time.time())))
-        await log_to_group(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>цель сообщества недели достигнута</b>: {prog:,} ⭐ из {TEAM_GOAL_STARS:,}".replace(",", " "), TOPIC_MAIN)
+        await log_to_group(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>цель сообщества недели достигнута</b>: {prog:,} ⭐ из {TEAM_GOAL_STARS:,}".replace(",", " "), TOPIC_EVENTS)
     people = [u for (u,) in db_query("SELECT DISTINCT user_id FROM transactions WHERE created_at >= ? AND created_at < ? AND stars > 0 AND user_id NOT IN " + NOT_ADMIN, (a, b), fetchall=True) or []]
     for uid in people:
         if db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week, uid), fetchone=True):
@@ -8680,10 +8684,10 @@ async def ttt_finish(gid: int, eid: int, x: int, o: int, result: str, draws: int
                 f"{reason or 'собрал линию'}" + (f" · после {draws} ничьих" if draws else "") + "\n"
                 + (f"скидка: <b>{pct:g}%</b> на сутки" if new else "скидка: не выдана — у победителя уже была больше"))
         try:
-            await bot.send_photo(LOG_GROUP_ID, BufferedInputFile(ttt_board_png(board), filename="ttt.png"), caption=text, message_thread_id=TOPIC_MAIN)
+            await bot.send_photo(LOG_GROUP_ID, BufferedInputFile(ttt_board_png(board), filename="ttt.png"), caption=text, message_thread_id=TOPIC_EVENTS)
         except Exception as e:
             logging.warning(f"ttt log photo: {e}")
-            await log_to_group(text, TOPIC_MAIN)
+            await log_to_group(text, TOPIC_EVENTS)
 
 async def ttt_tick(gid: int):
     """таймаут хода (не успел за TTT_MOVE_SEC — поражение) и ход бота в тестовой партии"""
@@ -8834,7 +8838,7 @@ async def start_ttt(by: int | None = None, test_uid: int | None = None, admins: 
     ends = now + TTT_MIN * 60
     eid = db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, created_by) VALUES (?, ?, ?, ?)", (now, ends, TTT_PCT, by or 0))
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>турнир крестики-нолики</b>: скидка {TTT_PCT:g}% победителям до {_fmt_dt(ends)} мск"
-                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_EVENTS)
     asyncio.create_task(ttt_notify(eid, ends, TTT_PCT))
     return eid
 
@@ -8848,7 +8852,7 @@ async def ttt_close_ended():
         if not test_uid:
             games = db_query("SELECT COUNT(*) FROM ttt_games WHERE event_id = ?", (eid,), fetchone=True)[0]
             wins = db_query("SELECT COUNT(*) FROM ttt_prizes WHERE event_id = ?", (eid,), fetchone=True)[0]
-            await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> турнир крестики-нолики закончился: партий {games}, призов {wins}", TOPIC_MAIN)
+            await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> турнир крестики-нолики закончился: партий {games}, призов {wins}", TOPIC_EVENTS)
 
 def ttt_plan_today() -> dict:
     day = datetime.datetime.now(MSK).date().isoformat()
@@ -9081,7 +9085,7 @@ async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
     await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>головоломка решена</b>\n\n"
                        f"игрок: {user_tag(uid)}\nигра: {names.get(st['k'], st['k'])}\n"
                        f"ходов: {len(moves)} · время: {took}" + (" · с подсказкой" if meta[1] is not None else "") + "\n"
-                       + (f"скидка: <b>{pct:g}%</b> на сутки" if new else f"скидка: не выдана — уже была {final:g}%"), TOPIC_MAIN)
+                       + (f"скидка: <b>{pct:g}%</b> на сутки" if new else f"скидка: не выдана — уже была {final:g}%"), TOPIC_EVENTS)
     return True, (f"скидка {pct:g}% на сутки — применится к следующей покупке автоматически" if new else f"у вас уже есть скидка {final:g}% — она больше, оставляем её")
 
 async def start_puzzle(by: int | None = None) -> int | None:
@@ -9093,7 +9097,7 @@ async def start_puzzle(by: int | None = None) -> int | None:
     pct = max(pz_pct(k) for k in PZ_KINDS)   # «до N%» — в уведомлении
     eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img) VALUES (?, ?, ?, ?, ?, ?)", (now, ends, pct, by or 0, kind, img))
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b> (каждому своя): скидка до {pct:g}% тем, кто решит до {_fmt_dt(ends)} мск"
-                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_EVENTS)
     asyncio.create_task(puzzle_notify(eid, ends, kind, pct))
     return eid
 

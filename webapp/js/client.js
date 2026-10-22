@@ -529,6 +529,10 @@ const PZ_HINT = {
   rotate: 'каждая плитка повернута. нажмите на плитку — она повернется на 90°. соберите картинку как на образце.',
   lights: 'погасите все звёзды. нажатие переключает звезду и её соседей сверху, снизу, слева и справа.',
 };
+const PZ_TACTIC = {
+  slide: 'тактика: собирайте по порядку — сначала верхний ряд (1–4), потом второй. собранное больше не трогайте. два нижних ряда собирайте по столбцам слева направо: сначала 9 и 13, потом 10 и 14 и так далее.',
+  lights: 'тактика: идите по рядам сверху вниз — если звезда горит, нажмите клетку прямо под ней. ряд за рядом всё погаснет, кроме нижнего ряда. если там что-то осталось — нажмите 1–2 клетки в верхнем ряду и пройдите сверху вниз ещё раз.',
+};
 
 class PuzzleScreen extends Screen {
   constructor(p) { super(p); this.d = null; this.state = { board: null, spins: null, moves: [], won: false, winText: '', sending: false, nums: true, hint: null, hintBusy: false }; }
@@ -609,7 +613,7 @@ class PuzzleScreen extends Screen {
     const title = { slide: 'пятнашки', rotate: 'поворот плиток', lights: 'погасите звёзды' }[k];
     return {
       active, idle: !active, won: active && st.won, playing: active && !st.won, size, tiles, imgUrl: img,
-      wonImg: active && st.won && k !== 'lights', hasPreview: k !== 'lights', canNums: k === 'slide', hint: PZ_HINT[k],
+      wonImg: active && st.won && k !== 'lights', hasPreview: k !== 'lights', canNums: k === 'slide', hint: PZ_HINT[k], tactic: PZ_TACTIC[k] || '', hasTactic: !!PZ_TACTIC[k],
       sub: active ? (st.won ? 'готово!' : title + ' · решите, пока идёт таймер') : 'сейчас головоломки нет',
       idleTitle: d.active ? 'время вышло' : 'ждите следующую головоломку',
       left: mm + ':' + ss, moves: st.moves.length, pct: F.num(d.pct || 0),
