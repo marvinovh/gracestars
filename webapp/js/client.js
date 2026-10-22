@@ -447,7 +447,7 @@ class ProfileScreen extends Screen {
 }
 
 class ReferralsScreen extends Screen {
-  constructor(p) { super(p); this.state = { copied: false, busy: false }; }
+  constructor(p) { super(p); this.state = { copied: false, busy: false, edit: false }; }
   async load() { this.d = await api('/referrals'); }
   async saveSlug() {
     const el = document.querySelector('[data-slug-input]');
@@ -455,7 +455,7 @@ class ReferralsScreen extends Screen {
     if (!v) return UI.toast('введите имя для ссылки', 'err');
     if (this.state.busy) return;
     this.setState({ busy: true });
-    try { this.d = await api('/referrals/slug', { body: { slug: v } }); if (el) el.value = ''; UI.haptic('success'); UI.toast('ссылка сохранена'); }
+    try { this.d = await api('/referrals/slug', { body: { slug: v } }); if (el) el.value = ''; this.state.edit = false; UI.haptic('success'); UI.toast('ссылка сохранена — скопируйте её выше'); }
     catch (e) { UI.err(e); }
     this.setState({ busy: false });
   }
@@ -479,8 +479,11 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
-      plus: !!d.plus, noPlus: !d.plus, hasSlug: !!d.slug, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',
-      slugBtn: this.state.busy ? 'сохраняем…' : d.slug ? 'изменить ссылку' : 'сохранить ссылку', slugOp: this.state.busy ? '0.6' : '1',
+      plus: !!d.plus, noPlus: !d.plus, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
+      slugOpenText: d.slug ? 'Изменить имя в ссылке' : 'Своё имя в ссылке',
+      openSlug() { self.setState({ edit: true }); self.later(60, () => { const el = document.querySelector('[data-slug-input]'); if (el) { el.value = d.slug || ''; el.focus(); } }); },
+      closeSlug() { self.setState({ edit: false }); }, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',
+      slugBtn: this.state.busy ? 'сохраняем…' : 'Сохранить', slugOp: this.state.busy ? '0.6' : '1',
       saveSlug() { self.saveSlug(); }, toPlus() { App.go('Plus', {}, { tab: true }); },
       wdAvail: 'доступно ' + F.num(d.wd_avail) + ' ₽', wdUnit: d.wd_unit ? F.num(d.wd_unit) + ' ₽ за звезду' : 'цена обновляется',
       wdTo: d.username ? '@' + d.username : '@username',

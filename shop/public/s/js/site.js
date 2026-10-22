@@ -1031,7 +1031,7 @@ async function viewRefs() {
       <div>
         <h1>зовите друзей —<br><span class="grad-t">получайте ${d.first_pct}%</span></h1>
         <p class="lead">с первой покупки друга и ${d.next_pct}% со всех следующих. бонус приходит на баланс — им можно платить за звёзды и premium.${d.plus_boost ? ' <span style="color:var(--acc2)">ставка повышена благодаря grace plus.</span>' : ''}</p>
-        <div class="linkbox"><code id="rl">${esc(d.link)}</code><button class="btn2 acc" type="button" id="rl-c">скопировать</button></div>
+        <div class="linkbox"><code id="rl">${esc(d.link)}</code><button class="btn2 acc" type="button" id="rl-c" aria-label="скопировать ссылку" title="скопировать" style="padding:0;width:44px;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div>
         <div class="btns" style="margin-top:12px"><a class="btn2" target="_blank" rel="noopener" href="${share}"><svg width="16" height="16"><use href="#tgi"/></svg>отправить в Telegram</a></div>
       </div>
       <div class="ticket"><div class="ticket-in" style="padding:24px">

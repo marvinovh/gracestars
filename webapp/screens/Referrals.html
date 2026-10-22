@@ -37,10 +37,10 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="padding: 0 6px; font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700">Ваша ссылка</div>
 <div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 6px 6px 6px 16px; display: flex; align-items: center; gap: 10px">
 <span style="flex: 1; min-width: 0; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; color: #FFC46B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{linkShort}}</span>
-<button type="button" onClick="{{copy}}" style="flex: none; height: 44px; padding: 0 14px; border-radius: 15px; border: 0; background: {{copyBg}}; color: {{copyFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: background .2s">
-<template data-if="copied"><svg class="pop" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg></template>
-<template data-if="notCopied"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></template>
-{{copyText}}</button>
+<button type="button" onClick="{{copy}}" aria-label="копировать ссылку" title="копировать" style="flex: none; height: 44px; width: 44px; justify-content: center; padding: 0; border-radius: 15px; border: 0; background: {{copyBg}}; color: {{copyFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: background .2s">
+<template data-if="copied"><svg class="pop" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg></template>
+<template data-if="notCopied"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></template>
+</button>
 </div>
 <button type="button" onClick="{{share}}" data-fit-box style="padding: 0 16px; position: relative; overflow: hidden; height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 12px 30px rgba(255,140,39,0.4)">
 <span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 70px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55), rgba(255,255,255,0))"></span>
@@ -48,18 +48,20 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span data-fit style="position: relative; white-space: nowrap">Поделиться с другом</span></button>
 </div>
 
-<template data-if="plus"><div style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 14px; display: flex; flex-direction: column; gap: 10px">
-<div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700; flex: 1">Своя ссылка</span><span style="height: 22px; padding: 0 9px; border-radius: 11px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 11px; font-weight: 800; display: flex; align-items: center">Grace Plus</span></div>
-<template data-if="hasSlug"><div style="display: flex; align-items: center; gap: 8px; border-radius: 14px; background: rgba(255,140,39,0.08); border: 0.5px solid rgba(255,165,58,0.35); padding: 4px 4px 4px 12px">
-<span data-raw style="flex: 1; min-width: 0; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; color: #FFC46B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{linkShort}}</span>
-<button type="button" onClick="{{copy}}" style="flex: none; height: 38px; padding: 0 12px; border-radius: 11px; border: 0; background: {{copyBg}}; color: {{copyFg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer">{{copyText}}</button>
-</div></template>
+<template data-if="plus"><div style="flex: none; display: flex; flex-direction: column; gap: 10px">
+<template data-if="slugClosed"><button type="button" onClick="{{openSlug}}" style="flex: none; height: 44px; border-radius: 15px; border: 0.5px solid rgba(255,165,58,0.35); background: #141217; color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg>{{slugOpenText}}<span style="height: 20px; padding: 0 8px; border-radius: 10px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 10px; font-weight: 800; display: flex; align-items: center">Grace Plus</span></button></template>
+<template data-if="slugOpen"><div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 12px; display: flex; flex-direction: column; gap: 10px">
 <label style="display: flex; align-items: center; border-radius: 14px; background: #08070A; border: 0.5px solid rgba(255,255,255,0.1); padding: 0 12px; height: 46px; gap: 2px; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; cursor: text">
 <span data-raw style="color: #6F6A73; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0">{{slugPrefix}}</span>
-<input data-slug-input type="text" inputmode="latin" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="24" placeholder="{{slugPh}}" style="flex: 1 0 90px; min-width: 90px; height: 100%; border: 0; outline: 0; background: transparent; color: #FFC46B; font-family: inherit; font-size: 13px; padding: 0">
+<input data-slug-input type="text" inputmode="latin" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="24" placeholder="ваше_имя" style="flex: 1 0 90px; min-width: 90px; height: 100%; border: 0; outline: 0; background: transparent; color: #FFC46B; font-family: inherit; font-size: 13px; padding: 0">
 </label>
 <span style="font-size: 12px; color: #9A949E; line-height: 1.4">4–24 символа: латиница, цифры и «_». Старая ссылка продолжит работать.</span>
-<button type="button" onClick="{{saveSlug}}" style="height: 44px; border-radius: 14px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer; opacity: {{slugOp}}">{{slugBtn}}</button>
+<div style="display: flex; gap: 8px">
+<button type="button" onClick="{{closeSlug}}" style="flex: 1; height: 44px; border-radius: 14px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">Отмена</button>
+<button type="button" onClick="{{saveSlug}}" style="flex: 1.4; height: 44px; border-radius: 14px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{slugOp}}">{{slugBtn}}</button>
+</div>
+</div></template>
 </div></template>
 <template data-if="noPlus"><button type="button" onClick="{{toPlus}}" style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); padding: 14px; display: flex; align-items: center; gap: 12px; color: #FFFFFF; font-family: inherit; text-align: left; cursor: pointer">
 <span style="flex: none; width: 40px; height: 40px; border-radius: 13px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span>
