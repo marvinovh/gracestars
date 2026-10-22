@@ -613,6 +613,103 @@ class PuzzleScreen extends Screen {
   }
 }
 
+/* ---------------- турнир «крестики-нолики»: подбор соперника, ходы и итог — на сервере ---------------- */
+const TTT_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+
+class TttScreen extends Screen {
+  constructor(p) { super(p); this.d = null; this.state = { busy: false, tick: 0 }; this.lastDraws = 0; }
+  async load() {
+    this.d = await api('/ttt');
+    this.every(1000, () => this.poll());
+  }
+  async poll() {
+    if (!this.alive) return;
+    const d = this.d || {}, g = d.game, live = d.queue || (g && g.status === 'play');
+    this.state.tick++;
+    if (!live && this.state.tick % 3) { App.schedule(); return; }   // вне партии — раз в 3 с
+    try {
+      const nd = await api('/ttt');
+      const was = g && g.status, now = nd.game && nd.game.status;
+      if (nd.game && (!g || nd.game.id !== g.id) && d.queue) UI.haptic('success');   // соперник найден
+      if (was === 'play' && now && now !== 'play') UI.haptic(nd.game.result === 'win' ? 'success' : 'warning');
+      if (nd.game && nd.game.draws > this.lastDraws) { this.lastDraws = nd.game.draws; UI.toast('ничья — переигровка, знаки поменялись'); }
+      this.d = nd;
+    } catch (e) { }
+    App.schedule();
+  }
+  async join() {
+    if (this.state.busy) return;
+    this.state.busy = true; App.schedule();
+    try { this.d = await api('/ttt/join', { body: {} }); this.lastDraws = 0; UI.haptic('medium'); }
+    catch (e) { UI.err(e); }
+    this.state.busy = false; App.schedule();
+  }
+  async leave() { try { await api('/ttt/leave', { body: {} }); this.d = await api('/ttt'); } catch (e) { } App.schedule(); }
+  async move(i) {
+    const g = this.d && this.d.game;
+    if (!g || g.status !== 'play' || g.turn !== g.me || g.board[i] !== '.' || this.state.busy) return;
+    g.board = g.board.slice(0, i) + g.me + g.board.slice(i + 1); g.turn = g.me === 'x' ? 'o' : 'x';   // сразу рисуем, сервер подтвердит
+    UI.haptic('select'); App.schedule();
+    this.state.busy = true;
+    try { this.d = await api('/ttt/move', { body: { cell: i } }); }
+    catch (e) { UI.err(e); try { this.d = await api('/ttt'); } catch (_) { } }
+    this.state.busy = false; App.schedule();
+  }
+  renderVals() {
+    const self = this, d = this.d || {}, g = d.game, st = this.state;
+    const left = d.active ? Math.max(0, Math.floor(d.ends - Date.now() / 1000)) : 0;
+    const hhmm = d.ends ? F.time(d.ends).replace(/^.*?(\d\d:\d\d).*$/, '$1') : '';
+    const inGame = !!g && (g.status === 'play' || !d.queue);
+    const showGame = !!g && (g.status === 'play' || (g.result && !d.queue));
+    const lobby = !!d.active && d.verified && !d.queue && !showGame && !d.won;
+    let msgTitle = '', msgText = '';
+    if (!d.active) { msgTitle = 'турнир сейчас не идёт'; msgText = 'турниры начинаются в случайное время, обычно вечером — бот пришлёт уведомление. победителю — скидка на звёзды.'; }
+    else if (!d.verified) { msgTitle = 'турнир только для покупателей'; msgText = 'сделайте первую покупку — и в следующий турнир вас позовут.'; }
+    else if (d.won && !showGame) { msgTitle = 'вы уже выиграли!'; msgText = 'скидка получена — она применится к следующей покупке автоматически.'; }
+    const showMsg = !!msgTitle;
+    const size = Math.min(330, Math.max(240, (window.innerWidth || 360) - 48));
+    let winLine = [];
+    if (g) for (const L of TTT_LINES) if (g.board[L[0]] !== '.' && g.board[L[0]] === g.board[L[1]] && g.board[L[1]] === g.board[L[2]]) winLine = L;
+    const myTurn = g && g.status === 'play' && g.turn === g.me;
+    const cells = g ? g.board.split('').map((ch, i) => {
+      const hot = winLine.includes(i), free = ch === '.' && myTurn;
+      return { n: i + 1, x: ch === 'x', o: ch === 'o', cur: free ? 'pointer' : 'default',
+        bg: hot ? (g.result === 'win' ? 'rgba(50,215,75,0.18)' : 'rgba(255,105,97,0.16)') : free ? '#1A171E' : '#141217',
+        sh: hot ? 'inset 0 0 0 1.5px ' + (g.result === 'win' ? 'rgba(76,224,106,0.6)' : 'rgba(255,138,132,0.55)') : free ? 'inset 0 0 0 1px rgba(255,165,58,0.35)' : 'inset 0 0 0 1px rgba(255,255,255,0.06)',
+        tap() { self.move(i); } };
+    }) : [];
+    const mark = m => m === 'x' ? '✕' : '○';
+    const moveLeft = g ? Math.max(0, g.left - (st.tick % 1)) : 0;
+    const res = g && g.result;
+    const colors = ['#FF8C27', '#FCB825', '#FFC46B', '#FFFFFF', '#32D74B'];
+    return {
+      active: !!d.active, pct: F.num(d.pct || 0), moveSec: d.move_sec || 20, showMsg, msgTitle, msgText,
+      miniCells: ['x', 'o', '', '', 'x', 'o', 'o', '', 'x'].map(t => ({ t: t ? mark(t) : '', c: t === 'x' ? '#FFA53A' : '#9A949E' })),
+      sub: d.active ? (d.test ? 'тест · только для вас · до ' + hhmm : 'турнир до ' + hhmm + ' мск · осталось ' + Math.ceil(left / 60) + ' мин') : 'сейчас турнира нет',
+      lobby, lobbyNote: d.test ? 'тест: соперник — бот, скидка не начисляется' : 'соперник — случайный покупатель grace',
+      joinText: st.busy ? 'подключаем…' : 'найти соперника', joinOp: st.busy ? '0.6' : '1',
+      queue: !!d.active && d.queue && !(g && g.status === 'play'),
+      game: showGame, playing: !!g && g.status === 'play', size, cells, opp: g ? g.opp : '', draws: g ? g.draws : 0, drawNote: !!g && g.status === 'play' && g.draws > 0,
+      meMark: g ? mark(g.me) : '', opMark: g ? mark(g.me === 'x' ? 'o' : 'x') : '',
+      meBg: 'linear-gradient(135deg, #FF8C27, #FCB825)', meFg: '#1A0E00', opBg: '#221F26', opFg: '#E7E2E9',
+      turnText: myTurn ? 'ваш ход' : 'ход соперника…', turnColor: myTurn ? '#4CE06A' : '#9A949E',
+      moveLeft, moveW: g ? Math.max(0, Math.min(100, moveLeft / (d.move_sec || 20) * 100)) + '%' : '0%',
+      timeColor: moveLeft <= 5 ? '#FF8A84' : '#C9C3CC', barBg: myTurn ? (moveLeft <= 5 ? '#FF6961' : 'linear-gradient(90deg, #32D74B, #23A93A)') : '#4A4550',
+      result: !!res, isWin: res === 'win',
+      resTitle: res === 'win' ? 'победа!' : res === 'lose' ? 'поражение' : 'ничья',
+      resText: res === 'win' ? (d.test ? 'тест: в настоящем турнире здесь была бы скидка ' + F.num(d.pct) + '% на сутки' : 'скидка ' + F.num(d.pct) + '% на сутки — применится к следующей покупке автоматически')
+        : res === 'lose' ? 'не расстраивайтесь — пока идёт турнир, можно сыграть ещё' : 'три ничьи подряд — сыграйте с другим соперником',
+      resColor: res === 'win' ? '#4CE06A' : res === 'lose' ? '#FF8A84' : '#FFC46B',
+      resBg: res === 'win' ? 'linear-gradient(165deg, rgba(50,215,75,0.16), rgba(50,215,75,0.03) 70%)' : 'rgba(20,18,23,0.85)',
+      resBorder: res === 'win' ? 'rgba(50,215,75,0.45)' : 'rgba(255,255,255,0.1)',
+      canAgain: !!res && res !== 'win' && !!d.active && left > 0,
+      conf: res === 'win' ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
+      join() { self.join(); }, leave() { self.leave(); },
+      toBuy() { App.go('Main', {}, { tab: true }); }, back() { if (self.d && self.d.queue) self.leave(); App.back(); },
+    };
+  }
+}
+
 /* ---------------- рулетка ---------------- */
 const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'VPN LTE', 'пусто'];
 

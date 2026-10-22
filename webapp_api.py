@@ -839,6 +839,26 @@ async def puzzle_solve(request):
     okp, text = await B.puzzle_solve(uid_of(request), moves)
     return ok(msg=text) if okp else err(text)
 
+async def ttt_get(request):
+    return ok(**await B.ttt_state(uid_of(request)))
+
+async def ttt_join(request):
+    e = await B.ttt_join(uid_of(request))
+    return err(e) if e else ok(**await B.ttt_state(uid_of(request)))
+
+async def ttt_leave(request):
+    B.ttt_leave(uid_of(request))
+    return ok()
+
+async def ttt_move(request):
+    uid = uid_of(request)
+    st = await B.ttt_state(uid)
+    g = st.get("game")
+    if not g or g["status"] != "play":
+        return err("партия не идёт")
+    e = await B.ttt_apply(g["id"], uid, (await body(request)).get("cell"))
+    return err(e) if e else ok(**await B.ttt_state(uid))
+
 async def review_offer_api(request):
     return ok(tx=B.review_offer(uid_of(request)))
 
@@ -2718,6 +2738,10 @@ def make_app() -> web.Application:
     r.add_post("/api/order/{ref}/check", U(order_check))
     r.add_post("/api/promo", U(promo_apply))
     r.add_get("/api/puzzle", U(puzzle_get))
+    r.add_get("/api/ttt", U(ttt_get))
+    r.add_post("/api/ttt/join", U(ttt_join))
+    r.add_post("/api/ttt/leave", U(ttt_leave))
+    r.add_post("/api/ttt/move", U(ttt_move))
     r.add_post("/api/puzzle/solve", U(puzzle_solve))
     r.add_post("/api/site/order/{ref}/tg", U(site_order_tg))
     r.add_get("/api/profile", U(profile))

@@ -1,0 +1,85 @@
+<style>
+@keyframes tpl{0%,100%{opacity:.45;transform:scale(1)}50%{opacity:.85;transform:scale(1.08)}}
+@keyframes tring{0%{transform:scale(.6);opacity:.9}100%{transform:scale(2.2);opacity:0}}
+@keyframes tpop{0%{transform:scale(.3);opacity:0}70%{transform:scale(1.12);opacity:1}100%{transform:scale(1)}}
+@keyframes tdrop{0%{transform:translateY(-20px) rotate(0);opacity:1}100%{transform:translateY(560px) rotate(540deg);opacity:0}}
+.tpl{animation:tpl 5s ease-in-out infinite}
+.tring{animation:tring 1.8s ease-out infinite}
+.tpop{animation:tpop .28s cubic-bezier(.3,1.4,.5,1) both}
+.tdc{position:absolute;top:0;width:8px;height:12px;border-radius:2px;animation:tdrop 2.4s ease-in forwards}
+@media (prefers-reduced-motion:reduce){.tpl,.tring,.tpop,.tdc{animation:none}}
+</style>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow: hidden">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div class="tpl" style="position: absolute; left: 50%; top: 140px; width: 460px; height: 460px; margin-left: -230px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.24), rgba(255,140,39,0) 66%); pointer-events: none"></div>
+
+<div style="flex: none; position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 16px 8px">
+<button type="button" onClick="{{back}}" aria-label="назад" style="width: 40px; height: 40px; border-radius: 20px; border: 0; background: #221F26; color: #C9C3CC; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 20px; font-weight: 700; line-height: 1.2">крестики-нолики</span>
+<span style="font-size: 13px; color: #9A949E">{{sub}}</span>
+</div>
+<template data-if="active"><span style="height: 30px; padding: 0 12px; border-radius: 15px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; display: flex; align-items: center; font-size: 13px; font-weight: 800; flex: none">−{{pct}}%</span></template>
+</div>
+
+<div style="flex: 1; min-height: 0; position: relative; overflow-y: auto; padding: 8px 16px 30px; display: flex; flex-direction: column; align-items: center; gap: 16px">
+
+<template data-if="showMsg"><div style="margin: auto; max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center">
+<div style="width: 120px; height: 120px; border-radius: 30px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); display: grid; grid-template-columns: repeat(3, 1fr); padding: 14px; box-sizing: border-box; gap: 6px">
+<template data-for="miniCells" data-as="m"><span style="display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; color: {{m.c}}">{{m.t}}</span></template>
+</div>
+<span style="font-size: 18px; font-weight: 700">{{msgTitle}}</span>
+<span style="font-size: 14px; color: #9A949E; line-height: 1.5">{{msgText}}</span>
+</div></template>
+
+<template data-if="lobby"><div style="margin: auto; max-width: 360px; align-self: stretch; display: flex; flex-direction: column; gap: 14px">
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); padding: 18px; display: flex; flex-direction: column; gap: 10px">
+<span style="font-size: 18px; font-weight: 700">как играть</span>
+<span style="font-size: 14px; color: #C9C3CC; line-height: 1.5">сведём вас со случайным соперником. на ход — {{moveSec}} секунд, не успели — поражение. ничья — переигровка, крестики и нолики меняются. победа — скидка <b style="color: #FFC46B">{{pct}}%</b> на сутки.</span>
+<span style="font-size: 13px; color: #6F6A73">{{lobbyNote}}</span>
+</div>
+<button type="button" onClick="{{join}}" style="height: 58px; border-radius: 29px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 18px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 34px rgba(255,140,39,0.45); opacity: {{joinOp}}">{{joinText}}</button>
+</div></template>
+
+<template data-if="queue"><div style="margin: auto; display: flex; flex-direction: column; align-items: center; gap: 22px; text-align: center">
+<div style="position: relative; width: 120px; height: 120px">
+<span class="tring" style="position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(255,165,58,0.7)"></span>
+<span class="tring" style="position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(255,165,58,0.7); animation-delay: -0.9s"></span>
+<span style="position: absolute; inset: 22px; border-radius: 50%; background: linear-gradient(135deg, #FF8C27, #FCB825); display: flex; align-items: center; justify-content: center; color: #1A0E00; font-size: 30px; font-weight: 800">✕</span>
+</div>
+<span style="font-size: 18px; font-weight: 700">ищем соперника…</span>
+<span style="font-size: 14px; color: #9A949E; max-width: 300px; line-height: 1.5">как только кто-то из покупателей зайдёт в турнир, начнётся партия. не закрывайте экран.</span>
+<button type="button" onClick="{{leave}}" style="height: 40px; padding: 0 18px; border-radius: 20px; border: 0.5px solid rgba(255,255,255,0.12); background: #141217; color: #C9C3CC; font-family: inherit; font-size: 14px; cursor: pointer">выйти из очереди</button>
+</div></template>
+
+<template data-if="game">
+<div style="align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08)">
+<span style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700"><span style="width: 30px; height: 30px; border-radius: 15px; background: {{meBg}}; color: {{meFg}}; display: flex; align-items: center; justify-content: center; font-size: 15px; flex: none">{{meMark}}</span>вы</span>
+<span style="font-size: 13px; color: #6F6A73">против</span>
+<span style="flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 15px; font-weight: 700"><span data-raw style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{opp}}</span><span style="width: 30px; height: 30px; border-radius: 15px; background: {{opBg}}; color: {{opFg}}; display: flex; align-items: center; justify-content: center; font-size: 15px; flex: none">{{opMark}}</span></span>
+</div>
+<template data-if="playing"><div style="align-self: stretch; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 15px; font-weight: 700"><span style="color: {{turnColor}}">{{turnText}}</span><span style="color: {{timeColor}}; font-variant-numeric: tabular-nums">{{moveLeft}} с</span></div>
+<div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{moveW}}; border-radius: 3px; background: {{barBg}}; transition: width 1s linear"></div></div>
+</div></template>
+<div style="position: relative; width: {{size}}px; height: {{size}}px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px">
+<template data-for="cells" data-as="c">
+<button type="button" onClick="{{c.tap}}" aria-label="клетка {{c.n}}" style="border: 0; padding: 0; border-radius: 20px; background: {{c.bg}}; box-shadow: {{c.sh}}; cursor: {{c.cur}}; display: flex; align-items: center; justify-content: center; transition: background .2s, box-shadow .2s">
+<template data-if="c.x"><svg class="tpop" width="54%" height="54%" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="3.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></template>
+<template data-if="c.o"><svg class="tpop" width="56%" height="56%" viewBox="0 0 24 24" fill="none" stroke="#E7E2E9" stroke-width="3.2"><circle cx="12" cy="12" r="8"/></svg></template>
+</button>
+</template>
+</div>
+<template data-if="drawNote"><span style="font-size: 13px; color: #FFC46B">ничья №{{draws}} — переигровка, знаки поменялись</span></template>
+<template data-if="result"><div style="align-self: stretch; border-radius: 22px; background: {{resBg}}; border: 0.5px solid {{resBorder}}; padding: 16px; text-align: center; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 22px; font-weight: 800; color: {{resColor}}">{{resTitle}}</span>
+<span style="font-size: 14px; color: #E7E2E9; line-height: 1.45">{{resText}}</span>
+</div>
+<template data-if="canAgain"><button type="button" onClick="{{join}}" style="align-self: stretch; height: 56px; border-radius: 28px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 34px rgba(255,140,39,0.45)">сыграть ещё</button></template>
+<template data-if="isWin"><button type="button" onClick="{{toBuy}}" style="align-self: stretch; height: 56px; border-radius: 28px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 34px rgba(255,140,39,0.45)">купить звёзды со скидкой</button></template>
+</template>
+</template>
+
+<template data-if="isWin"><div style="position: absolute; inset: 0; pointer-events: none; overflow: hidden"><template data-for="conf" data-as="k"><span class="tdc" style="left: {{k.l}}; background: {{k.c}}; animation-delay: {{k.d}}"></span></template></div></template>
+</div>
+</div>

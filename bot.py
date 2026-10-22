@@ -612,6 +612,11 @@ def init_db():
         try: cursor.execute(f"ALTER TABLE puzzle_events ADD COLUMN {col}")
         except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ttt_games (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, x_uid INTEGER, o_uid INTEGER, board TEXT, turn TEXT, status TEXT, "
+                   "deadline INTEGER, draws INTEGER DEFAULT 0, created_at INTEGER, ended_at INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_ttt_games_ev ON ttt_games (event_id, status)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ttt_prizes (event_id INTEGER, user_id INTEGER, at INTEGER, granted INTEGER, PRIMARY KEY (event_id, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS team_rewards (week TEXT, user_id INTEGER, at INTEGER, PRIMARY KEY (week, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
@@ -3991,7 +3996,7 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
 PZ_TITLES = {"slide": "пятнашки 4×4", "rotate": "поворот плиток 4×4", "lights": "погасите звёзды 5×5"}
 
 def puzzle_test_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=PZ_TITLES[k], callback_data=f"pzt_{k}", icon_custom_emoji_id="5323479888852727676")] for k in PZ_KINDS])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"{PZ_TITLES[k]} · −{pz_pct(k):g}%", callback_data=f"pzt_{k}", icon_custom_emoji_id="5323479888852727676")] for k in PZ_KINDS])
 
 def puzzle_test_start(uid: int, kind: str) -> int:
     """тестовая головоломка для владельца: видна только ему, без рассылки и без скидки; прошлые его тесты закрываются"""
@@ -3999,7 +4004,7 @@ def puzzle_test_start(uid: int, kind: str) -> int:
     db_query("UPDATE puzzle_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, uid, now), commit=True)
     img = "puzzle2.jpg" if kind == "rotate" else random.choice(PZ_IMAGES)
     return db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img, test_uid) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (now, now + PUZZLE_MIN * 60, PUZZLE_PCT, uid, kind, img, uid))
+                     (now, now + PUZZLE_MIN * 60, pz_pct(kind), uid, kind, img, uid))
 
 @dp.message(Command("puzzle_test"))
 async def cmd_puzzle_test(message: types.Message):
@@ -4026,7 +4031,7 @@ async def cmd_puzzle(message: types.Message):
     eid = await start_puzzle(by=message.from_user.id)
     pp = puzzle_plan_today()
     when = datetime.datetime.fromtimestamp(pp["at"], MSK).strftime("%H:%M") if pp.get("at") else "сегодня не будет"
-    await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> головоломка запущена на " + f"{PUZZLE_MIN} мин., скидка {PUZZLE_PCT:g}%." if eid
+    await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> головоломка запущена на " + f"{PUZZLE_MIN} мин., скидка " + f"{(db_query('SELECT pct FROM puzzle_events WHERE id = ?', (eid,), fetchone=True) or [PUZZLE_PCT])[0]:g}%." if eid
                           else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> головоломка уже идет или продажи на паузе.") + f"\n\nслучайная по плану: {when}")
 
 @dp.message(Command("golden"))
@@ -7948,9 +7953,14 @@ CFG_FIELDS = {
     "GOLDEN_PCT": ("золотой час: скидка", float, 1, 50, 1, "%", "events"),
     "GOLDEN_MIN": ("золотой час: длительность", int, 5, 120, 1, "мин", "events"),
     "GOLDEN_CHANCE": ("золотой час: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
-    "PUZZLE_PCT": ("головоломка: скидка за сборку", float, 1, 50, 1, "%", "events"),
+    "PUZZLE_PCT_SLIDE": ("головоломка: скидка за пятнашки 4×4", float, 1, 50, 1, "%", "events"),
+    "PUZZLE_PCT_LIGHTS": ("головоломка: скидка за «погасите звёзды»", float, 1, 50, 1, "%", "events"),
+    "PUZZLE_PCT_ROTATE": ("головоломка: скидка за поворот плиток", float, 1, 50, 1, "%", "events"),
     "PUZZLE_MIN": ("головоломка: сколько минут на сборку", int, 3, 60, 1, "мин", "events"),
     "PUZZLE_CHANCE": ("головоломка: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
+    "TTT_PCT": ("крестики-нолики: скидка победителю", float, 1, 50, 1, "%", "events"),
+    "TTT_MIN": ("крестики-нолики: длительность турнира", int, 5, 60, 1, "мин", "events"),
+    "TTT_CHANCE": ("крестики-нолики: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
     "TEAM_GOAL_STARS": ("цель недели: звезд на всех", int, 500, 1000000, 1, "⭐", "events"),
     "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
@@ -7958,7 +7968,7 @@ CFG_FIELDS = {
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
     "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
 }
-CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час, головоломка, цель недели"}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час, головоломка, крестики-нолики, цель недели"}
 
 def _cfg_key(name: str) -> str:
     return "cfg_" + name
@@ -8375,15 +8385,20 @@ async def fl_go(callback: types.CallbackQuery, state: FSMContext):
     rows = [[InlineKeyboardButton(text="к акциям", callback_data="admin_flash", icon_custom_emoji_id="5323458882167676451")]]
     await render_screen(callback, flash_card_text(sid) + ("\n\n<i>уведомления рассылаются…</i>" if notify else ""), InlineKeyboardMarkup(inline_keyboard=rows))
 
+def flash_message(title: str, pct: float, ends: int) -> tuple[str, InlineKeyboardMarkup]:
+    """уведомление об акции (в т.ч. золотой час) — и превью для владельца"""
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")]])
+    text = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»: скидка {pct:g}%</b>\n\n"
+            f"действует до {datetime.datetime.fromtimestamp(ends, MSK).strftime('%d.%m %H:%M')} по москве. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
+    return text, kb
+
 async def broadcast_flash(sid: int):
     row = db_query("SELECT title, pct, segment, ends_at, starts_at FROM flash_sales WHERE id = ?", (sid,), fetchone=True)
     if not row:
         return
     title, pct, seg, ends, starts = row
     head = flash_plus_head(starts, ends)
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")]])
-    text = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»: скидка {pct:g}%</b>\n\n"
-            f"действует до {datetime.datetime.fromtimestamp(ends, MSK).strftime('%d.%m %H:%M')} по москве. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
+    text, kb = flash_message(title, pct, ends)
     sent = 0
     people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and user_in_segment(u, seg)]
     plus_first = [u for u in people if is_plus(u)]
@@ -8497,12 +8512,287 @@ async def team_reward_pass():
             pass
         await asyncio.sleep(0.05)
 
+# --- турнир «крестики-нолики» (22.10.2026): TTT_MIN минут, игроки сводятся случайно, победителю скидка TTT_PCT% на сутки.
+# играют только покупавшие (иначе скидку легко «выиграть» со второго аккаунта), аккаунты с одного ip друг на друга не попадают.
+# тестовое событие владельца (test_uid) видно только ему, соперник там — простой бот, скидка не начисляется
+TTT_PCT = 7.0
+TTT_MIN = 10
+TTT_CHANCE = 0.5
+TTT_WINDOW = (18, 22)
+TTT_MOVE_SEC = 20            # на ход 20 секунд, не успел — поражение
+TTT_QUEUE_ALIVE = 15         # ждущий соперника должен опрашивать сервер, иначе выпадает из очереди
+TTT_MAX_DRAWS = 3            # ничья — переигровка той же парой (крестики меняются), после трех ничьих — ничья
+TTT_BOT = 0                  # «игрок» бот в тестовом режиме
+TTT_LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
+_ttt_queue: dict = {}        # событие -> [(uid, когда последний раз спрашивал)] — очередь ждущих соперника
+
+def ttt_result(board: str) -> str | None:
+    """'x' / 'o' — победа, 'draw' — поле заполнено, None — игра идет"""
+    for a, b, c in TTT_LINES:
+        if board[a] != "." and board[a] == board[b] == board[c]:
+            return board[a]
+    return "draw" if "." not in board else None
+
+def ttt_active(uid: int | None = None):
+    now = int(time.time())
+    return db_query("SELECT id, ends_at, pct, test_uid FROM ttt_events WHERE starts_at <= ? AND ends_at > ? AND (test_uid IS NULL OR test_uid = ?) "
+                    "ORDER BY (test_uid IS NOT NULL) DESC, id DESC LIMIT 1", (now, now, uid if uid is not None else -1), fetchone=True)
+
+def ttt_verified(uid: int) -> bool:
+    r = db_query("SELECT orders_count FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    return bool(r and (r[0] or 0) > 0)
+
+def ttt_same_person(a: int, b: int) -> bool:
+    try:
+        return bool(db_query("SELECT 1 FROM user_ips x JOIN user_ips y ON x.iph = y.iph WHERE x.user_id = ? AND y.user_id = ? LIMIT 1", (a, b), fetchone=True))
+    except Exception:
+        return False
+
+def ttt_game_of(eid: int, uid: int):
+    return db_query("SELECT id, x_uid, o_uid, board, turn, status, deadline, draws FROM ttt_games WHERE event_id = ? AND (x_uid = ? OR o_uid = ?) ORDER BY id DESC LIMIT 1",
+                    (eid, uid, uid), fetchone=True)
+
+def ttt_new_game(eid: int, a: int, b: int) -> int:
+    x, o = (a, b) if random.random() < 0.5 else (b, a)
+    return db_insert("INSERT INTO ttt_games (event_id, x_uid, o_uid, board, turn, status, deadline, created_at) VALUES (?, ?, ?, '.........', 'x', 'play', ?, ?)",
+                     (eid, x, o, int(time.time()) + TTT_MOVE_SEC, int(time.time())))
+
+def ttt_bot_move(board: str, me: str) -> int:
+    """соперник в тесте: выигрывает, если может, мешает выиграть, иначе случайный ход"""
+    them = "o" if me == "x" else "x"
+    free = [i for i, c in enumerate(board) if c == "."]
+    for who in (me, them):
+        for i in free:
+            if ttt_result(board[:i] + who + board[i + 1:]) == who:
+                return i
+    return 4 if 4 in free and random.random() < 0.6 else random.choice(free)
+
+async def ttt_finish(gid: int, eid: int, x: int, o: int, result: str, draws: int, test: bool, reason: str = ""):
+    """итог партии. ничья — переигровка той же парой (крестики меняются), пока ничьих меньше TTT_MAX_DRAWS"""
+    now = int(time.time())
+    if result == "draw" and draws + 1 < TTT_MAX_DRAWS:
+        db_query("UPDATE ttt_games SET board = '.........', x_uid = ?, o_uid = ?, turn = 'x', deadline = ?, draws = draws + 1 WHERE id = ?",
+                 (o, x, now + TTT_MOVE_SEC, gid), commit=True)
+        return
+    db_query("UPDATE ttt_games SET status = ?, ended_at = ? WHERE id = ?", (result, now, gid), commit=True)
+    if result not in ("x", "o"):
+        return
+    win = x if result == "x" else o
+    if win == TTT_BOT or db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, win), fetchone=True):
+        return
+    pct = (db_query("SELECT pct FROM ttt_events WHERE id = ?", (eid,), fetchone=True) or [TTT_PCT])[0]
+    new = False
+    if not test:
+        final, new = grant_discount(win, pct, "крестики-нолики", ttl=86400)
+    db_query("INSERT OR IGNORE INTO ttt_prizes (event_id, user_id, at, granted) VALUES (?, ?, ?, ?)", (eid, win, now, int(new)), commit=True)
+    if not test:
+        lose = o if win == x else x
+        await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> крестики-нолики: пользователь {win} выиграл у {lose}"
+                           + (f" ({reason})" if reason else "") + (f" — скидка {pct:g}%" if new else " — уже была скидка больше, оставлена"), TOPIC_ROULETTE)
+
+async def ttt_tick(gid: int):
+    """таймаут хода (не успел за TTT_MOVE_SEC — поражение) и ход бота в тестовой партии"""
+    g = db_query("SELECT g.id, g.event_id, g.x_uid, g.o_uid, g.board, g.turn, g.status, g.deadline, g.draws, e.test_uid FROM ttt_games g JOIN ttt_events e ON e.id = g.event_id WHERE g.id = ?",
+                 (gid,), fetchone=True)
+    if not g or g[6] != "play":
+        return
+    gid, eid, x, o, board, turn, status, deadline, draws, test_uid = g
+    mover = x if turn == "x" else o
+    if mover == TTT_BOT:
+        i = ttt_bot_move(board, turn)
+        await ttt_apply(gid, TTT_BOT, i)
+        return
+    if time.time() > deadline:
+        await ttt_finish(gid, eid, x, o, "o" if turn == "x" else "x", draws, bool(test_uid), "соперник не успел сделать ход")
+
+async def ttt_apply(gid: int, uid: int, cell) -> str | None:
+    """ход игрока; None — принят, иначе текст ошибки"""
+    g = db_query("SELECT g.event_id, g.x_uid, g.o_uid, g.board, g.turn, g.status, g.deadline, g.draws, e.test_uid FROM ttt_games g JOIN ttt_events e ON e.id = g.event_id WHERE g.id = ?",
+                 (gid,), fetchone=True)
+    if not g or g[5] != "play":
+        return "партия уже закончилась"
+    eid, x, o, board, turn, status, deadline, draws, test_uid = g
+    if (x if turn == "x" else o) != uid:
+        return "сейчас ход соперника"
+    if not isinstance(cell, int) or isinstance(cell, bool) or not 0 <= cell <= 8 or board[cell] != ".":
+        return "сюда нельзя"
+    if uid != TTT_BOT and time.time() > deadline + 1:
+        await ttt_tick(gid)
+        return "время на ход вышло"
+    board = board[:cell] + turn + board[cell + 1:]
+    nxt = "o" if turn == "x" else "x"
+    db_query("UPDATE ttt_games SET board = ?, turn = ?, deadline = ? WHERE id = ? AND status = 'play'", (board, nxt, int(time.time()) + TTT_MOVE_SEC, gid), commit=True)
+    res = ttt_result(board)
+    if res:
+        await ttt_finish(gid, eid, x, o, res, draws, bool(test_uid))
+    return None
+
+async def ttt_join(uid: int) -> str | None:
+    """встать в очередь или сразу сесть играть; None — ок, иначе причина отказа"""
+    ev = ttt_active(uid)
+    if not ev:
+        return "турнир сейчас не идёт — ждите уведомления"
+    eid, ends, pct, test_uid = ev
+    if not test_uid and not ttt_verified(uid):
+        return "турнир только для наших покупателей — сделайте первую покупку, и в следующий раз вас позовут"
+    if db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True):
+        return "вы уже выиграли в этом турнире — приз получен"
+    g = ttt_game_of(eid, uid)
+    if g and g[5] == "play":
+        return None
+    if test_uid:   # тест владельца: соперник — бот
+        ttt_new_game(eid, uid, TTT_BOT)
+        return None
+    now = time.time()
+    q = [(u, t) for u, t in _ttt_queue.get(eid, []) if u != uid and now - t <= TTT_QUEUE_ALIVE]   # живые ждущие, кроме себя
+    for u, t in q:
+        g2 = ttt_game_of(eid, u)
+        if (g2 and g2[5] == "play") or ttt_same_person(uid, u):
+            continue
+        _ttt_queue[eid] = [(a, b) for a, b in q if a != u]
+        ttt_new_game(eid, uid, u)
+        return None
+    _ttt_queue[eid] = q + [(uid, now)]
+    return None
+
+def ttt_seen(eid: int, uid: int):
+    """ждущий опрашивает сервер — продлеваем его место в очереди"""
+    q = _ttt_queue.get(eid, [])
+    _ttt_queue[eid] = [(u, time.time() if u == uid else t) for u, t in q]
+
+def ttt_leave(uid: int):
+    for eid in list(_ttt_queue):
+        _ttt_queue[eid] = [(u, t) for u, t in _ttt_queue[eid] if u != uid]
+
+def ttt_mask(uid: int) -> str:
+    if uid == TTT_BOT:
+        return "бот grace"
+    r = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    n = str((r[0] if r else "") or "").lstrip("@")
+    if not n or not all(c.isalnum() or c == "_" for c in n):
+        return "соперник"
+    return "@" + (n[0] + "***" + n[-1] if len(n) > 2 else n[0] + "***")
+
+async def ttt_state(uid: int) -> dict:
+    """всё для экрана: событие, можно ли играть, очередь или партия"""
+    ev = ttt_active(uid)
+    if not ev:
+        return {"active": False}
+    eid, ends, pct, test_uid = ev
+    out = {"active": True, "ends": ends, "pct": pct, "test": bool(test_uid), "move_sec": TTT_MOVE_SEC,
+           "verified": bool(test_uid) or ttt_verified(uid),
+           "won": bool(db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True))}
+    g = ttt_game_of(eid, uid)
+    if g and g[5] == "play":
+        await ttt_tick(g[0])
+        g = ttt_game_of(eid, uid)
+    if g:
+        gid, x, o, board, turn, status, deadline, draws = g
+        me = "x" if x == uid else "o"
+        out["game"] = {"id": gid, "board": board, "me": me, "turn": turn, "status": status, "left": max(0, deadline - int(time.time())), "draws": draws,
+                       "opp": ttt_mask(o if me == "x" else x), "result": None if status == "play" else ("draw" if status == "draw" else ("win" if status == me else "lose"))}
+    out["queue"] = any(u == uid for u, _ in _ttt_queue.get(eid, []))
+    if out["queue"]:
+        ttt_seen(eid, uid)
+    return out
+
+def ttt_drop_message(ends: int, pct: float) -> tuple[str, InlineKeyboardMarkup]:
+    until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
+    text = (f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>турнир «крестики-нолики»!</b>\n\n"
+            f"до <b>{until}</b> по москве: заходите — сведём вас со случайным соперником. победа — скидка <b>{pct:g}%</b> на сутки. "
+            "турнир только для наших покупателей.")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("играть", "ttt", "start_menu", "5323561935612980423")]])
+    return text, kb
+
+async def ttt_notify(eid: int, ends: int, pct: float):
+    text, kb = ttt_drop_message(ends, pct)
+    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0 AND COALESCE(orders_count, 0) > 0", fetchall=True) if u not in ADMIN_IDS]
+    people.sort(key=lambda u: not is_plus(u))
+    sent = 0
+    for u in people:
+        if time.time() > ends - 90:
+            break
+        try:
+            await bot.send_message(u, text, reply_markup=kb); sent += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+    db_query("UPDATE ttt_events SET notified = ? WHERE id = ?", (sent, eid), commit=True)
+
+async def start_ttt(by: int | None = None, test_uid: int | None = None) -> int | None:
+    now = int(time.time())
+    if test_uid:   # тест владельца: только для него, соперник — бот, без рассылки и скидки
+        db_query("UPDATE ttt_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, test_uid, now), commit=True)
+        return db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, test_uid, created_by) VALUES (?, ?, ?, ?, ?)", (now, now + TTT_MIN * 60, TTT_PCT, test_uid, test_uid))
+    if ttt_active() or fragment_paused():
+        return None
+    ends = now + TTT_MIN * 60
+    eid = db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, created_by) VALUES (?, ?, ?, ?)", (now, ends, TTT_PCT, by or 0))
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>турнир крестики-нолики</b>: скидка {TTT_PCT:g}% победителям до {_fmt_dt(ends)} мск"
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+    asyncio.create_task(ttt_notify(eid, ends, TTT_PCT))
+    return eid
+
+async def ttt_close_ended():
+    """закончившиеся события: незавершенные партии — ничья, итог в инфо"""
+    now = int(time.time())
+    for eid, test_uid in db_query("SELECT id, test_uid FROM ttt_events WHERE ends_at <= ? AND COALESCE(closed, 0) = 0", (now,), fetchall=True) or []:
+        db_query("UPDATE ttt_games SET status = 'draw', ended_at = ? WHERE event_id = ? AND status = 'play'", (now, eid), commit=True)
+        _ttt_queue.pop(eid, None)
+        db_query("UPDATE ttt_events SET closed = 1 WHERE id = ?", (eid,), commit=True)
+        if not test_uid:
+            games = db_query("SELECT COUNT(*) FROM ttt_games WHERE event_id = ?", (eid,), fetchone=True)[0]
+            wins = db_query("SELECT COUNT(*) FROM ttt_prizes WHERE event_id = ?", (eid,), fetchone=True)[0]
+            await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> турнир крестики-нолики закончился: партий {games}, призов {wins}", TOPIC_MAIN)
+
+def ttt_plan_today() -> dict:
+    day = datetime.datetime.now(MSK).date().isoformat()
+    try:
+        plan = json.loads(_setting("ttt_plan") or "null")
+    except Exception:
+        plan = None
+    if not plan or plan.get("day") != day:
+        at = None
+        if random.random() < TTT_CHANCE:
+            a, b = TTT_WINDOW
+            start = datetime.datetime.combine(datetime.datetime.now(MSK).date(), datetime.time(0, 0), MSK)
+            at = int((start + datetime.timedelta(minutes=random.randint(a * 60, b * 60 - TTT_MIN))).timestamp())
+        plan = {"day": day, "at": at, "done": False}
+        _set_setting("ttt_plan", json.dumps(plan))
+    return plan
+
+@dp.message(Command("ttt"))
+async def cmd_ttt(message: types.Message):
+    """владелец: запустить турнир сейчас (рассылка покупателям)"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    eid = await start_ttt(by=message.from_user.id)
+    pl = ttt_plan_today()
+    when = datetime.datetime.fromtimestamp(pl["at"], MSK).strftime("%H:%M") if pl.get("at") else "сегодня не будет"
+    await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> турнир запущен на " + f"{TTT_MIN} мин., приз {TTT_PCT:g}%." if eid
+                          else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> турнир уже идет или продажи на паузе.") + f"\n\nслучайный по плану: {when}")
+
+@dp.message(Command("ttt_test"))
+async def cmd_ttt_test(message: types.Message):
+    """владелец: тестовый турнир только для себя — соперник бот, без рассылки и скидки"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await start_ttt(test_uid=message.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("играть с ботом", "ttt", "start_menu", "5323561935612980423")]])
+    await message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> тестовый турнир на {TTT_MIN} мин. — только для вас, соперник бот, скидка не начисляется.", reply_markup=kb)
+
 # --- срочная головоломка (22.10.2026): собрать картинку 3×3 из плиток за PUZZLE_MIN минут — скидка PUZZLE_PCT% на сутки ---
-PUZZLE_PCT = 5.0
+PUZZLE_PCT = 5.0            # запасное значение; скидка зависит от вида (владелец 22.10: «головоломки сложные»)
+PUZZLE_PCT_SLIDE = 15.0     # пятнашки 4×4
+PUZZLE_PCT_LIGHTS = 10.0    # погасите звёзды 5×5
+PUZZLE_PCT_ROTATE = 5.0     # поворот плиток 4×4
 PUZZLE_MIN = 10
 PUZZLE_CHANCE = 0.5
 PUZZLE_WINDOW = (11, 21)
 PZ_KINDS = ("slide", "rotate", "lights")   # пятнашки 4×4, поворот плиток 4×4, «погасите звёзды» 5×5 — на каждое событие случайный вид
+
+def pz_pct(kind: str) -> float:
+    return float({"slide": PUZZLE_PCT_SLIDE, "lights": PUZZLE_PCT_LIGHTS, "rotate": PUZZLE_PCT_ROTATE}.get(kind, PUZZLE_PCT))
 PZ_SIZE = {"slide": 4, "rotate": 4, "lights": 5}
 PZ_IMAGES = ("puzzle.jpg", "puzzle2.jpg")
 # поворот: крутятся только плитки с рисунком — однотонную плитку (фон, градиент, симметричная искра) не понять, как ставить.
@@ -8625,17 +8915,25 @@ async def start_puzzle(by: int | None = None) -> int | None:
     ends = now + PUZZLE_MIN * 60
     kind = random.choice(PZ_KINDS)
     img = "puzzle2.jpg" if kind == "rotate" else random.choice(PZ_IMAGES)
-    eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img) VALUES (?, ?, ?, ?, ?, ?)", (now, ends, PUZZLE_PCT, by or 0, kind, img))
-    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b> ({ {'slide': 'пятнашки 4×4', 'rotate': 'поворот плиток 4×4', 'lights': 'погасите звёзды 5×5'}[kind]}): скидка {PUZZLE_PCT:g}% тем, кто соберет до {_fmt_dt(ends)} мск"
+    pct = pz_pct(kind)
+    eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img) VALUES (?, ?, ?, ?, ?, ?)", (now, ends, pct, by or 0, kind, img))
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b> ({ {'slide': 'пятнашки 4×4', 'rotate': 'поворот плиток 4×4', 'lights': 'погасите звёзды 5×5'}[kind]}): скидка {pct:g}% тем, кто решит до {_fmt_dt(ends)} мск"
                        + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
-    asyncio.create_task(puzzle_notify(eid, ends))
+    asyncio.create_task(puzzle_notify(eid, ends, kind, pct))
     return eid
 
-async def puzzle_notify(eid: int, ends: int):
+PZ_DROP_NAMES = {"slide": "пятнашки", "rotate": "поворот плиток", "lights": "погасите звёзды"}
+
+def puzzle_drop_message(kind: str, ends: int, pct: float) -> tuple[str, InlineKeyboardMarkup]:
+    """уведомление о дропе головоломки (и превью для владельца — тот же текст)"""
     until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
-    text = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>срочная головоломка!</b>\n\n"
-            f"решите её до <b>{until}</b> по москве — и получите скидку <b>{PUZZLE_PCT:g}%</b> на сутки. времени мало!")
+    text = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>срочная головоломка: {PZ_DROP_NAMES.get(kind, 'головоломка')}!</b>\n\n"
+            f"решите её до <b>{until}</b> по москве — и получите скидку <b>{pct:g}%</b> на сутки. времени мало!")
     kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("решить головоломку", "puzzle", "start_menu", "5323479888852727676")]])
+    return text, kb
+
+async def puzzle_notify(eid: int, ends: int, kind: str = "slide", pct: float | None = None):
+    text, kb = puzzle_drop_message(kind, ends, pct if pct is not None else pz_pct(kind))
     people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS]
     people.sort(key=lambda u: not is_plus(u))   # grace plus — первыми
     sent = 0
@@ -8682,6 +8980,15 @@ async def golden_team_scheduler():
                     _set_setting("golden_plan", json.dumps(plan))
                     if now - plan["at"] <= 600:   # после долгого простоя прошедшее не запускаем
                         await start_golden_hour()
+            if _setting("ttt_on", "1") != "0":
+                tp = ttt_plan_today()
+                now = int(time.time())
+                if tp["at"] and not tp["done"] and now >= tp["at"]:
+                    tp["done"] = True
+                    _set_setting("ttt_plan", json.dumps(tp))
+                    if now - tp["at"] <= 600:
+                        await start_ttt()
+            await ttt_close_ended()
             if _setting("puzzle_on", "1") != "0":
                 pp = puzzle_plan_today()
                 now = int(time.time())
