@@ -679,7 +679,7 @@ class TttScreen extends Screen {
     const hhmm = d.ends ? F.time(d.ends).replace(/^.*?(\d\d:\d\d).*$/, '$1') : '';
     const inGame = !!g && (g.status === 'play' || !d.queue);
     const showGame = !!g && (g.status === 'play' || (g.result && !d.queue));
-    const lobby = !!d.active && d.verified && !d.queue && !showGame && !d.won;
+    const lobby = !!d.active && !d.over && d.verified && !d.queue && !showGame && !d.won;
     let msgTitle = '', msgText = '';
     if (!d.active) { msgTitle = 'турнир сейчас не идёт'; msgText = 'турниры начинаются в случайное время, обычно вечером — бот пришлёт уведомление. победителю — скидка на звёзды.'; }
     else if (!d.verified) { msgTitle = 'турнир только для покупателей'; msgText = 'сделайте первую покупку — и в следующий турнир вас позовут.'; }
@@ -703,7 +703,7 @@ class TttScreen extends Screen {
     return {
       active: !!d.active, pct: F.num(d.pct || 0), moveSec: d.move_sec || 20, showMsg, msgTitle, msgText,
       miniCells: ['x', 'o', '', '', 'x', 'o', 'o', '', 'x'].map(t => ({ t: t ? mark(t) : '', c: t === 'x' ? '#FFA53A' : '#9A949E' })),
-      sub: d.active ? (d.admins ? 'тест для админов · до ' + hhmm : d.test ? 'тест · только для вас · до ' + hhmm : 'турнир до ' + hhmm + ' мск · осталось ' + Math.ceil(left / 60) + ' мин') : 'сейчас турнира нет',
+      sub: d.over ? (g && g.status === 'play' ? 'турнир закончился · доигрываем партию' : 'турнир закончился') : d.active ? (d.admins ? 'тест для админов · до ' + hhmm : d.test ? 'тест · только для вас · до ' + hhmm : 'турнир до ' + hhmm + ' мск · осталось ' + Math.ceil(left / 60) + ' мин') : 'сейчас турнира нет',
       lobby, lobbyNote: d.admins ? 'тест для админов: соперник — другой админ, скидка не начисляется' : d.test ? 'тест: соперник — бот, скидка не начисляется' : 'соперник — случайный игрок grace',
       joinText: st.busy ? 'подключаем…' : 'найти соперника', joinOp: st.busy ? '0.6' : '1',
       queue: !!d.active && d.queue && !(g && g.status === 'play'),
@@ -716,11 +716,11 @@ class TttScreen extends Screen {
       result: !!res, isWin: res === 'win',
       resTitle: res === 'win' ? 'победа!' : res === 'lose' ? 'поражение' : 'ничья',
       resText: res === 'win' ? (d.test ? 'тест: в настоящем турнире здесь была бы скидка ' + F.num(d.pct) + '% на сутки' : 'скидка ' + F.num(d.pct) + '% на сутки — применится к следующей покупке автоматически')
-        : res === 'lose' ? 'не расстраивайтесь — пока идёт турнир, можно сыграть ещё' : 'три ничьи подряд — сыграйте с другим соперником',
+        : res === 'lose' ? (d.over ? 'турнир закончился — следующий завтра вечером' : 'не расстраивайтесь — пока идёт турнир, можно сыграть ещё') : 'три ничьи подряд — сыграйте с другим соперником',
       resColor: res === 'win' ? '#4CE06A' : res === 'lose' ? '#FF8A84' : '#FFC46B',
       resBg: res === 'win' ? 'linear-gradient(165deg, rgba(50,215,75,0.16), rgba(50,215,75,0.03) 70%)' : 'rgba(20,18,23,0.85)',
       resBorder: res === 'win' ? 'rgba(50,215,75,0.45)' : 'rgba(255,255,255,0.1)',
-      canAgain: !!res && res !== 'win' && !!d.active && left > 0,
+      canAgain: !!res && res !== 'win' && !!d.active && !d.over && left > 0,
       conf: res === 'win' ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
       join() { self.join(); }, leave() { self.leave(); },
       toBuy() { App.go('Main', {}, { tab: true }); }, back() { if (self.d && self.d.queue) self.leave(); App.back(); },

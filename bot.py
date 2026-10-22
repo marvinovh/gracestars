@@ -783,7 +783,7 @@ def discount_log_line(paid_rub: float, pct, src) -> str:
     """строка про примененную скидку для лога покупки; пустая, если скидки не было"""
     if not pct:
         return ""
-    return f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'источник неизвестен'))})"
+    return f"\n\n<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> применена скидка: <b>{pct:g}%</b> ({html.escape(str(src or 'старая скидка без отметки источника'))})"
 
 def grant_discount(user_id: int, pct: float, src: str = "рулетка", ttl: int | None = None):
     """выдает скидку на DISCOUNT_TTL_DAYS дней, но не затирает уже действующую большую; возвращает (итоговая скидка, выдана ли новая)"""
@@ -4384,6 +4384,19 @@ def take_trust_coupon(user_id: int) -> str | None:
         return None
     db_query("UPDATE trust_coupons SET user_id = ?, used_at = ? WHERE code = ? AND user_id IS NULL", (user_id, int(time.time()), row[0]), commit=True)
     return row[0]
+
+def discount_src_backfill():
+    """разово (22.10.2026): у старых скидок без источника (рулетка до 07.10, когда источник ещё не писался) проставить его —
+    иначе в логе продажи «источник неизвестен». рулетка — если в её истории есть скидка того же размера, иначе «старая скидка»"""
+    if _setting("discount_src_backfilled") == "1":
+        return
+    n = 0
+    for uid, pct in db_query("SELECT user_id, discount FROM users WHERE discount > 0 AND COALESCE(discount_src, '') = ''", fetchall=True) or []:
+        hit = db_query("SELECT 1 FROM roulette_history WHERE user_id = ? AND prize_type = 'discount' AND prize_val = ? LIMIT 1", (uid, int(pct)), fetchone=True)
+        db_query("UPDATE users SET discount_src = ? WHERE user_id = ?", ("рулетка" if hit else "старая скидка", uid), commit=True)
+        n += 1
+    _set_setting("discount_src_backfilled", "1")
+    logging.info(f"discount_src_backfill: {n}")
 
 def roulette_add_trust():
     """один раз: приз «−5% в trust market» в сохраненные шансы (3% — из «пусто»)"""
@@ -8550,7 +8563,8 @@ async def team_reward_pass():
 # играют только покупавшие (иначе скидку легко «выиграть» со второго аккаунта), аккаунты с одного ip друг на друга не попадают.
 # тестовое событие владельца (test_uid) видно только ему, соперник там — простой бот, скидка не начисляется
 TTT_PCT = 5.0                # владелец 22.10: 5% за победу
-TTT_MIN = 10
+TTT_MIN = 30
+TTT_OVERTIME = 600   # после конца турнира начатые партии доигрываются, но не дольше 10 минут (потом — ничья)
 TTT_CHANCE = 1.0             # раз в день
 TTT_WINDOW = (20, 21)        # прайм-тайм: в 20:00 мск активных клиентов ~120 против 50–70 в другие часы (данные за 30 дней, 22.10)
 TTT_MOVE_SEC = 20            # на ход 20 секунд, не успел — поражение
@@ -8596,6 +8610,14 @@ def ttt_active(uid: int | None = None):
     return db_query("SELECT id, ends_at, pct, test_uid FROM ttt_events WHERE starts_at <= ? AND ends_at > ? "
                     "AND (test_uid IS NULL OR test_uid = ? OR (test_uid = -1 AND ? = 1)) ORDER BY id DESC LIMIT 1",   # видимый человеку — самый свежий
                     (now, now, uid if uid is not None else -2, staff), fetchone=True)
+
+def ttt_overtime(uid: int):
+    """турнир закончился, а партия человека еще идет (или закончилась уже после конца турнира — показать итог):
+    (game_id, event_id, ends_at, pct, test_uid) или None"""
+    now = int(time.time())
+    return db_query("SELECT g.id, g.event_id, e.ends_at, e.pct, e.test_uid FROM ttt_games g JOIN ttt_events e ON e.id = g.event_id "
+                    "WHERE (g.x_uid = ? OR g.o_uid = ?) AND e.ends_at <= ? AND e.ends_at > ? AND (g.status = 'play' OR g.ended_at >= e.ends_at) "
+                    "ORDER BY g.id DESC LIMIT 1", (uid, uid, now, now - TTT_OVERTIME), fetchone=True)
 
 def ttt_verified(uid: int) -> bool:
     r = db_query("SELECT orders_count FROM users WHERE user_id = ?", (uid,), fetchone=True)
@@ -8773,11 +8795,14 @@ def ttt_mask(uid: int) -> str:
 
 async def ttt_state(uid: int) -> dict:
     """всё для экрана: событие, можно ли играть, очередь или партия"""
-    ev = ttt_active(uid)
+    ev, over = ttt_active(uid), False
     if not ev:
-        return {"active": False}
+        ot = ttt_overtime(uid)   # турнир кончился, но партия доигрывается
+        if not ot:
+            return {"active": False}
+        ev, over = ot[1:], True
     eid, ends, pct, test_uid = ev
-    out = {"active": True, "ends": ends, "pct": pct, "test": bool(test_uid), "admins": test_uid == TTT_ADMINS, "move_sec": TTT_MOVE_SEC,
+    out = {"active": True, "over": over, "ends": ends, "pct": pct, "test": bool(test_uid), "admins": test_uid == TTT_ADMINS, "move_sec": TTT_MOVE_SEC,
            "verified": True,
            "won": bool(db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True))}
     g = ttt_game_of(eid, uid)
@@ -8789,7 +8814,7 @@ async def ttt_state(uid: int) -> dict:
         me = "x" if x == uid else "o"
         out["game"] = {"id": gid, "board": board, "me": me, "turn": turn, "status": status, "left": max(0, deadline - int(time.time())), "draws": draws,
                        "opp": ttt_mask(o if me == "x" else x), "result": None if status == "play" else ("draw" if status == "draw" else ("win" if status == me else "lose"))}
-    out["queue"] = any(u == uid for u, _ in _ttt_queue.get(eid, []))
+    out["queue"] = not over and any(u == uid for u, _ in _ttt_queue.get(eid, []))
     if out["queue"]:
         ttt_seen(eid, uid)
     return out
@@ -8800,21 +8825,39 @@ def ttt_drop_message(ends: int, pct: float) -> tuple[str, InlineKeyboardMarkup]:
     kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("играть", "ttt", "start_menu", "5323561935612980423")], ev_mute_row()])
     return text, kb
 
-async def ttt_notify(eid: int, ends: int, pct: float):
-    text, kb = ttt_drop_message(ends, pct)
+async def event_broadcast(table: str, eid: int, ends: int, text: str, kb, what: str):
+    """уведомление о событии: всем, кто не заблокирован и не отписался от событий, включая админов (владелец, 22.10.2026),
+    grace plus — первыми. итог (дошло / заблокировали бота / ошибки) — в лог событий"""
     muted = events_muted_ids()
-    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and u not in muted]   # всем, кроме отписавшихся (владелец, 22.10)
-    people.sort(key=lambda u: not is_plus(u))
-    sent = 0
-    for u in people:
+    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in muted]
+    for a in ADMIN_IDS:
+        if a not in people and a not in muted:
+            people.append(a)
+    people.sort(key=lambda u: (u not in ADMIN_IDS, not is_plus(u)))   # админы и plus — первыми
+    sent = gone = fail = 0
+    errs = {}
+    for uid in people:
         if time.time() > ends - 90:
             break
         try:
-            await bot.send_message(u, text, reply_markup=kb); sent += 1
-        except Exception:
-            pass
+            await bot.send_message(uid, text, reply_markup=kb); sent += 1
+        except TelegramForbiddenError:
+            gone += 1   # заблокировал бота / удалил аккаунт
+        except Exception as e:
+            fail += 1
+            k = str(e)[:60]
+            errs[k] = errs.get(k, 0) + 1
         await asyncio.sleep(0.05)
-    db_query("UPDATE ttt_events SET notified = ? WHERE id = ?", (sent, eid), commit=True)
+    db_query(f"UPDATE {table} SET notified = ? WHERE id = ?", (sent, eid), commit=True)
+    left = len(people) - sent - gone - fail
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> уведомление «{what}»: дошло <b>{sent}</b> из {len(people)}"
+                       f"\nзаблокировали бота: {gone} · ошибки: {fail} · отписались от событий: {len(muted)}"
+                       + (f" · не успели до конца события: {left}" if left else "")
+                       + ("".join(f"\n— {html.escape(k)}: {n}" for k, n in sorted(errs.items(), key=lambda x: -x[1])[:3])), TOPIC_EVENTS)
+
+async def ttt_notify(eid: int, ends: int, pct: float):
+    text, kb = ttt_drop_message(ends, pct)
+    await event_broadcast("ttt_events", eid, ends, text, kb, "турнир крестики-нолики")
 
 async def start_ttt(by: int | None = None, test_uid: int | None = None, admins: bool = False) -> int | None:
     now = int(time.time())
@@ -8843,11 +8886,16 @@ async def start_ttt(by: int | None = None, test_uid: int | None = None, admins: 
     return eid
 
 async def ttt_close_ended():
-    """закончившиеся события: незавершенные партии — ничья, итог в инфо"""
+    """закончившиеся события: новых партий нет, начатые доигрываются (владелец, 22.10.2026) — таймауты ходов досчитываем здесь,
+    если игроки закрыли экран; через TTT_OVERTIME после конца оставшиеся партии — ничья. итог в лог, когда доиграны все"""
     now = int(time.time())
-    for eid, test_uid in db_query("SELECT id, test_uid FROM ttt_events WHERE ends_at <= ? AND COALESCE(closed, 0) = 0", (now,), fetchall=True) or []:
-        db_query("UPDATE ttt_games SET status = 'draw', ended_at = ? WHERE event_id = ? AND status = 'play'", (now, eid), commit=True)
+    for eid, test_uid, ends in db_query("SELECT id, test_uid, ends_at FROM ttt_events WHERE ends_at <= ? AND COALESCE(closed, 0) = 0", (now,), fetchall=True) or []:
         _ttt_queue.pop(eid, None)
+        for (gid,) in db_query("SELECT id FROM ttt_games WHERE event_id = ? AND status = 'play'", (eid,), fetchall=True) or []:
+            await ttt_tick(gid)
+        if now < ends + TTT_OVERTIME and db_query("SELECT 1 FROM ttt_games WHERE event_id = ? AND status = 'play' LIMIT 1", (eid,), fetchone=True):
+            continue   # партии еще идут
+        db_query("UPDATE ttt_games SET status = 'draw', ended_at = ? WHERE event_id = ? AND status = 'play'", (now, eid), commit=True)
         db_query("UPDATE ttt_events SET closed = 1 WHERE id = ?", (eid,), commit=True)
         if not test_uid:
             games = db_query("SELECT COUNT(*) FROM ttt_games WHERE event_id = ?", (eid,), fetchone=True)[0]
@@ -9117,19 +9165,7 @@ def puzzle_drop_message(kind: str, ends: int, pct: float) -> tuple[str, InlineKe
 
 async def puzzle_notify(eid: int, ends: int, kind: str = "slide", pct: float | None = None):
     text, kb = puzzle_drop_message(kind, ends, pct if pct is not None else pz_pct(kind))
-    muted = events_muted_ids()
-    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and u not in muted]
-    people.sort(key=lambda u: not is_plus(u))   # grace plus — первыми
-    sent = 0
-    for uid in people:
-        if time.time() > ends - 90:
-            break
-        try:
-            await bot.send_message(uid, text, reply_markup=kb); sent += 1
-        except Exception:
-            pass
-        await asyncio.sleep(0.05)
-    db_query("UPDATE puzzle_events SET notified = ? WHERE id = ?", (sent, eid), commit=True)
+    await event_broadcast("puzzle_events", eid, ends, text, kb, "головоломка")
 
 def puzzle_plan_today() -> dict:
     day = datetime.datetime.now(MSK).date().isoformat()
@@ -10913,6 +10949,7 @@ async def main():
     cfg_apply_all()
     roulette_migrate_v2()
     roulette_add_trust()
+    discount_src_backfill()
     backfill_events()
     backfill_referral_bonuses()
     backfill_balance_rub()
