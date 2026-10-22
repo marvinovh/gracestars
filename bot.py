@@ -3282,6 +3282,14 @@ def order_pay_label(oid) -> str:
 def referee_label(uid: int, uname) -> str:
     return f"@{html.escape(str(uname).lstrip('@'))}" if uname else f"id {uid}"
 
+def _ref_line(buyer_id: int) -> str:
+    """строка в лог продажи: покупатель пришел по реферальной ссылке — от кого (id и @ник)"""
+    try:
+        r = db_query("SELECT referrer_id FROM users WHERE user_id = ?", (buyer_id,), fetchone=True)
+        return f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> пришёл от реферала: {user_tag(r[0])}" if r and r[0] else ""
+    except Exception:
+        return ""
+
 def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buyer_id: int, buyer_uname: str, method: str, src: str, discount_line: str = "", first: bool = False, sec: float | None = None) -> str:
     """сообщение о продаже в логах: заголовок, затем абзацы — что куплено, оплата, покупатель, скидка/первая покупка"""
     return (f"{emoji} <b>успешная продажа</b>\n"
@@ -3291,6 +3299,7 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             + (f"<tg-emoji emoji-id='5323560810331549119'>❤️</tg-emoji> куплено: <b>{'в мини-аппе' if src == 'miniapp' else 'на сайте' if src == 'site' else 'автопродлением' if src == 'auto' else 'в боте'}</b>\n" if src is not None else "")   # src=None — строку «куплено» не показываем (grace plus)
             + (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> выдано за: <b>{humanize_sec(sec)}</b> после оплаты\n" if sec is not None else "") + "\n"
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
+            + _ref_line(buyer_id)
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
             + (FIRST_PURCHASE_LINE if first else ""))
 
@@ -8613,6 +8622,37 @@ def ttt_bot_move(board: str, me: str) -> int:
                 return i
     return 4 if 4 in free and random.random() < 0.6 else random.choice(free)
 
+def user_tag(uid: int) -> str:
+    """«id (@ник)» для логов; без ника — имя"""
+    r = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    n = str((r[0] if r else "") or "").strip()
+    return f"{uid} ({html.escape(n)})" if n.startswith("@") else f"{uid} (без @{', ' + n if n else ''})"
+
+def ttt_board_png(board: str) -> bytes:
+    """картинка финального поля для лога: клетки, крестики/нолики, выигрышная линия подсвечена"""
+    from PIL import Image, ImageDraw
+    S, pad, gap = 600, 30, 18
+    cell = (S - 2 * pad - 2 * gap) // 3
+    im = Image.new("RGB", (S, S), (8, 7, 10))
+    d = ImageDraw.Draw(im)
+    line = next((L for L in TTT_LINES if board[L[0]] != "." and board[L[0]] == board[L[1]] == board[L[2]]), ())
+    for i, ch in enumerate(board):
+        r, c = divmod(i, 3)
+        x0, y0 = pad + c * (cell + gap), pad + r * (cell + gap)
+        hot = i in line
+        d.rounded_rectangle((x0, y0, x0 + cell, y0 + cell), radius=28, fill=(18, 40, 22) if hot else (20, 18, 23), outline=(76, 224, 106) if hot else (60, 52, 44), width=4 if hot else 2)
+        m = cell * 0.26
+        if ch == "x":
+            for a, b in (((x0 + m, y0 + m), (x0 + cell - m, y0 + cell - m)), ((x0 + cell - m, y0 + m), (x0 + m, y0 + cell - m))):
+                d.line((a, b), fill=(255, 150, 40), width=20)
+                for pt in (a, b):
+                    d.ellipse((pt[0] - 10, pt[1] - 10, pt[0] + 10, pt[1] + 10), fill=(255, 150, 40))
+        elif ch == "o":
+            d.ellipse((x0 + m, y0 + m, x0 + cell - m, y0 + cell - m), outline=(231, 226, 233), width=18)
+    buf = __import__("io").BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
 async def ttt_finish(gid: int, eid: int, x: int, o: int, result: str, draws: int, test: bool, reason: str = ""):
     """итог партии. ничья — переигровка той же парой (крестики меняются), пока ничьих меньше TTT_MAX_DRAWS"""
     now = int(time.time())
@@ -8620,6 +8660,7 @@ async def ttt_finish(gid: int, eid: int, x: int, o: int, result: str, draws: int
         db_query("UPDATE ttt_games SET board = '.........', x_uid = ?, o_uid = ?, turn = 'x', deadline = ?, draws = draws + 1 WHERE id = ?",
                  (o, x, now + TTT_MOVE_SEC, gid), commit=True)
         return
+    board = (db_query("SELECT board FROM ttt_games WHERE id = ?", (gid,), fetchone=True) or ["........."])[0]
     db_query("UPDATE ttt_games SET status = ?, ended_at = ? WHERE id = ?", (result, now, gid), commit=True)
     if result not in ("x", "o"):
         return
@@ -8633,8 +8674,16 @@ async def ttt_finish(gid: int, eid: int, x: int, o: int, result: str, draws: int
     db_query("INSERT OR IGNORE INTO ttt_prizes (event_id, user_id, at, granted) VALUES (?, ?, ?, ?)", (eid, win, now, int(new)), commit=True)
     if not test:
         lose = o if win == x else x
-        await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> крестики-нолики: пользователь {win} выиграл у {lose}"
-                           + (f" ({reason})" if reason else "") + (f" — скидка {pct:g}%" if new else " — уже была скидка больше, оставлена"), TOPIC_ROULETTE)
+        mk = lambda u: "✕" if u == x else "○"
+        text = (f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>крестики-нолики: победа</b>\n\n"
+                f"победил: {user_tag(win)} — {mk(win)}\nпроиграл: {user_tag(lose)} — {mk(lose)}\n"
+                f"{reason or 'собрал линию'}" + (f" · после {draws} ничьих" if draws else "") + "\n"
+                + (f"скидка: <b>{pct:g}%</b> на сутки" if new else "скидка: не выдана — у победителя уже была больше"))
+        try:
+            await bot.send_photo(LOG_GROUP_ID, BufferedInputFile(ttt_board_png(board), filename="ttt.png"), caption=text, message_thread_id=TOPIC_MAIN)
+        except Exception as e:
+            logging.warning(f"ttt log photo: {e}")
+            await log_to_group(text, TOPIC_MAIN)
 
 async def ttt_tick(gid: int):
     """таймаут хода (не успел за TTT_MOVE_SEC — поражение) и ход бота в тестовой партии"""
@@ -9026,9 +9075,13 @@ async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
         return True, f"тест пройден за {len(moves)} ходов — в настоящей головоломке здесь была бы скидка {pct:g}% на сутки"
     final, new = grant_discount(uid, pct, "головоломка", ttl=86400)
     db_query("UPDATE puzzle_runs SET prize = ? WHERE event_id = ? AND user_id = ?", (int(new), eid, uid), commit=True)
-    names = {"slide": "пятнашки", "rotate": "поворот плиток", "lights": "погасите звёзды", "mix": "?"}
-    await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> головоломка ({names.get(st['k'], st['k'])}): пользователь {uid} решил за {len(moves)} ходов — "
-                       + (f"скидка {pct:g}%" if new else f"уже была скидка {final:g}%, оставлена"), TOPIC_ROULETTE)
+    names = {"slide": "пятнашки 4×4", "rotate": "поворот плиток 4×4", "lights": "погасите звёзды 5×5", "mix": "?"}
+    meta = db_query("SELECT started_at, hint FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True) or (None, None)
+    took = f"{(int(time.time()) - meta[0]) // 60} мин {(int(time.time()) - meta[0]) % 60} с" if meta[0] else "?"
+    await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>головоломка решена</b>\n\n"
+                       f"игрок: {user_tag(uid)}\nигра: {names.get(st['k'], st['k'])}\n"
+                       f"ходов: {len(moves)} · время: {took}" + (" · с подсказкой" if meta[1] is not None else "") + "\n"
+                       + (f"скидка: <b>{pct:g}%</b> на сутки" if new else f"скидка: не выдана — уже была {final:g}%"), TOPIC_MAIN)
     return True, (f"скидка {pct:g}% на сутки — применится к следующей покупке автоматически" if new else f"у вас уже есть скидка {final:g}% — она больше, оставляем её")
 
 async def start_puzzle(by: int | None = None) -> int | None:
