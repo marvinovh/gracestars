@@ -1053,11 +1053,11 @@ async function viewRefs() {
         : `<p class="mut" style="margin:0 0 12px">ссылка с вашим именем вместо цифр, например ${esc(d.slug_prefix)}vasya — в grace plus.</p><a class="btn2" href="#/plus">подробнее о grace plus</a>`}
       </div>
       <div class="card" style="margin:0"><h2>вывести бонус звёздами</h2>
-        <p class="mut" style="margin:0 0 10px">по себестоимости, без нашей наценки: ${d.wd_unit ? money(d.wd_unit) + ' ₽ за звезду' : 'цена обновляется'}. доступно <b class="grad-t">${money(d.wd_avail)} ₽</b>${d.username ? ` · придут на @${esc(d.username)}` : ''}.</p>
+        ${(d.has_username && !d.wd_busy && d.wd_unit && Math.floor(d.wd_avail / d.wd_unit) >= d.wd_min) ? `<p class="mut" style="margin:0 0 10px">по себестоимости, без нашей наценки: ${money(d.wd_unit)} ₽ за звезду. доступно <b class="grad-t">${money(d.wd_avail)} ₽</b>${d.username ? ` · придут на @${esc(d.username)}` : ''}.</p>` : `<p class="mut" style="margin:0 0 10px">доступно <b class="grad-t">${money(d.wd_avail)} ₽</b> бонуса с рефералов.</p>`}
         ${!d.has_username ? '<p class="mut2">нужен @username в настройках Telegram — звёзды придут на него</p>'
           : d.wd_busy ? '<p class="mut2">вывод уже идёт — бот пришлёт сообщение</p>'
           : (d.wd_unit && Math.floor(d.wd_avail / d.wd_unit) >= d.wd_min) ? `<div class="linkbox"><input id="wd-i" type="number" min="${d.wd_min}" placeholder="${Math.floor(d.wd_avail / d.wd_unit)}" style="flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font:inherit"><span class="mut2">⭐</span><button class="btn2 acc" type="button" id="wd-b">вывести</button></div>`
-          : `<p class="mut2">минимум ${d.wd_min} ⭐ — нужно от ${money(Math.ceil(d.wd_min * (d.wd_unit || 0) * 100) / 100)} ₽ бонуса</p>`}
+          : `<p class="mut2">бонус с покупок друзей можно забрать звёздами без нашей наценки — вывод откроется, когда накопится на ${d.wd_min} ⭐</p>`}
       </div>
     </div>
     <div class="g3">

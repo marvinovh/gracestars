@@ -71,7 +71,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <div style="flex: none; border-radius: 22px; background: linear-gradient(165deg, rgba(50,215,75,0.12), rgba(50,215,75,0.02) 70%); border: 0.5px solid rgba(50,215,75,0.35); padding: 14px; display: flex; flex-direction: column; gap: 10px">
 <div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 15px; font-weight: 700; flex: 1">Вывести бонус звёздами</span><span style="font-size: 13px; color: #4CE06A; font-weight: 700">{{wdAvail}}</span></div>
-<span style="font-size: 13px; color: #C9C3CC; line-height: 1.45">По себестоимости — без нашей наценки: {{wdUnit}}. Звёзды придут на ваш {{wdTo}}.</span>
+<template data-if="wdCan"><span style="font-size: 13px; color: #C9C3CC; line-height: 1.45">По себестоимости — без нашей наценки: {{wdUnit}}. Звёзды придут на ваш {{wdTo}}.</span></template>
 <template data-if="wdCan"><div style="display: flex; gap: 8px">
 <input data-wd-input type="number" inputmode="numeric" min="{{wdMin}}" max="{{wdMax}}" placeholder="{{wdMax}}" style="flex: 1; min-width: 0; height: 46px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.12); background: #08070A; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0 12px; box-sizing: border-box">
 <button type="button" onClick="{{withdraw}}" style="flex: none; height: 46px; padding: 0 16px; border-radius: 14px; border: 0; background: linear-gradient(135deg, #32D74B, #23A93A); color: #04150A; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{wdOp}}">{{wdBtn}}</button>

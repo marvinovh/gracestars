@@ -490,7 +490,7 @@ class ReferralsScreen extends Screen {
       wdMin: d.wd_min, wdMax: this.wdMax(), wdCan: d.has_username && !d.wd_busy && this.wdMax() >= d.wd_min,
       wdNote: !d.has_username || d.wd_busy || this.wdMax() < d.wd_min,
       wdNoteText: !d.has_username ? 'нужен @username в настройках Telegram — звёзды придут на него' : d.wd_busy ? 'вывод уже идёт — бот пришлёт сообщение'
-        : 'минимум ' + d.wd_min + ' ⭐ — нужно от ' + F.num(Math.ceil(d.wd_min * (d.wd_unit || 0) * 100) / 100) + ' ₽ бонуса. бонус начисляется с покупок ваших друзей.',
+        : 'бонус с покупок ваших друзей можно забрать звёздами без нашей наценки — вывод откроется, когда накопится на ' + d.wd_min + ' ⭐.',
       wdBtn: this.state.busy ? '…' : 'вывести', wdOp: this.state.busy ? '0.6' : '1', withdraw() { self.withdraw(); },
       isAdmin: G.me && G.me.is_admin, first: F.num(d.first_pct), next: F.num(d.next_pct), linkShort: d.link.replace('https://', ''),
       refs, noRefs: !refs.length, refsCount: d.total > 30 ? 'последние 30 из ' + d.total : (d.total ? d.total + ' ' + F.plural(d.total, 'друг', 'друга', 'друзей') : ''),
