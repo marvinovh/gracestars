@@ -834,6 +834,10 @@ async def promo_apply(request):
 async def puzzle_get(request):
     return ok(**B.puzzle_state(uid_of(request)))
 
+async def puzzle_hint(request):
+    cell, e = B.puzzle_hint(uid_of(request), (await body(request)).get("moves"))
+    return err(e) if cell is None else ok(cell=cell)
+
 async def puzzle_solve(request):
     moves = (await body(request)).get("moves")
     okp, text = await B.puzzle_solve(uid_of(request), moves)
@@ -2743,6 +2747,7 @@ def make_app() -> web.Application:
     r.add_post("/api/ttt/leave", U(ttt_leave))
     r.add_post("/api/ttt/move", U(ttt_move))
     r.add_post("/api/puzzle/solve", U(puzzle_solve))
+    r.add_post("/api/puzzle/hint", U(puzzle_hint))
     r.add_post("/api/site/order/{ref}/tg", U(site_order_tg))
     r.add_get("/api/profile", U(profile))
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))

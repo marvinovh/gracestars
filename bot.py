@@ -612,6 +612,8 @@ def init_db():
         try: cursor.execute(f"ALTER TABLE puzzle_events ADD COLUMN {col}")
         except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
+    try: cursor.execute("ALTER TABLE puzzle_runs ADD COLUMN hint INTEGER")   # подсказка: одна на головоломку
+    except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_games (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, x_uid INTEGER, o_uid INTEGER, board TEXT, turn TEXT, status TEXT, "
                    "deadline INTEGER, draws INTEGER DEFAULT 0, created_at INTEGER, ended_at INTEGER)")
@@ -8549,11 +8551,12 @@ def ttt_result(board: str) -> str | None:
 TTT_ADMINS = -1   # test_uid = -1 — турнир только для админов: играют друг с другом, без скидки и без рассылки клиентам
 
 def ttt_active(uid: int | None = None):
-    """действующий турнир: личный тест владельца (с ботом) важнее, потом турнир для админов (только сотрудникам), потом общий"""
+    """действующий турнир, который человек видит: общий, турнир для админов (только сотрудникам) или свой личный тест — самый свежий из них.
+    раньше личный тест был в приоритете, и 22.10 второй админ видел свою старую партию с ботом вместо турнира для админов"""
     now = int(time.time())
     staff = 1 if uid is not None and is_staff(uid) else 0
     return db_query("SELECT id, ends_at, pct, test_uid FROM ttt_events WHERE starts_at <= ? AND ends_at > ? "
-                    "AND (test_uid IS NULL OR test_uid = ? OR (test_uid = -1 AND ? = 1)) ORDER BY (test_uid > 0) DESC, (test_uid = -1) DESC, id DESC LIMIT 1",
+                    "AND (test_uid IS NULL OR test_uid = ? OR (test_uid = -1 AND ? = 1)) ORDER BY id DESC LIMIT 1",   # видимый человеку — самый свежий
                     (now, now, uid if uid is not None else -2, staff), fetchone=True)
 
 def ttt_verified(uid: int) -> bool:
@@ -8665,7 +8668,7 @@ async def ttt_join(uid: int) -> str | None:
     q = [(u, t) for u, t in _ttt_queue.get(eid, []) if u != uid and now - t <= TTT_QUEUE_ALIVE]   # живые ждущие, кроме себя
     for u, t in q:
         g2 = ttt_game_of(eid, u)
-        if (g2 and g2[5] == "play") or ttt_same_person(uid, u):
+        if (g2 and g2[5] == "play") or (test_uid != TTT_ADMINS and ttt_same_person(uid, u)):   # админов с одного ip сводим — это тест
             continue
         _ttt_queue[eid] = [(a, b) for a, b in q if a != u]
         ttt_new_game(eid, uid, u)
@@ -8739,7 +8742,7 @@ async def ttt_notify(eid: int, ends: int, pct: float):
 async def start_ttt(by: int | None = None, test_uid: int | None = None, admins: bool = False) -> int | None:
     now = int(time.time())
     if admins:   # турнир для админов: только сотрудникам, друг с другом, без скидки
-        db_query("UPDATE ttt_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, TTT_ADMINS, now), commit=True)
+        db_query("UPDATE ttt_events SET ends_at = ? WHERE test_uid IS NOT NULL AND test_uid != 0 AND ends_at > ?", (now, now), commit=True)   # закрываем и личные тесты с ботом
         eid = db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, test_uid, created_by) VALUES (?, ?, ?, ?, ?)", (now, now + TTT_MIN * 60, TTT_PCT, TTT_ADMINS, by or 0))
         text, kb = ttt_drop_message(now + TTT_MIN * 60, TTT_PCT)
         text = "<b>[тест для админов]</b> " + text + "\n\nвидят и играют только сотрудники, скидка не начисляется."
@@ -8896,6 +8899,22 @@ def pz_check(start, moves, kind: str = "slide", n: int = 3, allowed=None) -> boo
             return False
     return b == pz_done(kind, n)
 
+def pz_solve_lights(b: list, n: int = 5) -> list | None:
+    """решение «погасите звёзды»: перебираем нажатия в первом ряду и «гоним огни» вниз; самое короткое из подходящих"""
+    best = None
+    for mask in range(1 << n):
+        cur, moves = list(b), [c for c in range(n) if mask >> c & 1]
+        for c in moves:
+            pz_apply("lights", n, cur, c)
+        for r in range(1, n):
+            for c in range(n):
+                if cur[(r - 1) * n + c]:
+                    pz_apply("lights", n, cur, r * n + c)
+                    moves.append(r * n + c)
+        if not any(cur) and (best is None or len(moves) < len(best)):
+            best = moves
+    return best
+
 PZ_DONE = pz_done("slide", 3)   # старый вид (3×3) — для запусков до 22.10
 
 def puzzle_active(uid: int | None = None):
@@ -8921,7 +8940,40 @@ def puzzle_state(uid: int) -> dict:
         run = (json.dumps(st), None)
     st = _pz_run(run[0], kind)
     fixed = [i for i in range(st["n"] ** 2) if i not in PZ_ROT_TILES.get(img, range(st["n"] ** 2))] if st["k"] == "rotate" else []
-    return {"active": True, "ends": ends, "pct": pct, "kind": st["k"], "n": st["n"], "img": img, "board": st["b"], "fixed": fixed, "solved": bool(run[1])}
+    used = bool((db_query("SELECT hint FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True) or [None])[0] is not None)
+    return {"active": True, "ends": ends, "pct": pct, "kind": st["k"], "n": st["n"], "img": img, "board": st["b"], "fixed": fixed, "solved": bool(run[1]),
+            "hint_ok": st["k"] in ("lights", "rotate"), "hint_used": used}
+
+def puzzle_hint(uid: int, moves) -> tuple[int | None, str]:
+    """подсказка — одна на головоломку: какую клетку нажать следующей. сервер переигрывает ходы игрока и сам считает решение"""
+    ev = puzzle_active(uid)
+    if not ev:
+        return None, "головоломка уже закончилась"
+    eid, ends, pct, kind, img, test_uid = ev
+    run = db_query("SELECT start, solved_at, hint FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
+    if not run or run[1]:
+        return None, "головоломка уже решена"
+    if run[2] is not None:
+        return None, "подсказка уже использована — она одна"
+    st = _pz_run(run[0], kind)
+    if st["k"] not in ("lights", "rotate"):
+        return None, "в пятнашках подсказки нет"
+    allowed = PZ_ROT_TILES.get(img) if st["k"] == "rotate" else None
+    b = list(st["b"])
+    if not isinstance(moves, list) or len(moves) > 3000:
+        return None, "обновите экран"
+    for m in moves:
+        if not isinstance(m, int) or isinstance(m, bool) or not 0 <= m < len(b) or not pz_apply(st["k"], st["n"], b, m, allowed):
+            return None, "обновите экран"
+    if st["k"] == "lights":
+        sol = pz_solve_lights(b, st["n"]) or []
+        cell = sol[0] if sol else None
+    else:
+        cell = next((i for i, v in enumerate(b) if v), None)
+    if cell is None:
+        return None, "уже почти решено — посмотрите внимательнее"
+    db_query("UPDATE puzzle_runs SET hint = ? WHERE event_id = ? AND user_id = ?", (cell, eid, uid), commit=True)
+    return cell, ""
 
 async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
     ev = puzzle_active(uid)

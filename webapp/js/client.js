@@ -531,7 +531,7 @@ const PZ_HINT = {
 };
 
 class PuzzleScreen extends Screen {
-  constructor(p) { super(p); this.d = null; this.state = { board: null, spins: null, moves: [], won: false, winText: '', sending: false, nums: true }; }
+  constructor(p) { super(p); this.d = null; this.state = { board: null, spins: null, moves: [], won: false, winText: '', sending: false, nums: true, hint: null, hintBusy: false }; }
   async load() {
     this.d = await api('/puzzle');
     if (this.d.active) {
@@ -556,9 +556,20 @@ class PuzzleScreen extends Screen {
       [i].concat(pzNear(i, n)).forEach(x => { b[x] ^= 1; });
     }
     st.moves.push(i);
+    if (st.hint === i) st.hint = null;   // подсказанную клетку нажали — подсветка гаснет
     UI.haptic('select');
     App.schedule();
     if (pzSolved(k, b)) this.later(300, () => this.submit());
+  }
+  async useHint() {
+    const st = this.state;
+    if (st.hintBusy || st.won || (this.d && this.d.hint_used)) return;
+    st.hintBusy = true; App.schedule();
+    try {
+      const r = await api('/puzzle/hint', { body: { moves: st.moves } });
+      st.hint = r.cell; this.d.hint_used = true; UI.haptic('success');
+    } catch (e) { UI.err(e); }
+    st.hintBusy = false; App.schedule();
   }
   async submit() {
     const st = this.state;
@@ -586,10 +597,10 @@ class PuzzleScreen extends Screen {
       else for (let i = 0; i < n * n; i++) {
         const x0 = (i % n) * (w + gap), y0 = Math.floor(i / n) * (w + gap), x = 6 + x0, y = 6 + y0;   // 6 — внутренний отступ рамки
         if (k === 'rotate') tiles.push({ i: i + 1, n: '', x, y, w, rad: 8, bgc: '#141217', bgi: img, bgs: size, bgx: -x0, bgy: -y0, rot: st.spins[i] * 90,
-          sh: 'inset 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.45)', op: st.won ? '0' : '1', nd: 'none', isStar: false, tap() { self.tap(i); } });
+          sh: st.hint === i ? '0 0 0 3px #4CE06A, 0 0 24px rgba(76,224,106,0.6)' : 'inset 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.45)', op: st.won ? '0' : '1', nd: 'none', isStar: false, tap() { self.tap(i); } });
         else { const on = st.board[i] === 1;
           tiles.push({ i: i + 1, n: '', x, y, w, rad: 14, bgc: on ? '#2A1A0C' : '#141217', bgi: 'none', bgs: 0, bgx: 0, bgy: 0, rot: 0,
-            sh: on ? 'inset 0 0 0 1.5px rgba(255,165,58,0.6), 0 0 18px rgba(255,140,39,0.35)' : 'inset 0 0 0 1px rgba(255,255,255,0.06)', op: '1', nd: 'none',
+            sh: st.hint === i ? '0 0 0 3px #4CE06A, 0 0 24px rgba(76,224,106,0.6)' : on ? 'inset 0 0 0 1.5px rgba(255,165,58,0.6), 0 0 18px rgba(255,140,39,0.35)' : 'inset 0 0 0 1px rgba(255,255,255,0.06)', op: '1', nd: 'none',
             isStar: true, sw: Math.round(w * 0.56), sf: on ? 'url(#gsg)' : '#2A262E', sfl: on ? 'drop-shadow(0 4px 10px rgba(255,140,39,0.7))' : 'none', tap() { self.tap(i); } }); }
       }
     }
@@ -606,6 +617,9 @@ class PuzzleScreen extends Screen {
       boardBorder: st.won ? '#4CE06A' : 'rgba(255,165,58,0.35)', boardCls: st.won ? 'pzwin' : '',
       winText: st.winText, numsBtn: st.nums ? 'скрыть цифры' : 'показать цифры',
       conf: st.won ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
+      canHint: active && !st.won && !!d.hint_ok && !d.hint_used, hintBtn: st.hintBusy ? 'считаем…' : 'подсказка · 1 раз', hintOp: st.hintBusy ? '0.6' : '1',
+      hintGone: active && !st.won && !!d.hint_ok && !!d.hint_used, hintGoneText: st.hint != null ? 'нажмите на подсвеченную клетку' : 'подсказка использована',
+      useHint() { self.useHint(); },
       toggleNums() { st.nums = !st.nums; App.schedule(); },
       toBuy() { App.go('Main', {}, { tab: true }); },
       back() { App.back(); },
