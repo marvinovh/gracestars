@@ -196,7 +196,7 @@ def parse_int(text: str | None, lo: int, hi: int):
     return v if lo <= v <= hi else None
 
 from aiogram import BaseMiddleware
-ADMIN_CB_PREFIXES = ("admin_", "rk_", "rh_", "promo_", "comp_", "fund_target_", "ucard_", "pb_", "cfg_", "fl_", "bc_filter_", "bc_btn_", "bc_style_", "bc_confirm")
+ADMIN_CB_PREFIXES = ("pzt_", "admin_", "rk_", "rh_", "promo_", "comp_", "fund_target_", "ucard_", "pb_", "cfg_", "fl_", "bc_filter_", "bc_btn_", "bc_style_", "bc_confirm")
 
 _anim_ctx = contextvars.ContextVar("anim_ctx", default=True)  # False — экран админки: без анимации
 
@@ -608,7 +608,7 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
     # промокоды trust market (одноразовые −5%, заведены в базе trust), приз рулетки 'trust'
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, notified INTEGER DEFAULT 0, created_by INTEGER)")
-    for col in ("kind TEXT", "img TEXT"):
+    for col in ("kind TEXT", "img TEXT", "test_uid INTEGER"):
         try: cursor.execute(f"ALTER TABLE puzzle_events ADD COLUMN {col}")
         except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
@@ -1203,7 +1203,7 @@ def audit_rows(limit: int = 15, offset: int = 0, actor: int | None = None, q: st
 
 # какое право нужно для кнопки админки в боте (по началу callback_data); первое совпадение. неизвестная админская кнопка — только владельцу
 CB_PERMS = [
-    (r"^admin_panel$", "*"), (r"^admin_wl_(ok|no):", "*"),
+    (r"^admin_panel$", "*"), (r"^admin_wl_(ok|no):", "*"), (r"^pzt_", "danger"),
     (r"^admin_funnel_nudge_", "marketing"), (r"^admin_funnel", "stats"), (r"^admin_delivery_", "stats"), (r"^admin_competitors$", "stats"),
     (r"^comp_", "settings"), (r"^admin_cfg", "settings"), (r"^cfg_", "settings"), (r"^admin_change_markup$", "settings"),
     (r"^pb_(\d+|re_\d+)$", "orders_view"), (r"^pb_", "orders_manage"), (r"^admin_problems_", "orders_view"), (r"^admin_orders_", "orders_view"),
@@ -3987,6 +3987,36 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+PZ_TITLES = {"slide": "пятнашки 4×4", "rotate": "поворот плиток 4×4", "lights": "погасите звёзды 5×5"}
+
+def puzzle_test_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=PZ_TITLES[k], callback_data=f"pzt_{k}", icon_custom_emoji_id="5323479888852727676")] for k in PZ_KINDS])
+
+def puzzle_test_start(uid: int, kind: str) -> int:
+    """тестовая головоломка для владельца: видна только ему, без рассылки и без скидки; прошлые его тесты закрываются"""
+    now = int(time.time())
+    db_query("UPDATE puzzle_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, uid, now), commit=True)
+    img = "puzzle2.jpg" if kind == "rotate" else random.choice(PZ_IMAGES)
+    return db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img, test_uid) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (now, now + PUZZLE_MIN * 60, PUZZLE_PCT, uid, kind, img, uid))
+
+@dp.message(Command("puzzle_test"))
+async def cmd_puzzle_test(message: types.Message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await message.answer("<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>тест головоломок</b>\n\nвыберите вид — откроется тестовая головоломка только для вас: без рассылки клиентам и без скидки.",
+                         reply_markup=puzzle_test_kb())
+
+@dp.callback_query(F.data.startswith("pzt_"))
+async def cb_puzzle_test(callback: types.CallbackQuery):
+    kind = callback.data[4:]
+    if callback.from_user.id not in ADMIN_IDS or kind not in PZ_KINDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    puzzle_test_start(callback.from_user.id, kind)
+    await callback.answer()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn(f"открыть: {PZ_TITLES[kind]}", "puzzle", "start_menu", "5323479888852727676")]])
+    await callback.message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> тестовая головоломка «{PZ_TITLES[kind]}» на {PUZZLE_MIN} мин. — откройте кнопкой ниже.", reply_markup=kb)
 
 @dp.message(Command("puzzle"))
 async def cmd_puzzle(message: types.Message):
@@ -8540,10 +8570,11 @@ def pz_check(start, moves, kind: str = "slide", n: int = 3, allowed=None) -> boo
 
 PZ_DONE = pz_done("slide", 3)   # старый вид (3×3) — для запусков до 22.10
 
-def puzzle_active():
+def puzzle_active(uid: int | None = None):
+    """действующая головоломка. тестовая (test_uid) видна только владельцу, который ее запустил, и важнее общей для него"""
     now = int(time.time())
-    return db_query("SELECT id, ends_at, pct, COALESCE(kind, 'slide'), COALESCE(img, 'puzzle.jpg') FROM puzzle_events WHERE starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1",
-                    (now, now), fetchone=True)
+    return db_query("SELECT id, ends_at, pct, COALESCE(kind, 'slide'), COALESCE(img, 'puzzle.jpg'), test_uid FROM puzzle_events WHERE starts_at <= ? AND ends_at > ? "
+                    "AND (test_uid IS NULL OR test_uid = ?) ORDER BY (test_uid IS NOT NULL) DESC, id DESC LIMIT 1", (now, now, uid or -1), fetchone=True)
 
 def _pz_run(raw: str, kind: str) -> dict:
     """раскладка игрока: {k, n, b}; старый формат (список) — пятнашки 3×3"""
@@ -8551,10 +8582,10 @@ def _pz_run(raw: str, kind: str) -> dict:
     return v if isinstance(v, dict) else {"k": "slide", "n": 3, "b": v}
 
 def puzzle_state(uid: int) -> dict:
-    ev = puzzle_active()
+    ev = puzzle_active(uid)
     if not ev:
         return {"active": False}
-    eid, ends, pct, kind, img = ev
+    eid, ends, pct, kind, img, test_uid = ev
     run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
     if not run:
         st = {"k": kind, "n": PZ_SIZE.get(kind, 3), "b": pz_shuffle(kind, img)}
@@ -8565,10 +8596,10 @@ def puzzle_state(uid: int) -> dict:
     return {"active": True, "ends": ends, "pct": pct, "kind": st["k"], "n": st["n"], "img": img, "board": st["b"], "fixed": fixed, "solved": bool(run[1])}
 
 async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
-    ev = puzzle_active()
+    ev = puzzle_active(uid)
     if not ev:
         return False, "головоломка уже закончилась — ждите следующую"
-    eid, ends, pct, kind, img = ev
+    eid, ends, pct, kind, img, test_uid = ev
     run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
     if not run:
         return False, "откройте головоломку заново"
@@ -8578,6 +8609,8 @@ async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
     if not pz_check(st["b"], moves, st["k"], st["n"], PZ_ROT_TILES.get(img) if st["k"] == "rotate" else None):
         return False, "пока не решено — попробуйте ещё"
     db_query("UPDATE puzzle_runs SET solved_at = ?, moves = ? WHERE event_id = ? AND user_id = ? AND solved_at IS NULL", (int(time.time()), len(moves), eid, uid), commit=True)
+    if test_uid:   # тест владельца: скидку не начисляем
+        return True, f"тест пройден за {len(moves)} ходов — в настоящей головоломке здесь была бы скидка {pct:g}% на сутки"
     final, new = grant_discount(uid, pct, "головоломка", ttl=86400)
     db_query("UPDATE puzzle_runs SET prize = ? WHERE event_id = ? AND user_id = ?", (int(new), eid, uid), commit=True)
     names = {"slide": "пятнашки", "rotate": "поворот плиток", "lights": "погасите звёзды"}
@@ -8586,7 +8619,7 @@ async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
     return True, (f"скидка {pct:g}% на сутки — применится к следующей покупке автоматически" if new else f"у вас уже есть скидка {final:g}% — она больше, оставляем её")
 
 async def start_puzzle(by: int | None = None) -> int | None:
-    if puzzle_active() or fragment_paused():
+    if puzzle_active() or fragment_paused():   # без uid — только общие события (тестовые не мешают)
         return None
     now = int(time.time())
     ends = now + PUZZLE_MIN * 60
