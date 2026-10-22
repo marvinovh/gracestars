@@ -198,7 +198,8 @@ function renderTicket() {
     const dl = S.guest && S.guest.delivery;
     if (dl) L.push(['выдача', `<span style="color:var(--ok)">≈ ${secTxt(dl)}</span>`]);
   }
-  $('lines').innerHTML = L.map(([a, b]) => `<div class="ln"><span>${a}</span><span>${b}</span></div>`).join('');
+  $('lines').innerHTML = L.map(([a, b]) => `<div class="ln"><span>${a}</span><span>${b}</span></div>`).join('')
+    + (S.pshop && S.pshop.best_time ? `<div class="best ${S.pshop.best_time.good ? 'good' : ''}"><b>grace plus · </b>${esc(S.pshop.best_time.text)}</div>` : '');
   $('pay-p').textContent = price != null ? money(price) + ' ₽' : '—';
   $('pay-t').textContent = logged ? 'оплатить' : 'войти и оплатить';
   const r = S.rcp, name = recipientName();
@@ -952,6 +953,18 @@ async function viewPlus() {
 
 // ---- профиль
 const ST_PILL = { done: ['ok', 'выдано'], wait: ['wait', 'ожидает'], unpaid: ['bad', 'не оплачен'], going: ['wait', 'выдаётся'], delay: ['bad', 'задержка'] };
+function teamCard(t) {
+  if (!t) return '';
+  const w = Math.min(100, t.progress / t.target * 100), days = Math.max(0, Math.ceil((t.ends - Date.now() / 1000) / 86400));
+  const prize = `скидка ${t.pct}% ${t.ttl_days === 1 ? 'на сутки' : 'на ' + t.ttl_days + ' дн.'}`;
+  const note = t.reached ? (t.joined ? `цель выполнена! ваша награда — ${prize} — уже начислена` : `цель выполнена! купите звёзды до воскресенья — тоже получите ${prize}`)
+    : (t.joined ? `ваш вклад: ${int(t.mine)} ★ ✓ — когда копилка наполнится, получите ${prize}` : `покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ${prize}`);
+  return `<div class="card team"><div class="rowx" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">общая копилка недели <span class="mut" style="font-size:14px;font-weight:400">· ${dm(t.week_from)}–${dm(t.week_to)}</span></h2><span class="mut2" style="font-size:13px">${t.reached ? 'выполнено' : days <= 1 ? 'последний день' : 'ещё ' + days + ' ' + plural(days, 'день', 'дня', 'дней')}</span></div>
+    <div style="margin:12px 0 10px"><b class="grad-t" style="font-size:34px">${int(t.progress)}</b> <span class="mut">из ${int(t.target)} ★ — все покупатели вместе</span></div>
+    <div class="prog" style="height:12px"><i style="width:${w.toFixed(1)}%"></i></div>
+    <p style="margin:12px 0 0;font-size:14px;color:${t.joined || t.reached ? 'var(--ok)' : 'var(--mut)'}">${esc(note)}</p></div>`;
+}
+
 async function viewProfile() {
   loading('profile');
   let d;
@@ -971,6 +984,7 @@ async function viewProfile() {
       <div class="kpi"><span>куплено звёзд</span><b>${int(d.stars)} ★</b></div>
       <div class="kpi"><span>${d.saved && d.saved.total >= 1 ? 'сэкономили с grace' : 'потрачено'}</span><b>${d.saved && d.saved.total >= 1 ? money(d.saved.total) : money(d.spent)} ₽</b></div>
     </div>
+    ${teamCard(d.team)}
     <div class="g2">
       <div class="card"><h2>мои заказы</h2>${orders}</div>
       <div style="display:flex;flex-direction:column;gap:20px">

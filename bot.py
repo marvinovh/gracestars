@@ -607,6 +607,7 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
     # промокоды trust market (одноразовые −5%, заведены в базе trust), приз рулетки 'trust'
+    cursor.execute("CREATE TABLE IF NOT EXISTS team_rewards (week TEXT, user_id INTEGER, at INTEGER, PRIMARY KEY (week, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS pending_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, gift_id TEXT, price INTEGER, text TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_err TEXT, sent_at INTEGER)")
@@ -3981,6 +3982,18 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.message(Command("golden"))
+async def cmd_golden(message: types.Message):
+    """владелец: запустить золотой час прямо сейчас (для проверки и вручную)"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    sid = await start_golden_hour(by=message.from_user.id)
+    plan = golden_plan_today()
+    when = datetime.datetime.fromtimestamp(plan["at"], MSK).strftime("%H:%M") if plan.get("at") else "сегодня не будет"
+    await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> золотой час запущен: скидка " + f"{GOLDEN_PCT:g}% на {GOLDEN_MIN} мин." if sid
+                          else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> золотой час уже идет или продажи на паузе.")
+                         + f"\n\nслучайный по плану: {when}" + ("" if _setting("golden_on", "1") != "0" else " (случайные выключены)"))
 
 @dp.message(Command("lite"))
 async def cmd_lite(message: types.Message):
@@ -7886,12 +7899,17 @@ CFG_FIELDS = {
     "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
     "AB_NEWBIE_ON": ("тест наценки новичков (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
     "AB_NEWBIE_EXTRA": ("тест: добавка новичкам в тестовые сутки", float, 0, 3, 1, "п.п.", "markup"),
+    "GOLDEN_PCT": ("золотой час: скидка", float, 1, 50, 1, "%", "events"),
+    "GOLDEN_MIN": ("золотой час: длительность", int, 5, 120, 1, "мин", "events"),
+    "GOLDEN_CHANCE": ("золотой час: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
+    "TEAM_GOAL_STARS": ("цель недели: звезд на всех", int, 500, 1000000, 1, "⭐", "events"),
+    "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
     "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
     "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
 }
-CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus"}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час и цель недели"}
 
 def _cfg_key(name: str) -> str:
     return "cfg_" + name
@@ -8341,6 +8359,128 @@ async def broadcast_flash(sid: int):
         await asyncio.sleep(0.05)
     db_query("UPDATE flash_sales SET notified = ? WHERE id = ?", (sent, sid), commit=True)
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> акция «{html.escape(title)}»: уведомление доставлено {sent} пользователям", TOPIC_MAIN)
+
+# --- золотой час (случайная акция для всех) и цель сообщества недели (22.10.2026) ---
+
+GOLDEN_PCT = 7.0          # скидка золотого часа
+GOLDEN_MIN = 15           # длительность, минут
+GOLDEN_CHANCE = 0.5       # шанс, что в этот день будет золотой час
+GOLDEN_WINDOW = (12, 21)  # между какими часами мск он случается
+TEAM_GOAL_STARS = 10000   # цель недели: столько звезд покупаем все вместе
+TEAM_GOAL_PCT = 3.0       # награда каждому, кто покупал на этой неделе
+TEAM_GOAL_TTL_DAYS = 1
+
+def golden_plan_today() -> dict:
+    """план на сегодня: {day, at, done}; at = None — сегодня без золотого часа. время случайное в окне GOLDEN_WINDOW"""
+    day = datetime.datetime.now(MSK).date().isoformat()
+    try:
+        plan = json.loads(_setting("golden_plan") or "null")
+    except Exception:
+        plan = None
+    if not plan or plan.get("day") != day:
+        at = None
+        if random.random() < GOLDEN_CHANCE:
+            a, b = GOLDEN_WINDOW
+            start = datetime.datetime.combine(datetime.datetime.now(MSK).date(), datetime.time(0, 0), MSK)
+            at = int((start + datetime.timedelta(minutes=random.randint(a * 60, b * 60 - GOLDEN_MIN))).timestamp())
+        plan = {"day": day, "at": at, "done": False}
+        _set_setting("golden_plan", json.dumps(plan))
+    return plan
+
+async def start_golden_hour(by: int | None = None) -> int | None:
+    """запускает золотой час сейчас: обычная акция «золотой час» для всех на GOLDEN_MIN минут + уведомление (ранний доступ grace plus — как у акций)"""
+    now = int(time.time())
+    if fragment_paused() or db_query("SELECT 1 FROM flash_sales WHERE active = 1 AND title = 'золотой час' AND ends_at > ?", (now,), fetchone=True):
+        return None
+    ends = now + GOLDEN_MIN * 60
+    db_query("INSERT INTO flash_sales (title, pct, segment, starts_at, ends_at, active, created_by) VALUES ('золотой час', ?, 'all', ?, ?, 1, ?)",
+             (GOLDEN_PCT, now, ends, by or 0), commit=True)
+    sid = db_query("SELECT MAX(id) FROM flash_sales", fetchone=True)[0]
+    _unit_price_cache["ts"] = 0.0
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>золотой час</b>: скидка {GOLDEN_PCT:g}% всем до {_fmt_dt(ends)} мск"
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+    asyncio.create_task(broadcast_flash(sid))
+    return sid
+
+def team_week_bounds(ts: float | None = None) -> tuple[int, int, str]:
+    """неделя цели: с понедельника 00:00 мск до следующего понедельника"""
+    d = datetime.datetime.fromtimestamp(ts or time.time(), MSK)
+    start = (d - datetime.timedelta(days=d.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(start.timestamp()), int((start + datetime.timedelta(days=7)).timestamp()), start.date().isoformat()
+
+def team_progress(ts: float | None = None) -> int:
+    a, b, _ = team_week_bounds(ts)
+    return int(db_query("SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND user_id NOT IN " + NOT_ADMIN, (a, b), fetchone=True)[0] or 0)
+
+def team_status(uid: int | None = None) -> dict:
+    a, b, week = team_week_bounds()
+    prog = team_progress()
+    out = {"target": TEAM_GOAL_STARS, "progress": prog, "pct": TEAM_GOAL_PCT, "ends": b, "reached": prog >= TEAM_GOAL_STARS, "ttl_days": TEAM_GOAL_TTL_DAYS}
+    out["week_from"], out["week_to"] = a, b - 1   # календарная неделя пн–вс по мск (не «последние 7 дней» из админки)
+    if uid:
+        mine = db_query("SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ? AND created_at >= ? AND created_at < ? AND stars > 0", (uid, a, b), fetchone=True)[0] or 0
+        out["mine"] = int(mine)
+        out["joined"] = mine > 0
+        out["rewarded"] = bool(db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week, uid), fetchone=True))
+    return out
+
+async def team_reward_pass():
+    """цель недели достигнута — каждому, кто покупал звезды на этой неделе, скидка TEAM_GOAL_PCT% (один раз за неделю; кто купит позже в ту же неделю — тоже получит)"""
+    a, b, week = team_week_bounds()
+    prog = team_progress()
+    if prog < TEAM_GOAL_STARS:
+        return
+    if not _setting("team_reached_" + week):
+        _set_setting("team_reached_" + week, str(int(time.time())))
+        await log_to_group(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>цель сообщества недели достигнута</b>: {prog:,} ⭐ из {TEAM_GOAL_STARS:,}".replace(",", " "), TOPIC_MAIN)
+    people = [u for (u,) in db_query("SELECT DISTINCT user_id FROM transactions WHERE created_at >= ? AND created_at < ? AND stars > 0 AND user_id NOT IN " + NOT_ADMIN, (a, b), fetchall=True) or []]
+    for uid in people:
+        if db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week, uid), fetchone=True):
+            continue
+        db_query("INSERT OR IGNORE INTO team_rewards (week, user_id, at) VALUES (?, ?, ?)", (week, uid, int(time.time())), commit=True)
+        final, new = grant_discount(uid, TEAM_GOAL_PCT, "цель сообщества", ttl=TEAM_GOAL_TTL_DAYS * 86400)
+        text = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>цель недели выполнена!</b>\n\nвместе мы купили {TEAM_GOAL_STARS:,} ⭐, и вы в этом участвовали. ".replace(",", " ")
+                + (f"дарим скидку <b>{TEAM_GOAL_PCT:g}%</b> на {'сутки' if TEAM_GOAL_TTL_DAYS == 1 else f'{TEAM_GOAL_TTL_DAYS} дн.'} — применится к следующей покупке автоматически." if new
+                   else f"у вас уже действует скидка {final:g}% — она больше, оставляем её."))
+        try:
+            await bot.send_message(uid, text)
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+
+async def golden_team_scheduler():
+    """раз в минуту: золотой час по плану дня и награды за цель сообщества"""
+    await asyncio.sleep(40)
+    while True:
+        try:
+            if _setting("golden_on", "1") != "0":
+                plan = golden_plan_today()
+                now = int(time.time())
+                if plan["at"] and not plan["done"] and now >= plan["at"]:
+                    plan["done"] = True
+                    _set_setting("golden_plan", json.dumps(plan))
+                    if now - plan["at"] <= 600:   # после долгого простоя прошедшее не запускаем
+                        await start_golden_hour()
+            await team_reward_pass()
+        except Exception as e:
+            logging.error(f"golden_team_scheduler: {e}")
+        await asyncio.sleep(60)
+
+def plus_best_time(uid: int) -> dict | None:
+    """подсказка для grace plus: когда звезда дешевле. у plus действуют только понижения наценки по часам (вечерней надбавки нет)"""
+    if not is_plus(uid):
+        return None
+    adj = {h: min(0, int(HOUR_MARKUP_ADJ.get(h, 0))) for h in range(24)}
+    low = min(adj.values())
+    h = datetime.datetime.now(MSK).hour
+    if adj[h] < 0:
+        end = next((((h + k) % 24) for k in range(1, 25) if adj[(h + k) % 24] != adj[h]), h)
+        return {"good": True, "text": f"сейчас звезда дешевле обычного примерно на {-adj[h]}% — до {end:02d}:00 мск"}
+    if low >= 0:
+        return None
+    start = next(((h + k) % 24 for k in range(1, 25) if adj[(h + k) % 24] == low), None)
+    end = next((((start + k) % 24) for k in range(1, 25) if adj[(start + k) % 24] != low), start)
+    return {"good": False, "text": f"дешевле всего с {start:02d}:00 до {end:02d}:00 мск — примерно на {-low}%"}
 
 async def flash_sale_scheduler():
     """закрывает истекшие акции и сбрасывает кэш цен"""
@@ -10080,6 +10220,7 @@ async def main():
     asyncio.create_task(daily_stats_scheduler())
     asyncio.create_task(price_update_scheduler())
     asyncio.create_task(anomaly_scheduler())
+    asyncio.create_task(golden_team_scheduler())
     asyncio.create_task(unpaid_orders_scheduler())
     asyncio.create_task(auto_payment_watcher_scheduler())
     asyncio.create_task(api_probe_scheduler())

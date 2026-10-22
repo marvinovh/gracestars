@@ -457,3 +457,6 @@ textarea:focus{border-color:rgba(255,165,58,.6)}
 .snd{width:34px;height:34px;border-radius:17px;background:var(--card2);border:.5px solid rgba(255,255,255,.1);color:var(--acc2);display:flex;align-items:center;justify-content:center;flex:none;transition:color .15s,border-color .15s}
 .snd:hover{border-color:rgba(255,165,58,.5)}
 .snd.off{color:var(--mut2)}
+.team{background:linear-gradient(160deg,rgba(255,140,39,.14),var(--card) 60%);border-color:rgba(255,165,58,.35)}
+.best{margin-top:8px;padding:10px 12px;border-radius:14px;background:rgba(255,140,39,.08);border:.5px solid rgba(255,165,58,.3);font-size:13px;line-height:1.35}
+.best b{color:var(--acc2)}.best.good{background:rgba(50,215,75,.08);border-color:rgba(50,215,75,.35)}.best.good b{color:var(--ok)}

@@ -572,7 +572,7 @@ async def shop(request):
     ppct, psrc = B.personal_discount_info(uid)
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
-    return ok(plus=B.is_plus(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    return ok(plus=B.is_plus(uid), best_time=B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -1171,7 +1171,7 @@ async def profile(request):
     streak = B.current_streak(uid)
     ub = B.get_user(uid)
     al = B.get_price_alert(uid)
-    return ok(plus={"active": B.is_plus(uid), "until": B.plus_until(uid)}, saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
+    return ok(team=B.team_status(uid), plus={"active": B.is_plus(uid), "until": B.plus_until(uid)}, saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
               min_topup=B.MIN_TOPUP, max_topup=B.MAX_TOPUP, first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)

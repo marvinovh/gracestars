@@ -73,6 +73,8 @@ class MainScreen extends Screen {
       toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
       who: (isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе') + (d.bonus_stars && !prem ? ' · +' + d.bonus_stars + ' ★ бонусом' : ''),
+      hasBest: !!d.best_time, bestText: d.best_time ? d.best_time.text : '', bestFg: d.best_time && d.best_time.good ? '#4CE06A' : '#FFC46B',
+      bestBg: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.08)' : 'rgba(255,140,39,0.08)', bestBorder: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.35)' : 'rgba(255,165,58,0.3)',
       hasDisc: d.discount > 0 || !!d.cond_discount, discPct: d.discount > 0 ? F.num(d.discount) : (d.cond_discount ? F.num(d.cond_discount.pct) : ''),
       discBadge: d.discount > 0 ? '−' + F.num(d.discount) + '%' : (d.cond_discount ? '−' + F.num(d.cond_discount.pct) + '% от ' + d.cond_discount.min + '★' : ''),
       discTitle: d.discount > 0 ? 'скидка' + (d.discount_src ? ' · ' + d.discount_src : '') : (d.cond_discount ? 'на заказ от ' + d.cond_discount.min + ' звёзд' : ''),
@@ -427,6 +429,15 @@ class ProfileScreen extends Screen {
       isPlus: !!(d.plus && d.plus.active), plusUntil: d.plus && d.plus.active ? 'до ' + F.date(d.plus.until) : '',
       hasSaved: !!(d.saved && d.saved.total >= 1), savedTotal: d.saved ? F.money0(d.saved.total) : '', savedDisc: d.saved && d.saved.disc >= 1 ? F.money0(d.saved.disc) : '', savedMarket: d.saved && d.saved.market >= 1 ? F.money0(d.saved.market) : '',
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,
+      // цель недели (календарная неделя пн–вс по мск): каждая покупка звезд идет в общую копилку; набрали цель — всем, кто покупал, скидка
+      ...(() => { const t = d.team; if (!t) return { hasTeam: false };
+        const w = Math.min(100, t.progress / t.target * 100), days = Math.max(0, Math.ceil((t.ends - Date.now() / 1000) / 86400));
+        const prize = 'скидка ' + F.num(t.pct) + '% ' + (t.ttl_days === 1 ? 'на сутки' : 'на ' + t.ttl_days + ' дн.');
+        const note = t.reached ? (t.joined ? 'цель выполнена! ваша награда — ' + prize + ' — уже начислена' : 'цель выполнена! купите звёзды до воскресенья — тоже получите ' + prize)
+          : (t.joined ? 'ваш вклад: ' + F.money(t.mine) + ' ★ ✓ — когда копилка наполнится, получите ' + prize : 'покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ' + prize);
+        return { hasTeam: true, teamProg: F.money(t.progress), teamTarget: F.money(t.target), teamW: w.toFixed(1) + '%', teamNote: note,
+          teamWeek: 'общая копилка недели · ' + F.dm(t.week_from) + '–' + F.dm(t.week_to),
+          teamNoteColor: t.joined || t.reached ? '#4CE06A' : '#C9C3CC', teamLeft: t.reached ? 'выполнено' : (days <= 1 ? 'последний день' : 'ещё ' + days + ' ' + F.plural(days, 'день', 'дня', 'дней')) }; })(),
       rewards: [rw(d.spin_days, 'бонусный спин рулетки'), rw(d.disc_days, 'скидка ' + d.disc_pct + '%')],
       orders, noOrders: !orders.length, ordersCount: d.orders.length + ' ' + F.plural(d.orders.length, 'заказ', 'заказа', 'заказов'),
       offerUrl: d.offer_url || '#', policyUrl: d.policy_url || '#',
