@@ -521,30 +521,44 @@ class SupportScreen extends Screen {
   }
 }
 
-/* ---------------- срочная головоломка: «пятнашки» 3×3 с картинкой; ходы проверяет сервер ---------------- */
-const PZ_DONE = '1,2,3,4,5,6,7,8,0';
-const pzNear = i => { const r = Math.floor(i / 3), c = i % 3; return [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(([a, b]) => a >= 0 && a < 3 && b >= 0 && b < 3).map(([a, b]) => a * 3 + b); };
+/* ---------------- срочная головоломка: пятнашки 4×4, поворот плиток 4×4, «погасите звёзды» 5×5; ходы проверяет сервер ---------------- */
+const pzNear = (i, n) => { const r = Math.floor(i / n), c = i % n; return [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(([a, b]) => a >= 0 && a < n && b >= 0 && b < n).map(([a, b]) => a * n + b); };
+const pzSolved = (k, b) => k === 'slide' ? b.every((v, i) => v === (i === b.length - 1 ? 0 : i + 1)) : b.every(v => v === 0);
+const PZ_HINT = {
+  slide: 'соберите такую картинку: нажимайте на плитку рядом с пустой клеткой — она переедет. цифры подсказывают порядок.',
+  rotate: 'каждая плитка повернута. нажмите на плитку — она повернется на 90°. соберите картинку как на образце.',
+  lights: 'погасите все звёзды. нажатие переключает звезду и её соседей сверху, снизу, слева и справа.',
+};
 
 class PuzzleScreen extends Screen {
-  constructor(p) { super(p); this.d = null; this.state = { board: null, moves: [], won: false, winText: '', sending: false, nums: true }; }
+  constructor(p) { super(p); this.d = null; this.state = { board: null, spins: null, moves: [], won: false, winText: '', sending: false, nums: true }; }
   async load() {
     this.d = await api('/puzzle');
     if (this.d.active) {
       this.state.board = this.d.board.slice();
-      if (this.d.solved) { this.state.won = true; this.state.winText = 'вы уже собрали эту головоломку — скидка получена'; }
+      this.state.spins = this.d.board.slice();   // поворот: копим обороты, чтобы плитка не прокручивалась назад на 270°
+      if (this.d.solved) { this.state.won = true; this.state.winText = 'вы уже решили эту головоломку — скидка получена'; }
     }
     this.every(1000, () => App.schedule());
   }
   tap(i) {
-    const st = this.state;
-    if (st.won || st.sending || !this.d || !this.d.active || this.d.ends <= Date.now() / 1000) return;
-    const b = st.board, hole = b.indexOf(0);
-    if (!pzNear(hole).includes(i)) { UI.haptic('light'); return; }
-    b[hole] = b[i]; b[i] = 0;
+    const st = this.state, d = this.d, k = d && d.kind, n = d && d.n;
+    if (st.won || st.sending || !d || !d.active || d.ends <= Date.now() / 1000) return;
+    const b = st.board;
+    if (k === 'slide') {
+      const hole = b.indexOf(0);
+      if (!pzNear(hole, n).includes(i)) { UI.haptic('light'); return; }
+      b[hole] = b[i]; b[i] = 0;
+    } else if (k === 'rotate') {
+      if ((d.fixed || []).includes(i)) { UI.haptic('light'); return; }   // однотонные плитки стоят ровно и не крутятся
+      b[i] = (b[i] + 1) % 4; st.spins[i] += 1;
+    } else {
+      [i].concat(pzNear(i, n)).forEach(x => { b[x] ^= 1; });
+    }
     st.moves.push(i);
     UI.haptic('select');
     App.schedule();
-    if (b.join() === PZ_DONE) this.later(260, () => this.submit());
+    if (pzSolved(k, b)) this.later(300, () => this.submit());
   }
   async submit() {
     const st = this.state;
@@ -556,22 +570,36 @@ class PuzzleScreen extends Screen {
     st.sending = false; App.schedule();
   }
   renderVals() {
-    const self = this, d = this.d || {}, st = this.state;
-    if (st.won && st.frozen == null) st.frozen = Math.max(0, Math.floor(d.ends - Date.now() / 1000));   // собрал — таймер останавливается
+    const self = this, d = this.d || {}, st = this.state, k = d.kind || 'slide', n = d.n || 3;
+    if (st.won && st.frozen == null) st.frozen = Math.max(0, Math.floor((d.ends || 0) - Date.now() / 1000));   // решил — таймер останавливается
     const left = st.won ? st.frozen : d.active ? Math.max(0, Math.floor(d.ends - Date.now() / 1000)) : 0;
     const active = !!d.active && (left > 0 || st.won);
-    const size = Math.min(336, Math.max(240, (window.innerWidth || 360) - 44)), gap = 6, w = (size - gap * 2) / 3;
+    const size = Math.min(340, Math.max(240, (window.innerWidth || 360) - 44)), gap = n >= 5 ? 5 : 6, w = (size - gap * (n - 1)) / n;
+    const img = 'url(/assets/' + (d.img || 'puzzle.jpg') + ')';
     const tiles = [];
-    if (active && st.board) for (let n = 1; n <= 8; n++) {
-      const pos = st.board.indexOf(n), home = n - 1;
-      tiles.push({ n, x: (pos % 3) * (w + gap), y: Math.floor(pos / 3) * (w + gap), w, bgs: size, bgx: -(home % 3) * (w + gap), bgy: -Math.floor(home / 3) * (w + gap),
-        op: st.won ? '0' : '1', nd: st.nums ? 'flex' : 'none', tap() { self.tap(pos); } });
+    if (active && st.board) {
+      if (k === 'slide') for (let v = 1; v < n * n; v++) {
+        const pos = st.board.indexOf(v), home = v - 1;
+        tiles.push({ i: v, n: v, x: 6 + (pos % n) * (w + gap), y: 6 + Math.floor(pos / n) * (w + gap), w, rad: 10, bgc: '#141217', bgi: img, bgs: size, bgx: -(home % n) * (w + gap), bgy: -Math.floor(home / n) * (w + gap),
+          rot: 0, sh: 'inset 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.45)', op: st.won ? '0' : '1', nd: st.nums ? 'flex' : 'none', isStar: false, tap() { self.tap(pos); } });
+      }
+      else for (let i = 0; i < n * n; i++) {
+        const x0 = (i % n) * (w + gap), y0 = Math.floor(i / n) * (w + gap), x = 6 + x0, y = 6 + y0;   // 6 — внутренний отступ рамки
+        if (k === 'rotate') tiles.push({ i: i + 1, n: '', x, y, w, rad: 8, bgc: '#141217', bgi: img, bgs: size, bgx: -x0, bgy: -y0, rot: st.spins[i] * 90,
+          sh: 'inset 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.45)', op: st.won ? '0' : '1', nd: 'none', isStar: false, tap() { self.tap(i); } });
+        else { const on = st.board[i] === 1;
+          tiles.push({ i: i + 1, n: '', x, y, w, rad: 14, bgc: on ? '#2A1A0C' : '#141217', bgi: 'none', bgs: 0, bgx: 0, bgy: 0, rot: 0,
+            sh: on ? 'inset 0 0 0 1.5px rgba(255,165,58,0.6), 0 0 18px rgba(255,140,39,0.35)' : 'inset 0 0 0 1px rgba(255,255,255,0.06)', op: '1', nd: 'none',
+            isStar: true, sw: Math.round(w * 0.56), sf: on ? 'url(#gsg)' : '#2A262E', sfl: on ? 'drop-shadow(0 4px 10px rgba(255,140,39,0.7))' : 'none', tap() { self.tap(i); } }); }
+      }
     }
     const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, '0'), hot = left < 60;
     const colors = ['#FF8C27', '#FCB825', '#FFC46B', '#FFFFFF', '#32D74B'];
+    const title = { slide: 'пятнашки', rotate: 'поворот плиток', lights: 'погасите звёзды' }[k];
     return {
-      active, idle: !active, won: active && st.won, playing: active && !st.won, size, tiles,
-      sub: active ? (st.won ? 'готово!' : 'соберите картинку, пока идёт таймер') : 'сейчас головоломки нет',
+      active, idle: !active, won: active && st.won, playing: active && !st.won, size, tiles, imgUrl: img,
+      wonImg: active && st.won && k !== 'lights', hasPreview: k !== 'lights', canNums: k === 'slide', hint: PZ_HINT[k],
+      sub: active ? (st.won ? 'готово!' : title + ' · решите, пока идёт таймер') : 'сейчас головоломки нет',
       idleTitle: d.active ? 'время вышло' : 'ждите следующую головоломку',
       left: mm + ':' + ss, moves: st.moves.length, pct: F.num(d.pct || 0),
       timerFg: hot ? '#FF8A84' : '#FFC46B', timerBg: hot ? 'rgba(255,105,97,0.12)' : 'rgba(255,140,39,0.12)', timerBorder: hot ? 'rgba(255,105,97,0.4)' : 'rgba(255,165,58,0.35)',

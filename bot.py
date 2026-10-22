@@ -608,6 +608,9 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
     # промокоды trust market (одноразовые −5%, заведены в базе trust), приз рулетки 'trust'
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, notified INTEGER DEFAULT 0, created_by INTEGER)")
+    for col in ("kind TEXT", "img TEXT"):
+        try: cursor.execute(f"ALTER TABLE puzzle_events ADD COLUMN {col}")
+        except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS team_rewards (week TEXT, user_id INTEGER, at INTEGER, PRIMARY KEY (week, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
@@ -8378,7 +8381,7 @@ async def broadcast_flash(sid: int):
 
 # --- золотой час (случайная акция для всех) и цель сообщества недели (22.10.2026) ---
 
-GOLDEN_PCT = 7.0          # скидка золотого часа
+GOLDEN_PCT = 3.0          # скидка золотого часа (была 7%, владелец 22.10 снизил до 3%)
 GOLDEN_MIN = 15           # длительность, минут
 GOLDEN_CHANCE = 0.5       # шанс, что в этот день будет золотой час
 GOLDEN_WINDOW = (12, 21)  # между какими часами мск он случается
@@ -8469,70 +8472,116 @@ PUZZLE_PCT = 5.0
 PUZZLE_MIN = 10
 PUZZLE_CHANCE = 0.5
 PUZZLE_WINDOW = (11, 21)
-PZ_N = 3
-PZ_DONE = list(range(1, PZ_N * PZ_N)) + [0]   # 0 — пустая клетка
+PZ_KINDS = ("slide", "rotate", "lights")   # пятнашки 4×4, поворот плиток 4×4, «погасите звёзды» 5×5 — на каждое событие случайный вид
+PZ_SIZE = {"slide": 4, "rotate": 4, "lights": 5}
+PZ_IMAGES = ("puzzle.jpg", "puzzle2.jpg")
+# поворот: крутятся только плитки с рисунком — однотонную плитку (фон, градиент, симметричная искра) не понять, как ставить.
+# остальные стоят ровно и не нажимаются. для поворота — только детальная картинка
+PZ_ROT_TILES = {"puzzle2.jpg": (0, 1, 2, 4, 5, 6, 7, 8, 9, 14, 15)}
 
-def pz_near(i: int) -> list:
-    r, c = divmod(i, PZ_N)
-    return [a * PZ_N + b for a, b in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)) if 0 <= a < PZ_N and 0 <= b < PZ_N]
+def pz_near(i: int, n: int = 3) -> list:
+    r, c = divmod(i, n)
+    return [a * n + b for a, b in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)) if 0 <= a < n and 0 <= b < n]
 
-def pz_shuffle() -> list:
-    """перемешиваем ходами от собранной картинки — так она всегда собирается"""
+def pz_done(kind: str, n: int) -> list:
+    if kind == "slide":
+        return list(range(1, n * n)) + [0]   # 0 — пустая клетка
+    return [0] * (n * n)                      # поворот: все плитки без поворота; звёзды: все погашены
+
+def pz_apply(kind: str, n: int, b: list, m: int, allowed=None) -> bool:
+    """один ход по клетке m; False — ход недопустим. allowed — какие плитки можно поворачивать"""
+    if kind == "slide":
+        hole = b.index(0)
+        if m not in pz_near(hole, n):
+            return False
+        b[hole], b[m] = b[m], b[hole]
+    elif kind == "rotate":
+        if allowed is not None and m not in allowed:
+            return False
+        b[m] = (b[m] + 1) % 4                 # нажатие — поворот плитки на 90° по часовой
+    else:
+        for x in [m] + pz_near(m, n):         # нажатие переключает звезду и соседей крестом
+            b[x] ^= 1
+    return True
+
+def pz_shuffle(kind: str = "slide", img: str = "puzzle2.jpg") -> list:
+    """перемешиваем ходами от собранного состояния — головоломка всегда решаема"""
+    n = PZ_SIZE.get(kind, 3)
     while True:
-        b, hole, prev = PZ_DONE[:], PZ_N * PZ_N - 1, None
-        for _ in range(80):
-            nxt = random.choice([x for x in pz_near(hole) if x != prev])
-            b[hole], b[nxt] = b[nxt], b[hole]
-            prev, hole = hole, nxt
-        if sum(1 for i, v in enumerate(b) if v and v != PZ_DONE[i]) >= 6:
-            return b
+        b = pz_done(kind, n)
+        if kind == "slide":
+            hole, prev = n * n - 1, None
+            for _ in range(160):
+                nxt = random.choice([x for x in pz_near(hole, n) if x != prev])
+                b[hole], b[nxt] = b[nxt], b[hole]
+                prev, hole = hole, nxt
+            if sum(1 for i, v in enumerate(b) if v and v != pz_done(kind, n)[i]) >= 11:
+                return b
+        elif kind == "rotate":
+            tiles = PZ_ROT_TILES.get(img, tuple(range(n * n)))
+            b = [random.randint(1, 3) if i in tiles and random.random() < 0.9 else 0 for i in range(n * n)]
+            if sum(1 for v in b if v) >= min(8, len(tiles)):
+                return b
+        else:
+            for m in random.sample(range(n * n), random.randint(9, 12)):
+                pz_apply(kind, n, b, m)
+            if sum(b) >= 9:
+                return b
 
-def pz_check(start: list, moves) -> bool:
-    """ходы — номера клеток, по которым нажали; плитка рядом с пустой клеткой переезжает в нее. True — картинка собрана"""
+def pz_check(start, moves, kind: str = "slide", n: int = 3, allowed=None) -> bool:
+    """клиент присылает номера нажатых клеток, сервер переигрывает. True — решено"""
     if not isinstance(moves, list) or len(moves) > 3000:
         return False
     b = list(start)
     for m in moves:
-        if not isinstance(m, int) or m < 0 or m >= len(b):
+        if not isinstance(m, int) or isinstance(m, bool) or m < 0 or m >= len(b) or not pz_apply(kind, n, b, m, allowed):
             return False
-        hole = b.index(0)
-        if m not in pz_near(hole):
-            return False
-        b[hole], b[m] = b[m], b[hole]
-    return b == PZ_DONE
+    return b == pz_done(kind, n)
+
+PZ_DONE = pz_done("slide", 3)   # старый вид (3×3) — для запусков до 22.10
 
 def puzzle_active():
     now = int(time.time())
-    return db_query("SELECT id, ends_at, pct FROM puzzle_events WHERE starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1", (now, now), fetchone=True)
+    return db_query("SELECT id, ends_at, pct, COALESCE(kind, 'slide'), COALESCE(img, 'puzzle.jpg') FROM puzzle_events WHERE starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1",
+                    (now, now), fetchone=True)
+
+def _pz_run(raw: str, kind: str) -> dict:
+    """раскладка игрока: {k, n, b}; старый формат (список) — пятнашки 3×3"""
+    v = json.loads(raw)
+    return v if isinstance(v, dict) else {"k": "slide", "n": 3, "b": v}
 
 def puzzle_state(uid: int) -> dict:
     ev = puzzle_active()
     if not ev:
         return {"active": False}
-    eid, ends, pct = ev
+    eid, ends, pct, kind, img = ev
     run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
     if not run:
-        start = pz_shuffle()
-        db_query("INSERT OR IGNORE INTO puzzle_runs (event_id, user_id, start, started_at) VALUES (?, ?, ?, ?)", (eid, uid, json.dumps(start), int(time.time())), commit=True)
-        run = (json.dumps(start), None)
-    return {"active": True, "ends": ends, "pct": pct, "board": json.loads(run[0]), "solved": bool(run[1])}
+        st = {"k": kind, "n": PZ_SIZE.get(kind, 3), "b": pz_shuffle(kind, img)}
+        db_query("INSERT OR IGNORE INTO puzzle_runs (event_id, user_id, start, started_at) VALUES (?, ?, ?, ?)", (eid, uid, json.dumps(st), int(time.time())), commit=True)
+        run = (json.dumps(st), None)
+    st = _pz_run(run[0], kind)
+    fixed = [i for i in range(st["n"] ** 2) if i not in PZ_ROT_TILES.get(img, range(st["n"] ** 2))] if st["k"] == "rotate" else []
+    return {"active": True, "ends": ends, "pct": pct, "kind": st["k"], "n": st["n"], "img": img, "board": st["b"], "fixed": fixed, "solved": bool(run[1])}
 
 async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
     ev = puzzle_active()
     if not ev:
         return False, "головоломка уже закончилась — ждите следующую"
-    eid, ends, pct = ev
+    eid, ends, pct, kind, img = ev
     run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
     if not run:
         return False, "откройте головоломку заново"
     if run[1]:
-        return False, "вы уже собрали эту головоломку — награда получена"
-    if not pz_check(json.loads(run[0]), moves):
-        return False, "картинка не собрана — попробуйте ещё"
+        return False, "вы уже решили эту головоломку — награда получена"
+    st = _pz_run(run[0], kind)
+    if not pz_check(st["b"], moves, st["k"], st["n"], PZ_ROT_TILES.get(img) if st["k"] == "rotate" else None):
+        return False, "пока не решено — попробуйте ещё"
     db_query("UPDATE puzzle_runs SET solved_at = ?, moves = ? WHERE event_id = ? AND user_id = ? AND solved_at IS NULL", (int(time.time()), len(moves), eid, uid), commit=True)
     final, new = grant_discount(uid, pct, "головоломка", ttl=86400)
     db_query("UPDATE puzzle_runs SET prize = ? WHERE event_id = ? AND user_id = ?", (int(new), eid, uid), commit=True)
-    await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> головоломка: пользователь {uid} собрал за {len(moves)} ходов — "
+    names = {"slide": "пятнашки", "rotate": "поворот плиток", "lights": "погасите звёзды"}
+    await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> головоломка ({names.get(st['k'], st['k'])}): пользователь {uid} решил за {len(moves)} ходов — "
                        + (f"скидка {pct:g}%" if new else f"уже была скидка {final:g}%, оставлена"), TOPIC_ROULETTE)
     return True, (f"скидка {pct:g}% на сутки — применится к следующей покупке автоматически" if new else f"у вас уже есть скидка {final:g}% — она больше, оставляем её")
 
@@ -8541,8 +8590,10 @@ async def start_puzzle(by: int | None = None) -> int | None:
         return None
     now = int(time.time())
     ends = now + PUZZLE_MIN * 60
-    eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by) VALUES (?, ?, ?, ?)", (now, ends, PUZZLE_PCT, by or 0))
-    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b>: скидка {PUZZLE_PCT:g}% тем, кто соберет до {_fmt_dt(ends)} мск"
+    kind = random.choice(PZ_KINDS)
+    img = "puzzle2.jpg" if kind == "rotate" else random.choice(PZ_IMAGES)
+    eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by, kind, img) VALUES (?, ?, ?, ?, ?, ?)", (now, ends, PUZZLE_PCT, by or 0, kind, img))
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b> ({ {'slide': 'пятнашки 4×4', 'rotate': 'поворот плиток 4×4', 'lights': 'погасите звёзды 5×5'}[kind]}): скидка {PUZZLE_PCT:g}% тем, кто соберет до {_fmt_dt(ends)} мск"
                        + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
     asyncio.create_task(puzzle_notify(eid, ends))
     return eid
@@ -8550,8 +8601,8 @@ async def start_puzzle(by: int | None = None) -> int | None:
 async def puzzle_notify(eid: int, ends: int):
     until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
     text = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>срочная головоломка!</b>\n\n"
-            f"соберите картинку до <b>{until}</b> по москве — и получите скидку <b>{PUZZLE_PCT:g}%</b> на сутки. времени мало!")
-    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("собрать картинку", "puzzle", "start_menu", "5323479888852727676")]])
+            f"решите её до <b>{until}</b> по москве — и получите скидку <b>{PUZZLE_PCT:g}%</b> на сутки. времени мало!")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("решить головоломку", "puzzle", "start_menu", "5323479888852727676")]])
     people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS]
     people.sort(key=lambda u: not is_plus(u))   # grace plus — первыми
     sent = 0
