@@ -5953,7 +5953,7 @@ def left_text(ts: float) -> str:
     m = max(1, math.ceil(sec / 60))
     if m < 60:
         return f"{m} {ru_plural(m, 'минуту', 'минуты', 'минут')}"
-    if sec < 2 * 86400:
+    if sec < 36 * 3600:
         h = max(1, round(sec / 3600))
         return f"{h} {ru_plural(h, 'час', 'часа', 'часов')}"
     d = round(sec / 86400)
