@@ -479,7 +479,7 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
-      plus: !!d.plus, noPlus: !d.plus, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',
+      plus: !!d.plus, noPlus: !d.plus, hasSlug: !!d.slug, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',
       slugBtn: this.state.busy ? 'сохраняем…' : d.slug ? 'изменить ссылку' : 'сохранить ссылку', slugOp: this.state.busy ? '0.6' : '1',
       saveSlug() { self.saveSlug(); }, toPlus() { App.go('Plus', {}, { tab: true }); },
       wdAvail: 'доступно ' + F.num(d.wd_avail) + ' ₽', wdUnit: d.wd_unit ? F.num(d.wd_unit) + ' ₽ за звезду' : 'цена обновляется',

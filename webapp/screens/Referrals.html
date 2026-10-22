@@ -50,10 +50,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 
 <template data-if="plus"><div style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 14px; display: flex; flex-direction: column; gap: 10px">
 <div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700; flex: 1">Своя ссылка</span><span style="height: 22px; padding: 0 9px; border-radius: 11px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 11px; font-weight: 800; display: flex; align-items: center">Grace Plus</span></div>
-<div style="display: flex; align-items: center; border-radius: 14px; background: #08070A; border: 0.5px solid rgba(255,255,255,0.1); padding: 0 12px; height: 46px; gap: 2px; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px">
+<template data-if="hasSlug"><div style="display: flex; align-items: center; gap: 8px; border-radius: 14px; background: rgba(255,140,39,0.08); border: 0.5px solid rgba(255,165,58,0.35); padding: 4px 4px 4px 12px">
+<span data-raw style="flex: 1; min-width: 0; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; color: #FFC46B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{linkShort}}</span>
+<button type="button" onClick="{{copy}}" style="flex: none; height: 38px; padding: 0 12px; border-radius: 11px; border: 0; background: {{copyBg}}; color: {{copyFg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer">{{copyText}}</button>
+</div></template>
+<label style="display: flex; align-items: center; border-radius: 14px; background: #08070A; border: 0.5px solid rgba(255,255,255,0.1); padding: 0 12px; height: 46px; gap: 2px; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px; cursor: text">
 <span data-raw style="color: #6F6A73; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0">{{slugPrefix}}</span>
-<input data-slug-input type="text" inputmode="latin" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="24" placeholder="{{slugPh}}" style="flex: 1 0 90px; min-width: 90px; border: 0; outline: 0; background: transparent; color: #FFC46B; font-family: inherit; font-size: 13px; padding: 0">
-</div>
+<input data-slug-input type="text" inputmode="latin" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="24" placeholder="{{slugPh}}" style="flex: 1 0 90px; min-width: 90px; height: 100%; border: 0; outline: 0; background: transparent; color: #FFC46B; font-family: inherit; font-size: 13px; padding: 0">
+</label>
 <span style="font-size: 12px; color: #9A949E; line-height: 1.4">4–24 символа: латиница, цифры и «_». Старая ссылка продолжит работать.</span>
 <button type="button" onClick="{{saveSlug}}" style="height: 44px; border-radius: 14px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer; opacity: {{slugOp}}">{{slugBtn}}</button>
 </div></template>

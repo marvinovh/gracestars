@@ -1049,7 +1049,7 @@ async function viewRefs() {
     <div class="g3" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
       <div class="card" style="margin:0"><h2>своя ссылка${d.plus ? ' <span class="pill ok">grace plus</span>' : ''}</h2>
         ${d.plus ? `<p class="mut" style="margin:0 0 10px">вместо цифр — ваше имя. 4–24 символа: латиница, цифры и «_». старая ссылка продолжит работать.</p>
-        <div class="linkbox"><code class="mut2" style="flex:none">${esc(d.slug_prefix)}</code><input id="rs-i" maxlength="24" autocomplete="off" spellcheck="false" placeholder="${esc(d.slug || 'ваше_имя')}" style="flex:1;min-width:80px;background:transparent;border:0;outline:0;color:var(--acc2);font:inherit"><button class="btn2 acc" type="button" id="rs-b">${d.slug ? 'изменить' : 'сохранить'}</button></div>`
+        <label class="linkbox" style="cursor:text"><code class="mut2" style="flex:none">${esc(d.slug_prefix)}</code><input id="rs-i" maxlength="24" autocomplete="off" spellcheck="false" placeholder="${esc(d.slug || 'ваше_имя')}" style="flex:1;min-width:80px;background:transparent;border:0;outline:0;color:var(--acc2);font:inherit"><button class="btn2 acc" type="button" id="rs-b">${d.slug ? 'изменить' : 'сохранить'}</button></label>`
         : `<p class="mut" style="margin:0 0 12px">ссылка с вашим именем вместо цифр, например ${esc(d.slug_prefix)}vasya — в grace plus.</p><a class="btn2" href="#/plus">подробнее о grace plus</a>`}
       </div>
       <div class="card" style="margin:0"><h2>вывести бонус звёздами</h2>

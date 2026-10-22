@@ -4736,12 +4736,24 @@ REF_WD_MIN = 50   # минимум звезд для вывода (меньше 
 _ref_wd_busy: set = set()
 
 def ref_bonus_available(uid: int) -> float:
-    """сколько реф. бонуса можно вывести звездами: всё начисленное минус уже выведенное, но не больше текущего баланса
-    (баланс общий — если бонус уже потрачен на покупки, выводить нечего)"""
-    earned = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ?", (uid,), fetchone=True)[0] or 0
-    out = -(db_query("SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND reason = 'ref_stars'", (uid,), fetchone=True)[0] or 0)
-    bal = (get_user(uid) or [0, 0, 0])[2] or 0
-    return round(max(0.0, min(float(earned) - float(out), float(bal))), 2)
+    """сколько реф. бонуса можно вывести звездами — только деньги, пришедшие с рефералов (владелец, 22.10.2026: иначе абуз «пополнил баланс →
+    вывел звезды по себестоимости»). идем по журналу баланса: реф. начисления пополняют «реф. копилку», любое списание (покупка, доплата,
+    вывод) тратит сначала её; пополнения, возвраты, промокоды и прочее в копилку не идут. до журнала (строка open) — реф. бонусы до этого
+    момента, но не больше остатка"""
+    pool = 0.0
+    for delta, reason, ts in db_query("SELECT delta, reason, ts FROM balance_log WHERE user_id = ? ORDER BY id", (uid,), fetchall=True) or []:
+        delta = float(delta or 0)
+        if reason == "open":
+            before = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ? AND created_at <= ?", (uid, ts), fetchone=True)[0] or 0
+            pool = min(max(delta, 0.0), float(before))
+        elif reason in ("ref", "ref_release"):
+            pool += max(delta, 0.0)
+        elif reason == "ref_stars":
+            pool = max(0.0, pool + delta)   # вывод тратит копилку, возврат при сбое — возвращает
+        elif delta < 0:
+            pool = max(0.0, pool + delta)   # покупки с баланса тратят сначала реф. деньги
+    bal = float((get_user(uid) or [0, 0, 0])[2] or 0)
+    return round(max(0.0, min(pool, bal)), 2)
 
 async def ref_star_cost(n: int) -> float | None:
     """цена n звезд по себестоимости: цена fragment в TON + комиссия сети × курс TON, вверх до копейки. без наценки и без надбавок"""
