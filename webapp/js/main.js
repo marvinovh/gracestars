@@ -544,6 +544,7 @@ function siteOfferDecline() {
 async function offerSite(page) {
   const site = G.me && G.me.site_url;
   if (!IN_TG || !site || !TG || DESKTOP_PF.indexOf(TG.platform) < 0) return;
+  if (page === 'puzzle' || page === 'ttt') return;   // событие идет здесь и сейчас — не уводим на сайт (там игр нет)
   if (Date.now() - await siteOfferDeclinedAt() < SITE_OFFER_PAUSE) return;
   const url = site + '/' + (SITE_PAGE[page] || '');
   const btn = 'height:54px;border-radius:27px;border:0;font-family:inherit;font-size:17px;font-weight:700;cursor:pointer';
