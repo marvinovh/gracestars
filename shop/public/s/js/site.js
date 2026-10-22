@@ -957,10 +957,10 @@ function teamCard(t) {
   if (!t) return '';
   const w = Math.min(100, t.progress / t.target * 100), days = Math.max(0, Math.ceil((t.ends - Date.now() / 1000) / 86400));
   const prize = `скидка ${t.pct}% ${t.ttl_days === 1 ? 'на сутки' : 'на ' + t.ttl_days + ' дн.'}`;
-  const note = t.reached ? (t.joined ? `цель выполнена! ваша награда — ${prize} — уже начислена` : `цель выполнена! купите звёзды до воскресенья — тоже получите ${prize}`)
-    : (t.joined ? `ваш вклад: ${int(t.mine)} ★ ✓ — когда копилка наполнится, получите ${prize}` : `покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ${prize}`);
+  const note = t.reached ? (t.joined ? `цель выполнена! ваша награда — ${prize} — уже начислена` : `цель выполнена! купите звёзды до воскресенья — тоже получите ${prize.replace('скидка', 'скидку')}`)
+    : (t.joined ? `ваш вклад: ${int(t.mine)} ★ ✓ — когда копилка наполнится, получите ${prize.replace('скидка', 'скидку')}` : `покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ${prize}`);
   return `<div class="card team"><div class="rowx" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">общая копилка недели <span class="mut" style="font-size:14px;font-weight:400">· ${dm(t.week_from)}–${dm(t.week_to)}</span></h2><span class="mut2" style="font-size:13px">${t.reached ? 'выполнено' : days <= 1 ? 'последний день' : 'ещё ' + days + ' ' + plural(days, 'день', 'дня', 'дней')}</span></div>
-    <div style="margin:12px 0 10px"><b class="grad-t" style="font-size:34px">${int(t.progress)}</b> <span class="mut">из ${int(t.target)} ★ — все покупатели вместе</span></div>
+    <div style="margin:12px 0 10px"><b class="grad-t" style="font-size:34px;white-space:nowrap">${int(t.progress)}</b> <span class="mut">из ${int(t.target)} ★ — все покупатели вместе</span></div>
     <div class="prog" style="height:12px"><i style="width:${w.toFixed(1)}%"></i></div>
     <p style="margin:12px 0 0;font-size:14px;color:${t.joined || t.reached ? 'var(--ok)' : 'var(--mut)'}">${esc(note)}</p></div>`;
 }

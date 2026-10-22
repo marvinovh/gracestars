@@ -433,8 +433,8 @@ class ProfileScreen extends Screen {
       ...(() => { const t = d.team; if (!t) return { hasTeam: false };
         const w = Math.min(100, t.progress / t.target * 100), days = Math.max(0, Math.ceil((t.ends - Date.now() / 1000) / 86400));
         const prize = 'скидка ' + F.num(t.pct) + '% ' + (t.ttl_days === 1 ? 'на сутки' : 'на ' + t.ttl_days + ' дн.');
-        const note = t.reached ? (t.joined ? 'цель выполнена! ваша награда — ' + prize + ' — уже начислена' : 'цель выполнена! купите звёзды до воскресенья — тоже получите ' + prize)
-          : (t.joined ? 'ваш вклад: ' + F.money(t.mine) + ' ★ ✓ — когда копилка наполнится, получите ' + prize : 'покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ' + prize);
+        const note = t.reached ? (t.joined ? 'цель выполнена! ваша награда — ' + prize + ' — уже начислена' : 'цель выполнена! купите звёзды до воскресенья — тоже получите ' + prize.replace('скидка', 'скидку'))
+          : (t.joined ? 'ваш вклад: ' + F.money(t.mine) + ' ★ ✓ — когда копилка наполнится, получите ' + prize.replace('скидка', 'скидку') : 'покупайте звёзды как обычно — каждая покупка идёт в копилку. наберём цель — всем, кто покупал на этой неделе, ' + prize);
         return { hasTeam: true, teamProg: F.money(t.progress), teamTarget: F.money(t.target), teamW: w.toFixed(1) + '%', teamNote: note,
           teamWeek: 'общая копилка недели · ' + F.dm(t.week_from) + '–' + F.dm(t.week_to),
           teamNoteColor: t.joined || t.reached ? '#4CE06A' : '#C9C3CC', teamLeft: t.reached ? 'выполнено' : (days <= 1 ? 'последний день' : 'ещё ' + days + ' ' + F.plural(days, 'день', 'дня', 'дней')) }; })(),
