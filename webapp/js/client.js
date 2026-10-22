@@ -685,8 +685,8 @@ class TttScreen extends Screen {
     return {
       active: !!d.active, pct: F.num(d.pct || 0), moveSec: d.move_sec || 20, showMsg, msgTitle, msgText,
       miniCells: ['x', 'o', '', '', 'x', 'o', 'o', '', 'x'].map(t => ({ t: t ? mark(t) : '', c: t === 'x' ? '#FFA53A' : '#9A949E' })),
-      sub: d.active ? (d.test ? 'тест · только для вас · до ' + hhmm : 'турнир до ' + hhmm + ' мск · осталось ' + Math.ceil(left / 60) + ' мин') : 'сейчас турнира нет',
-      lobby, lobbyNote: d.test ? 'тест: соперник — бот, скидка не начисляется' : 'соперник — случайный покупатель grace',
+      sub: d.active ? (d.admins ? 'тест для админов · до ' + hhmm : d.test ? 'тест · только для вас · до ' + hhmm : 'турнир до ' + hhmm + ' мск · осталось ' + Math.ceil(left / 60) + ' мин') : 'сейчас турнира нет',
+      lobby, lobbyNote: d.admins ? 'тест для админов: соперник — другой админ, скидка не начисляется' : d.test ? 'тест: соперник — бот, скидка не начисляется' : 'соперник — случайный покупатель grace',
       joinText: st.busy ? 'подключаем…' : 'найти соперника', joinOp: st.busy ? '0.6' : '1',
       queue: !!d.active && d.queue && !(g && g.status === 'play'),
       game: showGame, playing: !!g && g.status === 'play', size, cells, opp: g ? g.opp : '', draws: g ? g.draws : 0, drawNote: !!g && g.status === 'play' && g.draws > 0,

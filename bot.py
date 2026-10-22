@@ -8533,10 +8533,15 @@ def ttt_result(board: str) -> str | None:
             return board[a]
     return "draw" if "." not in board else None
 
+TTT_ADMINS = -1   # test_uid = -1 — турнир только для админов: играют друг с другом, без скидки и без рассылки клиентам
+
 def ttt_active(uid: int | None = None):
+    """действующий турнир: личный тест владельца (с ботом) важнее, потом турнир для админов (только сотрудникам), потом общий"""
     now = int(time.time())
-    return db_query("SELECT id, ends_at, pct, test_uid FROM ttt_events WHERE starts_at <= ? AND ends_at > ? AND (test_uid IS NULL OR test_uid = ?) "
-                    "ORDER BY (test_uid IS NOT NULL) DESC, id DESC LIMIT 1", (now, now, uid if uid is not None else -1), fetchone=True)
+    staff = 1 if uid is not None and is_staff(uid) else 0
+    return db_query("SELECT id, ends_at, pct, test_uid FROM ttt_events WHERE starts_at <= ? AND ends_at > ? "
+                    "AND (test_uid IS NULL OR test_uid = ? OR (test_uid = -1 AND ? = 1)) ORDER BY (test_uid > 0) DESC, (test_uid = -1) DESC, id DESC LIMIT 1",
+                    (now, now, uid if uid is not None else -2, staff), fetchone=True)
 
 def ttt_verified(uid: int) -> bool:
     r = db_query("SELECT orders_count FROM users WHERE user_id = ?", (uid,), fetchone=True)
@@ -8640,7 +8645,7 @@ async def ttt_join(uid: int) -> str | None:
     g = ttt_game_of(eid, uid)
     if g and g[5] == "play":
         return None
-    if test_uid:   # тест владельца: соперник — бот
+    if test_uid and test_uid != TTT_ADMINS:   # личный тест владельца: соперник — бот
         ttt_new_game(eid, uid, TTT_BOT)
         return None
     now = time.time()
@@ -8679,7 +8684,7 @@ async def ttt_state(uid: int) -> dict:
     if not ev:
         return {"active": False}
     eid, ends, pct, test_uid = ev
-    out = {"active": True, "ends": ends, "pct": pct, "test": bool(test_uid), "move_sec": TTT_MOVE_SEC,
+    out = {"active": True, "ends": ends, "pct": pct, "test": bool(test_uid), "admins": test_uid == TTT_ADMINS, "move_sec": TTT_MOVE_SEC,
            "verified": bool(test_uid) or ttt_verified(uid),
            "won": bool(db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True))}
     g = ttt_game_of(eid, uid)
@@ -8719,8 +8724,20 @@ async def ttt_notify(eid: int, ends: int, pct: float):
         await asyncio.sleep(0.05)
     db_query("UPDATE ttt_events SET notified = ? WHERE id = ?", (sent, eid), commit=True)
 
-async def start_ttt(by: int | None = None, test_uid: int | None = None) -> int | None:
+async def start_ttt(by: int | None = None, test_uid: int | None = None, admins: bool = False) -> int | None:
     now = int(time.time())
+    if admins:   # турнир для админов: только сотрудникам, друг с другом, без скидки
+        db_query("UPDATE ttt_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, TTT_ADMINS, now), commit=True)
+        eid = db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, test_uid, created_by) VALUES (?, ?, ?, ?, ?)", (now, now + TTT_MIN * 60, TTT_PCT, TTT_ADMINS, by or 0))
+        text, kb = ttt_drop_message(now + TTT_MIN * 60, TTT_PCT)
+        text = "<b>[тест для админов]</b> " + text + "\n\nвидят и играют только сотрудники, скидка не начисляется."
+        staff = set(ADMIN_IDS) | {u for (u,) in db_query("SELECT user_id FROM staff", fetchall=True) or []}
+        for u in staff:
+            try:
+                await bot.send_message(u, text, reply_markup=kb)
+            except Exception:
+                pass
+        return eid
     if test_uid:   # тест владельца: только для него, соперник — бот, без рассылки и скидки
         db_query("UPDATE ttt_events SET ends_at = ? WHERE test_uid = ? AND ends_at > ?", (now, test_uid, now), commit=True)
         return db_insert("INSERT INTO ttt_events (starts_at, ends_at, pct, test_uid, created_by) VALUES (?, ?, ?, ?, ?)", (now, now + TTT_MIN * 60, TTT_PCT, test_uid, test_uid))
@@ -8771,6 +8788,15 @@ async def cmd_ttt(message: types.Message):
     when = datetime.datetime.fromtimestamp(pl["at"], MSK).strftime("%H:%M") if pl.get("at") else "сегодня не будет"
     await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> турнир запущен на " + f"{TTT_MIN} мин., приз {TTT_PCT:g}%." if eid
                           else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> турнир уже идет или продажи на паузе.") + f"\n\nслучайный по плану: {when}")
+
+@dp.message(Command("ttt_admins"))
+async def cmd_ttt_admins(message: types.Message):
+    """владелец: турнир только для админов — играют друг с другом, клиентам ничего не приходит, скидки нет"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await start_ttt(by=message.from_user.id, admins=True)
+    await message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> турнир для админов запущен на {TTT_MIN} мин. — приглашение ушло всем сотрудникам. "
+                         "заходите вдвоём, вас сведёт друг с другом.")
 
 @dp.message(Command("ttt_test"))
 async def cmd_ttt_test(message: types.Message):
