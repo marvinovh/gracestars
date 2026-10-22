@@ -1535,7 +1535,7 @@ async def admin_summary(request):
     p = request.query.get("p", "7")
     users = q1("SELECT COUNT(*), COALESCE(SUM(balance), 0), COALESCE(SUM(stars_bought), 0), COALESCE(SUM(orders_count), 0), COALESCE(SUM(total_spent), 0) FROM users")
     # итоги «за всё время» — по таблице продаж, а не по счетчикам в профилях: счетчики расходятся с продажами и пропадают при удалении аккаунта
-    sold_all = q1("SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions")
+    sold_all = q1(f"SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE {B.OWN_OUT}")
     sub_total = q1("SELECT COUNT(*) FROM sub_checks")[0] or 0
     sub_passed = q1("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'")[0] or 0
     price = await B.get_unit_price()
@@ -1560,7 +1560,7 @@ async def admin_summary(request):
     rev, prof, pl, pords, pstars = [], [], [], [], []
     for i in range(n):
         a, b = st + i * step, st + (i + 1) * step
-        r, oc, sc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, b))
+        r, oc, sc = q1(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {B.OWN_OUT}", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
         pr = B.plus_income(int(a), int(b))[1]   # подписки grace plus: в выручку и прибыль без себестоимости
         rev.append(round(r + pr)); prof.append(round(r + pr - c - sum(B.bonus_expense(int(a), int(b))))); pords.append(oc); pstars.append(sc)
@@ -1568,7 +1568,7 @@ async def admin_summary(request):
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st), en)
     _, _, prev_profit = B.net_profit(int(prev_st), int(prev_en))
-    turn = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (st, en))
+    turn = q1(f"SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ? AND {B.OWN_OUT}", (st, en))
     topups = q1("SELECT COALESCE(SUM(amount_rub), 0) FROM orders WHERE pay_type = 'topup' AND status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (st, en))[0]
     new_users = q1("SELECT COUNT(*) FROM users WHERE created_at >= ? AND created_at < ?", (0 if p not in ("t", "y", "7", "m", "30") else st, en))[0]
     sg = q1("SELECT COUNT(*), COALESCE(SUM(status = 'passed'), 0) FROM sub_checks WHERE created_at >= ? AND created_at < ?", (st, en))
@@ -1581,7 +1581,7 @@ async def admin_summary(request):
     for i in range(7):
         ds = d0 - datetime.timedelta(days=i)
         a = int(ds.timestamp())
-        r, oc = q1("SELECT COALESCE(SUM(amount_rub), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ?", (a, a + 86400))
+        r, oc = q1(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*) FROM transactions WHERE created_at >= ? AND created_at < ? AND {B.OWN_OUT}", (a, a + 86400))
         days7.append({"wd": wd[ds.weekday()], "dm": ds.strftime("%d.%m"), "rev": round(r), "orders": oc, "today": i == 0})
     return ok(
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=sold_all[0], orders_total=sold_all[1],

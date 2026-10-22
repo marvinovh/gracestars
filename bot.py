@@ -2842,12 +2842,51 @@ def backfill_referral_bonuses():
 
 def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, float]:
     until = until if until is not None else 1 << 40
-    rev = db_query("SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
+    rev = db_query(f"SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}", (since, until), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
     plus = plus_income(since, until)[1]   # подписки grace plus: чистая выручка, себестоимости нет
     return rev + plus, cost, rev + plus - cost - sum(bonus_expense(since, until))
 
-FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")   # зачисления на баланс, за которые никто не платил
+FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")
+# покупки владельцев (ADMIN_IDS) — не выручка: это их же деньги (решение владельца 22.10.2026). их себестоимость остается расходом (звезды реально
+# куплены), кроме покупок, после которых владелец в течение OWN_FUND_SEC пополнил звезды бота, — те ушли на подарки и уже вычитаются как подарки
+# (star_costs.free = 1, owner_funding_mark). начисления владельцам на баланс (кэшбэк, рефбонусы, награды) — тоже не расход
+OWN_OUT = f"user_id NOT IN {NOT_ADMIN}"
+OWN_FUND_SEC = 300   # зачисления на баланс, за которые никто не платил
+
+def owner_funding_mark(owner: int, ts: int) -> list:
+    """владелец пополнил звезды бота в ts: его покупки звезд за OWN_FUND_SEC до этого ушли на подарки — их себестоимость помечаем free
+    (иначе вычлась бы дважды: как себестоимость и как подарки). возвращает количество звезд помеченных покупок"""
+    out = []
+    for tid, at, n, b in db_query("SELECT id, created_at, stars, COALESCE(bonus_stars, 0) FROM transactions WHERE user_id = ? AND stars > 0 AND created_at BETWEEN ? AND ?",
+                                  (owner, ts - OWN_FUND_SEC, ts), fetchall=True) or []:
+        c = db_query("SELECT id FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND ABS(created_at - ?) <= 180 ORDER BY ABS(created_at - ?) LIMIT 1", (n + b, at, at), fetchone=True)
+        if c:
+            db_query("UPDATE star_costs SET free = 1 WHERE id = ?", (c[0],), commit=True)
+            out.append(n)
+    return out
+
+async def owner_funding_backfill():
+    """разово (22.10.2026): прошлые пополнения звезд бота владельцами из истории telegram (getStarTransactions) → пометить их покупки за 5 минут до"""
+    if _setting("owner_funding_backfilled") == "1":
+        return
+    off, n = 0, []
+    while True:
+        res, err = await tg_api("getStarTransactions", {"offset": off, "limit": 100})
+        if err:
+            logging.warning(f"owner_funding_backfill: {err}")
+            return
+        tx = (res or {}).get("transactions", [])
+        for t in tx:
+            src = t.get("source") or {}
+            uid = (src.get("user") or {}).get("id")
+            if src.get("type") == "user" and uid in ADMIN_IDS:
+                n += owner_funding_mark(uid, int(t["date"]))
+        if len(tx) < 100:
+            break
+        off += 100
+    _set_setting("owner_funding_backfilled", "1")
+    logging.info(f"owner_funding_backfill: {n}")
 
 def gifts_in_profit() -> bool:
     """подарки от бота вычитаются из чистой прибыли (решение владельца 21.10.2026; до этого, с 17.10, не вычитались). выключатель settings.gifts_in_profit = '0'"""
@@ -2865,8 +2904,8 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     баланс пользователя — отдельный кошелек: начисление на него — расход в момент начисления (рефбонус вычитается из прибыли того заказа,
     за который начислен), а покупка с баланса потом — обычная продажа с полной выручкой. придержанный бонус становится расходом, когда его начислили"""
     until = until if until is not None else 1 << 40
-    ref = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
-    free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ?",
+    ref = db_query(f"SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ? AND referrer_id NOT IN {NOT_ADMIN}", (since, until), fetchone=True)[0]
+    free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ? AND {OWN_OUT}",
                     (*FREE_BALANCE_REASONS, since, until), fetchone=True)[0]
     # подарки от бота (gift_costs: звезды × себестоимость звезды на момент отправки) — расход в момент отправки подарка, идут во вторую часть.
     # пополнение звезд бота владельцем (free-выдачи) в прибыль не входит, поэтому двойного счета нет: деньги, потраченные на звезды для подарков, возвращаются
@@ -3704,7 +3743,7 @@ def referral_day_lines(start_ts: int, end_ts: int) -> list[str]:
 async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.datetime) -> str:
     """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
-    T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
+    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}"   # без покупок владельцев
     rev, n_tx, stars, prem_n, bal_rub = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0), COALESCE(SUM(balance_rub), 0) {T}", (start_ts, end_ts))
     prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
@@ -3782,7 +3821,7 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     """отчет за месяц [start_ts, end_ts): деньги, дни, клиенты, воронка, выдача, рефералы"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
     args = (start_ts, end_ts)
-    T = "FROM transactions WHERE created_at >= ? AND created_at < ?"
+    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}"   # без покупок владельцев
     start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
     pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
@@ -4638,7 +4677,7 @@ def plus_cashback_total(user_id: int) -> float:
 def plus_income(since: int = 0, until: int | None = None) -> tuple[int, float]:
     """(число оплат, сумма) за grace plus за период — выручка без себестоимости; комиссия юkassa, как везде, не вычитается"""
     until = until if until is not None else 1 << 40
-    n, s = db_query("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM plus_payments WHERE status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ?", (since, until), fetchone=True)
+    n, s = db_query(f"SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM plus_payments WHERE status = 'paid' AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ? AND {OWN_OUT}", (since, until), fetchone=True)
     return int(n or 0), float(s or 0)
 
 def plus_activate(user_id: int, days: int, pm_id: str | None = None, card: str | None = None, price: float | None = None, kind: str = "first") -> int:
@@ -9620,7 +9659,9 @@ async def successful_payment_handler(message: types.Message):
         if requester != payer_id:
             try: await bot.send_message(requester, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {payer} оплатил счет: баланс бота пополнен на <b>{amount} ⭐</b>.")
             except Exception: pass
-    await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> {payer} (id {payer_id}) пополнил баланс бота на {amount} ⭐ для подарков (счет выставил админ {requester}).", TOPIC_GIFT)
+    marked = owner_funding_mark(payer_id, int(time.time())) if payer_id in ADMIN_IDS else []
+    await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> {payer} (id {payer_id}) пополнил баланс бота на {amount} ⭐ для подарков (счет выставил админ {requester})."
+                       + (f"\nего покупка {', '.join(f'{n} ⭐' for n in marked)} за последние 5 минут — на подарки: себестоимость считается расходом на подарки, не продажей" if marked else ""), TOPIC_GIFT)
     asyncio.create_task(check_bot_star_balance())
 
 @dp.callback_query(F.data == "admin_change_markup")
@@ -10950,6 +10991,7 @@ async def main():
     roulette_migrate_v2()
     roulette_add_trust()
     discount_src_backfill()
+    asyncio.create_task(owner_funding_backfill())
     backfill_events()
     backfill_referral_bonuses()
     backfill_balance_rub()
