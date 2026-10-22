@@ -673,7 +673,7 @@ class TttScreen extends Screen {
     const myTurn = g && g.status === 'play' && g.turn === g.me;
     const cells = g ? g.board.split('').map((ch, i) => {
       const hot = winLine.includes(i), free = ch === '.' && myTurn;
-      return { n: i + 1, x: ch === 'x', o: ch === 'o', cur: free ? 'pointer' : 'default',
+      return { n: i + 1, x: ch === 'x', o: ch === 'o', mp: Math.round((size - 16) / 3 * 0.55), cur: free ? 'pointer' : 'default',
         bg: hot ? (g.result === 'win' ? 'rgba(50,215,75,0.18)' : 'rgba(255,105,97,0.16)') : free ? '#1A171E' : '#141217',
         sh: hot ? 'inset 0 0 0 1.5px ' + (g.result === 'win' ? 'rgba(76,224,106,0.6)' : 'rgba(255,138,132,0.55)') : free ? 'inset 0 0 0 1px rgba(255,165,58,0.35)' : 'inset 0 0 0 1px rgba(255,255,255,0.06)',
         tap() { self.move(i); } };
@@ -689,7 +689,7 @@ class TttScreen extends Screen {
       lobby, lobbyNote: d.admins ? 'тест для админов: соперник — другой админ, скидка не начисляется' : d.test ? 'тест: соперник — бот, скидка не начисляется' : 'соперник — случайный покупатель grace',
       joinText: st.busy ? 'подключаем…' : 'найти соперника', joinOp: st.busy ? '0.6' : '1',
       queue: !!d.active && d.queue && !(g && g.status === 'play'),
-      game: showGame, playing: !!g && g.status === 'play', size, cells, opp: g ? g.opp : '', draws: g ? g.draws : 0, drawNote: !!g && g.status === 'play' && g.draws > 0,
+      game: showGame, playing: !!g && g.status === 'play', size, markPx: Math.round((size - 16) / 3 * 0.55), cells, opp: g ? g.opp : '', draws: g ? g.draws : 0, drawNote: !!g && g.status === 'play' && g.draws > 0,
       meMark: g ? mark(g.me) : '', opMark: g ? mark(g.me === 'x' ? 'o' : 'x') : '',
       meBg: 'linear-gradient(135deg, #FF8C27, #FCB825)', meFg: '#1A0E00', opBg: '#221F26', opFg: '#E7E2E9',
       turnText: myTurn ? 'ваш ход' : 'ход соперника…', turnColor: myTurn ? '#4CE06A' : '#9A949E',

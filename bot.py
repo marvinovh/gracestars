@@ -820,7 +820,7 @@ def make_friend_promo(owner_id: int, pct: float) -> tuple[str, str]:
 
 def discount_until_text(user_id: int) -> str:
     exp = discount_expires_at(user_id)
-    return f" (до {datetime.datetime.fromtimestamp(exp, MSK).strftime('%d.%m %H:%M')} мск)" if exp else ""
+    return f" (ещё {left_text(exp)})" if exp else ""
 
 _uname_seen: dict = {}   # user_id -> последнее имя, которое мы уже сверили с базой (чтобы не читать базу на каждое событие)
 
@@ -2095,9 +2095,8 @@ def home_discount_lines(user_id: int | None, rich: bool = True) -> list:
         origin = re.sub(r"\s*·\s*от \d+ ⭐$", "", str(src or "")).strip()
         exp = discount_expires_at(user_id)
         if exp:
-            when = (f"<tg-time unix=\"{int(exp)}\" format=\"r\">скоро</tg-time>" if rich
-                    else datetime.datetime.fromtimestamp(exp, MSK).strftime("%d.%m в %H:%M"))
-            tail = f" — сгорит {when}" if rich else f" — действует до {when}"
+            when = (f"<tg-time unix=\"{int(exp)}\" format=\"r\">скоро</tg-time>" if rich else f"через {left_text(exp)}")
+            tail = f" — сгорит {when}"
         else:
             tail = ""
         out.append(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>у вас {what}</b>"
@@ -4143,7 +4142,7 @@ async def process_profile(callback: types.CallbackQuery):
     discount_txt = f"\n<tg-emoji emoji-id='5323539670502518495'>✉️</tg-emoji> <b>активная скидка:</b> {discount}%{discount_until_text(callback.from_user.id)}\n" if discount > 0 else ""
     fl_ = flash_best(callback.from_user.id)
     if fl_:
-        discount_txt += f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(fl_[1])}»:</b> скидка {fl_[0]:g}% до {datetime.datetime.fromtimestamp(fl_[2], MSK).strftime('%d.%m %H:%M')} мск\n"
+        discount_txt += f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(fl_[1])}»:</b> скидка {fl_[0]:g}%, ещё {left_text(fl_[2])}\n"
     
     fast_buy = user[11] if len(user) > 11 and user[11] else 0
     fb_mark = "✅" if fast_buy else "❌"
@@ -4499,7 +4498,7 @@ async def discount_expiry_scheduler():
                     mn = discount_min_of(src)
                     try:
                         await bot.send_message(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скидка {pct:g}%{f' на заказ от {mn} ⭐' if mn else ''} скоро сгорит</b>\n\n"
-                                                    f"она действует до {_msk_when(exp)} — потом пропадёт. успейте купить звезды по сниженной цене.", reply_markup=kb)
+                                                    f"она сгорит через {left_text(exp)}. успейте купить звезды по сниженной цене.", reply_markup=kb)
                     except Exception as e:
                         logging.info(f"discount notify {uid}: {e}")
                     await asyncio.sleep(0.05)
@@ -5947,6 +5946,18 @@ class ReviewStates(StatesGroup):
 
 REVIEWS_MIN_SHOW = 25        # рейтинг на главном показываем, когда отзывов хотя бы столько
 _rev_cache = {"ts": 0.0, "val": (0.0, 0)}
+
+def left_text(ts: float) -> str:
+    """сколько осталось до момента — для клиентов вместо «до HH:MM по москве» (владелец, 22.10.2026): «10 минут», «2 часа», «3 дня»"""
+    sec = max(0, ts - time.time())
+    m = max(1, math.ceil(sec / 60))
+    if m < 60:
+        return f"{m} {ru_plural(m, 'минуту', 'минуты', 'минут')}"
+    if sec < 2 * 86400:
+        h = max(1, round(sec / 3600))
+        return f"{h} {ru_plural(h, 'час', 'часа', 'часов')}"
+    d = round(sec / 86400)
+    return f"{d} {ru_plural(d, 'день', 'дня', 'дней')}"
 
 def ru_plural(n: int, one: str, few: str, many: str) -> str:
     n = abs(n) % 100
@@ -8389,7 +8400,7 @@ def flash_message(title: str, pct: float, ends: int) -> tuple[str, InlineKeyboar
     """уведомление об акции (в т.ч. золотой час) — и превью для владельца"""
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")]])
     text = (f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>акция «{html.escape(title)}»: скидка {pct:g}%</b>\n\n"
-            f"действует до {datetime.datetime.fromtimestamp(ends, MSK).strftime('%d.%m %H:%M')} по москве. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
+            f"действует ещё <b>{left_text(ends)}</b>. скидка применится автоматически к любой покупке звезд — просто выберите количество.")
     return text, kb
 
 async def broadcast_flash(sid: int):
@@ -8415,6 +8426,8 @@ async def broadcast_flash(sid: int):
         await asyncio.sleep(head)
         if not db_query("SELECT 1 FROM flash_sales WHERE id = ? AND active = 1", (sid,), fetchone=True):
             others = []   # акцию успели закрыть — остальным не шлем
+    if others:
+        text, kb = flash_message(title, pct, ends)   # «действует ещё …» — пересчитываем после раннего доступа plus
     for uid in others:
         try:
             await bot.send_message(uid, text, reply_markup=kb); sent += 1
@@ -8702,9 +8715,8 @@ async def ttt_state(uid: int) -> dict:
     return out
 
 def ttt_drop_message(ends: int, pct: float) -> tuple[str, InlineKeyboardMarkup]:
-    until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
     text = (f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> <b>турнир «крестики-нолики»!</b>\n\n"
-            f"до <b>{until}</b> по москве: заходите — сведём вас со случайным соперником. победа — скидка <b>{pct:g}%</b> на сутки. "
+            f"турнир идёт <b>{left_text(ends)}</b>: заходите — сведём вас со случайным соперником. победа — скидка <b>{pct:g}%</b> на сутки. "
             "турнир только для наших покупателей.")
     kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("играть", "ttt", "start_menu", "5323561935612980423")]])
     return text, kb
@@ -8952,9 +8964,8 @@ PZ_DROP_NAMES = {"slide": "пятнашки", "rotate": "поворот плит
 
 def puzzle_drop_message(kind: str, ends: int, pct: float) -> tuple[str, InlineKeyboardMarkup]:
     """уведомление о дропе головоломки (и превью для владельца — тот же текст)"""
-    until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
     text = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>срочная головоломка: {PZ_DROP_NAMES.get(kind, 'головоломка')}!</b>\n\n"
-            f"решите её до <b>{until}</b> по москве — и получите скидку <b>{pct:g}%</b> на сутки. времени мало!")
+            f"у вас <b>{left_text(ends)}</b> — решите её и получите скидку <b>{pct:g}%</b> на сутки. времени мало!")
     kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("решить головоломку", "puzzle", "start_menu", "5323479888852727676")]])
     return text, kb
 
@@ -9037,12 +9048,16 @@ def plus_best_time(uid: int) -> dict | None:
     h = datetime.datetime.now(MSK).hour
     if adj[h] < 0:
         end = next((((h + k) % 24) for k in range(1, 25) if adj[(h + k) % 24] != adj[h]), h)
-        return {"good": True, "text": f"сейчас звезда дешевле обычного примерно на {-adj[h]}% — до {end:02d}:00 мск"}
+        now = datetime.datetime.now(MSK)
+        t_end = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=(end - h) % 24 or 24)
+        return {"good": True, "text": f"сейчас звезда дешевле обычного примерно на {-adj[h]}% — ещё {left_text(t_end.timestamp())}"}
     if low >= 0:
         return None
     start = next(((h + k) % 24 for k in range(1, 25) if adj[(h + k) % 24] == low), None)
     end = next((((start + k) % 24) for k in range(1, 25) if adj[(start + k) % 24] != low), start)
-    return {"good": False, "text": f"дешевле всего с {start:02d}:00 до {end:02d}:00 мск — примерно на {-low}%"}
+    now = datetime.datetime.now(MSK)
+    t_start = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=(start - h) % 24 or 24)
+    return {"good": False, "text": f"дешевле всего будет через {left_text(t_start.timestamp())} — примерно на {-low}%"}
 
 async def flash_sale_scheduler():
     """закрывает истекшие акции и сбрасывает кэш цен"""
