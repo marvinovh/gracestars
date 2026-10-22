@@ -831,6 +831,14 @@ async def promo_apply(request):
     effect = (f"−{p[1]:g}%" if p[0] == "discount" else f"+{p[1]:g} ₽ на баланс" if p[0] == "balance" else f"+{int(p[1])} ⭐") if p else ""
     return ok(msg=text, code=code.strip().upper(), effect=effect)
 
+async def puzzle_get(request):
+    return ok(**B.puzzle_state(uid_of(request)))
+
+async def puzzle_solve(request):
+    moves = (await body(request)).get("moves")
+    okp, text = await B.puzzle_solve(uid_of(request), moves)
+    return ok(msg=text) if okp else err(text)
+
 async def review_offer_api(request):
     return ok(tx=B.review_offer(uid_of(request)))
 
@@ -2644,6 +2652,8 @@ def limit_group(request):
         return "rcp", 25
     if p == "/api/promo":
         return "promo", 10   # перебор промокодов
+    if p == "/api/puzzle/solve":
+        return "pz", 20
     if p.startswith("/avatar/"):
         return "avatar", 600
     if p.startswith("/api/"):
@@ -2707,6 +2717,8 @@ def make_app() -> web.Application:
     r.add_post("/api/review/text", U(review_text_api))
     r.add_post("/api/order/{ref}/check", U(order_check))
     r.add_post("/api/promo", U(promo_apply))
+    r.add_get("/api/puzzle", U(puzzle_get))
+    r.add_post("/api/puzzle/solve", U(puzzle_solve))
     r.add_post("/api/site/order/{ref}/tg", U(site_order_tg))
     r.add_get("/api/profile", U(profile))
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))

@@ -607,6 +607,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tx_id INTEGER UNIQUE, rating INTEGER, text TEXT, created_at INTEGER, rated_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS vpn_coupons (code TEXT PRIMARY KEY, tier TEXT, user_id INTEGER, used_at INTEGER)")
     # промокоды trust market (одноразовые −5%, заведены в базе trust), приз рулетки 'trust'
+    cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, notified INTEGER DEFAULT 0, created_by INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS team_rewards (week TEXT, user_id INTEGER, at INTEGER, PRIMARY KEY (week, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
@@ -3982,6 +3984,17 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+@dp.message(Command("puzzle"))
+async def cmd_puzzle(message: types.Message):
+    """владелец: запустить срочную головоломку прямо сейчас"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    eid = await start_puzzle(by=message.from_user.id)
+    pp = puzzle_plan_today()
+    when = datetime.datetime.fromtimestamp(pp["at"], MSK).strftime("%H:%M") if pp.get("at") else "сегодня не будет"
+    await message.answer(("<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> головоломка запущена на " + f"{PUZZLE_MIN} мин., скидка {PUZZLE_PCT:g}%." if eid
+                          else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> головоломка уже идет или продажи на паузе.") + f"\n\nслучайная по плану: {when}")
 
 @dp.message(Command("golden"))
 async def cmd_golden(message: types.Message):
@@ -7902,6 +7915,9 @@ CFG_FIELDS = {
     "GOLDEN_PCT": ("золотой час: скидка", float, 1, 50, 1, "%", "events"),
     "GOLDEN_MIN": ("золотой час: длительность", int, 5, 120, 1, "мин", "events"),
     "GOLDEN_CHANCE": ("золотой час: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
+    "PUZZLE_PCT": ("головоломка: скидка за сборку", float, 1, 50, 1, "%", "events"),
+    "PUZZLE_MIN": ("головоломка: сколько минут на сборку", int, 3, 60, 1, "мин", "events"),
+    "PUZZLE_CHANCE": ("головоломка: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
     "TEAM_GOAL_STARS": ("цель недели: звезд на всех", int, 500, 1000000, 1, "⭐", "events"),
     "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
@@ -7909,7 +7925,7 @@ CFG_FIELDS = {
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
     "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
 }
-CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час и цель недели"}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час, головоломка, цель недели"}
 
 def _cfg_key(name: str) -> str:
     return "cfg_" + name
@@ -8448,6 +8464,127 @@ async def team_reward_pass():
             pass
         await asyncio.sleep(0.05)
 
+# --- срочная головоломка (22.10.2026): собрать картинку 3×3 из плиток за PUZZLE_MIN минут — скидка PUZZLE_PCT% на сутки ---
+PUZZLE_PCT = 5.0
+PUZZLE_MIN = 10
+PUZZLE_CHANCE = 0.5
+PUZZLE_WINDOW = (11, 21)
+PZ_N = 3
+PZ_DONE = list(range(1, PZ_N * PZ_N)) + [0]   # 0 — пустая клетка
+
+def pz_near(i: int) -> list:
+    r, c = divmod(i, PZ_N)
+    return [a * PZ_N + b for a, b in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)) if 0 <= a < PZ_N and 0 <= b < PZ_N]
+
+def pz_shuffle() -> list:
+    """перемешиваем ходами от собранной картинки — так она всегда собирается"""
+    while True:
+        b, hole, prev = PZ_DONE[:], PZ_N * PZ_N - 1, None
+        for _ in range(80):
+            nxt = random.choice([x for x in pz_near(hole) if x != prev])
+            b[hole], b[nxt] = b[nxt], b[hole]
+            prev, hole = hole, nxt
+        if sum(1 for i, v in enumerate(b) if v and v != PZ_DONE[i]) >= 6:
+            return b
+
+def pz_check(start: list, moves) -> bool:
+    """ходы — номера клеток, по которым нажали; плитка рядом с пустой клеткой переезжает в нее. True — картинка собрана"""
+    if not isinstance(moves, list) or len(moves) > 3000:
+        return False
+    b = list(start)
+    for m in moves:
+        if not isinstance(m, int) or m < 0 or m >= len(b):
+            return False
+        hole = b.index(0)
+        if m not in pz_near(hole):
+            return False
+        b[hole], b[m] = b[m], b[hole]
+    return b == PZ_DONE
+
+def puzzle_active():
+    now = int(time.time())
+    return db_query("SELECT id, ends_at, pct FROM puzzle_events WHERE starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1", (now, now), fetchone=True)
+
+def puzzle_state(uid: int) -> dict:
+    ev = puzzle_active()
+    if not ev:
+        return {"active": False}
+    eid, ends, pct = ev
+    run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
+    if not run:
+        start = pz_shuffle()
+        db_query("INSERT OR IGNORE INTO puzzle_runs (event_id, user_id, start, started_at) VALUES (?, ?, ?, ?)", (eid, uid, json.dumps(start), int(time.time())), commit=True)
+        run = (json.dumps(start), None)
+    return {"active": True, "ends": ends, "pct": pct, "board": json.loads(run[0]), "solved": bool(run[1])}
+
+async def puzzle_solve(uid: int, moves) -> tuple[bool, str]:
+    ev = puzzle_active()
+    if not ev:
+        return False, "головоломка уже закончилась — ждите следующую"
+    eid, ends, pct = ev
+    run = db_query("SELECT start, solved_at FROM puzzle_runs WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True)
+    if not run:
+        return False, "откройте головоломку заново"
+    if run[1]:
+        return False, "вы уже собрали эту головоломку — награда получена"
+    if not pz_check(json.loads(run[0]), moves):
+        return False, "картинка не собрана — попробуйте ещё"
+    db_query("UPDATE puzzle_runs SET solved_at = ?, moves = ? WHERE event_id = ? AND user_id = ? AND solved_at IS NULL", (int(time.time()), len(moves), eid, uid), commit=True)
+    final, new = grant_discount(uid, pct, "головоломка", ttl=86400)
+    db_query("UPDATE puzzle_runs SET prize = ? WHERE event_id = ? AND user_id = ?", (int(new), eid, uid), commit=True)
+    await log_to_group(f"<tg-emoji emoji-id='5323722958231874072'>❤️</tg-emoji> головоломка: пользователь {uid} собрал за {len(moves)} ходов — "
+                       + (f"скидка {pct:g}%" if new else f"уже была скидка {final:g}%, оставлена"), TOPIC_ROULETTE)
+    return True, (f"скидка {pct:g}% на сутки — применится к следующей покупке автоматически" if new else f"у вас уже есть скидка {final:g}% — она больше, оставляем её")
+
+async def start_puzzle(by: int | None = None) -> int | None:
+    if puzzle_active() or fragment_paused():
+        return None
+    now = int(time.time())
+    ends = now + PUZZLE_MIN * 60
+    eid = db_insert("INSERT INTO puzzle_events (starts_at, ends_at, pct, created_by) VALUES (?, ?, ?, ?)", (now, ends, PUZZLE_PCT, by or 0))
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>срочная головоломка</b>: скидка {PUZZLE_PCT:g}% тем, кто соберет до {_fmt_dt(ends)} мск"
+                       + (f" (запустил {by})" if by else " (случайный запуск)"), TOPIC_MAIN)
+    asyncio.create_task(puzzle_notify(eid, ends))
+    return eid
+
+async def puzzle_notify(eid: int, ends: int):
+    until = datetime.datetime.fromtimestamp(ends, MSK).strftime("%H:%M")
+    text = (f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>срочная головоломка!</b>\n\n"
+            f"соберите картинку до <b>{until}</b> по москве — и получите скидку <b>{PUZZLE_PCT:g}%</b> на сутки. времени мало!")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("собрать картинку", "puzzle", "start_menu", "5323479888852727676")]])
+    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS]
+    people.sort(key=lambda u: not is_plus(u))   # grace plus — первыми
+    sent = 0
+    for uid in people:
+        if time.time() > ends - 90:
+            break
+        try:
+            await bot.send_message(uid, text, reply_markup=kb); sent += 1
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+    db_query("UPDATE puzzle_events SET notified = ? WHERE id = ?", (sent, eid), commit=True)
+
+def puzzle_plan_today() -> dict:
+    day = datetime.datetime.now(MSK).date().isoformat()
+    try:
+        plan = json.loads(_setting("puzzle_plan") or "null")
+    except Exception:
+        plan = None
+    if not plan or plan.get("day") != day:
+        at = None
+        if random.random() < PUZZLE_CHANCE:
+            a, b = PUZZLE_WINDOW
+            start = datetime.datetime.combine(datetime.datetime.now(MSK).date(), datetime.time(0, 0), MSK)
+            for _ in range(20):   # не ближе часа к золотому часу
+                at = int((start + datetime.timedelta(minutes=random.randint(a * 60, b * 60 - PUZZLE_MIN))).timestamp())
+                g = (golden_plan_today() or {}).get("at")
+                if not g or abs(at - g) >= 3600:
+                    break
+        plan = {"day": day, "at": at, "done": False}
+        _set_setting("puzzle_plan", json.dumps(plan))
+    return plan
+
 async def golden_team_scheduler():
     """раз в минуту: золотой час по плану дня и награды за цель сообщества"""
     await asyncio.sleep(40)
@@ -8461,6 +8598,14 @@ async def golden_team_scheduler():
                     _set_setting("golden_plan", json.dumps(plan))
                     if now - plan["at"] <= 600:   # после долгого простоя прошедшее не запускаем
                         await start_golden_hour()
+            if _setting("puzzle_on", "1") != "0":
+                pp = puzzle_plan_today()
+                now = int(time.time())
+                if pp["at"] and not pp["done"] and now >= pp["at"]:
+                    pp["done"] = True
+                    _set_setting("puzzle_plan", json.dumps(pp))
+                    if now - pp["at"] <= 600:
+                        await start_puzzle()
             await team_reward_pass()
         except Exception as e:
             logging.error(f"golden_team_scheduler: {e}")

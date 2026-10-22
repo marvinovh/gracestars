@@ -521,6 +521,70 @@ class SupportScreen extends Screen {
   }
 }
 
+/* ---------------- срочная головоломка: «пятнашки» 3×3 с картинкой; ходы проверяет сервер ---------------- */
+const PZ_DONE = '1,2,3,4,5,6,7,8,0';
+const pzNear = i => { const r = Math.floor(i / 3), c = i % 3; return [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(([a, b]) => a >= 0 && a < 3 && b >= 0 && b < 3).map(([a, b]) => a * 3 + b); };
+
+class PuzzleScreen extends Screen {
+  constructor(p) { super(p); this.d = null; this.state = { board: null, moves: [], won: false, winText: '', sending: false, nums: true }; }
+  async load() {
+    this.d = await api('/puzzle');
+    if (this.d.active) {
+      this.state.board = this.d.board.slice();
+      if (this.d.solved) { this.state.won = true; this.state.winText = 'вы уже собрали эту головоломку — скидка получена'; }
+    }
+    this.every(1000, () => App.schedule());
+  }
+  tap(i) {
+    const st = this.state;
+    if (st.won || st.sending || !this.d || !this.d.active || this.d.ends <= Date.now() / 1000) return;
+    const b = st.board, hole = b.indexOf(0);
+    if (!pzNear(hole).includes(i)) { UI.haptic('light'); return; }
+    b[hole] = b[i]; b[i] = 0;
+    st.moves.push(i);
+    UI.haptic('select');
+    App.schedule();
+    if (b.join() === PZ_DONE) this.later(260, () => this.submit());
+  }
+  async submit() {
+    const st = this.state;
+    st.sending = true;
+    try {
+      const r = await api('/puzzle/solve', { body: { moves: st.moves } });
+      st.won = true; st.winText = r.msg; UI.haptic('success');
+    } catch (e) { UI.err(e); }
+    st.sending = false; App.schedule();
+  }
+  renderVals() {
+    const self = this, d = this.d || {}, st = this.state;
+    if (st.won && st.frozen == null) st.frozen = Math.max(0, Math.floor(d.ends - Date.now() / 1000));   // собрал — таймер останавливается
+    const left = st.won ? st.frozen : d.active ? Math.max(0, Math.floor(d.ends - Date.now() / 1000)) : 0;
+    const active = !!d.active && (left > 0 || st.won);
+    const size = Math.min(336, Math.max(240, (window.innerWidth || 360) - 44)), gap = 6, w = (size - gap * 2) / 3;
+    const tiles = [];
+    if (active && st.board) for (let n = 1; n <= 8; n++) {
+      const pos = st.board.indexOf(n), home = n - 1;
+      tiles.push({ n, x: (pos % 3) * (w + gap), y: Math.floor(pos / 3) * (w + gap), w, bgs: size, bgx: -(home % 3) * (w + gap), bgy: -Math.floor(home / 3) * (w + gap),
+        op: st.won ? '0' : '1', nd: st.nums ? 'flex' : 'none', tap() { self.tap(pos); } });
+    }
+    const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, '0'), hot = left < 60;
+    const colors = ['#FF8C27', '#FCB825', '#FFC46B', '#FFFFFF', '#32D74B'];
+    return {
+      active, idle: !active, won: active && st.won, playing: active && !st.won, size, tiles,
+      sub: active ? (st.won ? 'готово!' : 'соберите картинку, пока идёт таймер') : 'сейчас головоломки нет',
+      idleTitle: d.active ? 'время вышло' : 'ждите следующую головоломку',
+      left: mm + ':' + ss, moves: st.moves.length, pct: F.num(d.pct || 0),
+      timerFg: hot ? '#FF8A84' : '#FFC46B', timerBg: hot ? 'rgba(255,105,97,0.12)' : 'rgba(255,140,39,0.12)', timerBorder: hot ? 'rgba(255,105,97,0.4)' : 'rgba(255,165,58,0.35)',
+      boardBorder: st.won ? '#4CE06A' : 'rgba(255,165,58,0.35)', boardCls: st.won ? 'pzwin' : '',
+      winText: st.winText, numsBtn: st.nums ? 'скрыть цифры' : 'показать цифры',
+      conf: st.won ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
+      toggleNums() { st.nums = !st.nums; App.schedule(); },
+      toBuy() { App.go('Main', {}, { tab: true }); },
+      back() { App.back(); },
+    };
+  }
+}
+
 /* ---------------- рулетка ---------------- */
 const R_LABELS = ['3%', '5%', '7%', '10%', '15%', '50★', 'спин', 'VPN', 'VPN LTE', 'пусто'];
 
