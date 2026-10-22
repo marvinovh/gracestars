@@ -48,6 +48,31 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span data-fit style="position: relative; white-space: nowrap">Поделиться с другом</span></button>
 </div>
 
+<template data-if="plus"><div style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 15px; font-weight: 700; flex: 1">Своя ссылка</span><span style="height: 22px; padding: 0 9px; border-radius: 11px; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-size: 11px; font-weight: 800; display: flex; align-items: center">Grace Plus</span></div>
+<div style="display: flex; align-items: center; border-radius: 14px; background: #08070A; border: 0.5px solid rgba(255,255,255,0.1); padding: 0 12px; height: 46px; gap: 2px; font-family: ui-monospace, 'SF Mono', monospace; font-size: 13px">
+<span data-raw style="color: #6F6A73; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0">{{slugPrefix}}</span>
+<input data-slug-input type="text" inputmode="latin" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="24" placeholder="{{slugPh}}" style="flex: 1 0 90px; min-width: 90px; border: 0; outline: 0; background: transparent; color: #FFC46B; font-family: inherit; font-size: 13px; padding: 0">
+</div>
+<span style="font-size: 12px; color: #9A949E; line-height: 1.4">4–24 символа: латиница, цифры и «_». Старая ссылка продолжит работать.</span>
+<button type="button" onClick="{{saveSlug}}" style="height: 44px; border-radius: 14px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer; opacity: {{slugOp}}">{{slugBtn}}</button>
+</div></template>
+<template data-if="noPlus"><button type="button" onClick="{{toPlus}}" style="flex: none; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); padding: 14px; display: flex; align-items: center; gap: 12px; color: #FFFFFF; font-family: inherit; text-align: left; cursor: pointer">
+<span style="flex: none; width: 40px; height: 40px; border-radius: 13px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 700">Своя ссылка с вашим именем</span><span style="font-size: 12px; color: #9A949E; line-height: 1.4">например {{slugExample}} — в Grace Plus</span></span>
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6F6A73" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+</button></template>
+
+<div style="flex: none; border-radius: 22px; background: linear-gradient(165deg, rgba(50,215,75,0.12), rgba(50,215,75,0.02) 70%); border: 0.5px solid rgba(50,215,75,0.35); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 15px; font-weight: 700; flex: 1">Вывести бонус звёздами</span><span style="font-size: 13px; color: #4CE06A; font-weight: 700">{{wdAvail}}</span></div>
+<span style="font-size: 13px; color: #C9C3CC; line-height: 1.45">По себестоимости — без нашей наценки: {{wdUnit}}. Звёзды придут на ваш {{wdTo}}.</span>
+<template data-if="wdCan"><div style="display: flex; gap: 8px">
+<input data-wd-input type="number" inputmode="numeric" min="{{wdMin}}" max="{{wdMax}}" placeholder="{{wdMax}}" style="flex: 1; min-width: 0; height: 46px; border-radius: 14px; border: 0.5px solid rgba(255,255,255,0.12); background: #08070A; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0 12px; box-sizing: border-box">
+<button type="button" onClick="{{withdraw}}" style="flex: none; height: 46px; padding: 0 16px; border-radius: 14px; border: 0; background: linear-gradient(135deg, #32D74B, #23A93A); color: #04150A; font-family: inherit; font-size: 15px; font-weight: 800; cursor: pointer; opacity: {{wdOp}}">{{wdBtn}}</button>
+</div></template>
+<template data-if="wdNote"><span style="font-size: 12px; color: #9A949E; line-height: 1.4">{{wdNoteText}}</span></template>
+</div>
+
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
 <div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 6px"><span style="width: 28px; height: 28px; border-radius: 9px; background: rgba(255,140,39,0.16); color: #FFC46B; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center">1</span><span style="font-size: 12px; line-height: 1.3; color: #E7E2E9">Друг заходит по ссылке</span></div>
 <div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 6px"><span style="width: 28px; height: 28px; border-radius: 9px; background: rgba(255,140,39,0.16); color: #FFC46B; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center">2</span><span style="font-size: 12px; line-height: 1.3; color: #E7E2E9">Покупает звёзды</span></div>

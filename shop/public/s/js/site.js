@@ -919,6 +919,7 @@ async function viewPlus() {
         <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>рулетка дважды в день, и скидка не блокирует прокрутку.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('friend')}</span><b class="bnum grad-t">${pct(d.ref_first)}</b><h3>с покупок друзей</h3><p>вместо ${pct(d.ref_first_base)} с первой и ${pct(d.ref_next)} вместо ${pct(d.ref_next_base)} — со следующих.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки открываются вам сразу, остальным — позже.</p></div>
+        <div class="bx w6 slim"><span class="ic2">${ico('friend')}</span><div><h3>своя реферальная ссылка</h3><p>вместо цифр — ваше имя: t.me/gracestars_bot?start=vasya. задаётся в разделе «рефералы»</p></div></div>
         <div class="bx w6 slim"><span class="ic2">${ico('shield')}</span><div><h3>приоритет в поддержке и значок в профиле</h3><p>на ваши обращения отвечаем первыми</p></div></div>
       </div></div>
     <div class="card"><h2>обычный аккаунт и grace plus</h2>
@@ -1045,6 +1046,20 @@ async function viewRefs() {
         </div>
       </div></div>
     </div>
+    <div class="g3" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+      <div class="card" style="margin:0"><h2>своя ссылка${d.plus ? ' <span class="pill ok">grace plus</span>' : ''}</h2>
+        ${d.plus ? `<p class="mut" style="margin:0 0 10px">вместо цифр — ваше имя. 4–24 символа: латиница, цифры и «_». старая ссылка продолжит работать.</p>
+        <div class="linkbox"><code class="mut2" style="flex:none">${esc(d.slug_prefix)}</code><input id="rs-i" maxlength="24" autocomplete="off" spellcheck="false" placeholder="${esc(d.slug || 'ваше_имя')}" style="flex:1;min-width:80px;background:transparent;border:0;outline:0;color:var(--acc2);font:inherit"><button class="btn2 acc" type="button" id="rs-b">${d.slug ? 'изменить' : 'сохранить'}</button></div>`
+        : `<p class="mut" style="margin:0 0 12px">ссылка с вашим именем вместо цифр, например ${esc(d.slug_prefix)}vasya — в grace plus.</p><a class="btn2" href="#/plus">подробнее о grace plus</a>`}
+      </div>
+      <div class="card" style="margin:0"><h2>вывести бонус звёздами</h2>
+        <p class="mut" style="margin:0 0 10px">по себестоимости, без нашей наценки: ${d.wd_unit ? money(d.wd_unit) + ' ₽ за звезду' : 'цена обновляется'}. доступно <b class="grad-t">${money(d.wd_avail)} ₽</b>${d.username ? ` · придут на @${esc(d.username)}` : ''}.</p>
+        ${!d.has_username ? '<p class="mut2">нужен @username в настройках Telegram — звёзды придут на него</p>'
+          : d.wd_busy ? '<p class="mut2">вывод уже идёт — бот пришлёт сообщение</p>'
+          : (d.wd_unit && Math.floor(d.wd_avail / d.wd_unit) >= d.wd_min) ? `<div class="linkbox"><input id="wd-i" type="number" min="${d.wd_min}" placeholder="${Math.floor(d.wd_avail / d.wd_unit)}" style="flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font:inherit"><span class="mut2">⭐</span><button class="btn2 acc" type="button" id="wd-b">вывести</button></div>`
+          : `<p class="mut2">минимум ${d.wd_min} ⭐ — нужно от ${money(Math.ceil(d.wd_min * (d.wd_unit || 0) * 100) / 100)} ₽ бонуса</p>`}
+      </div>
+    </div>
     <div class="g3">
       <div class="kpi"><span>приглашено</span><b>${int(d.total)}</b></div>
       <div class="kpi"><span>из них купили</span><b>${int(d.buyers)}</b></div>
@@ -1069,6 +1084,20 @@ async function viewRefs() {
   $('rl-c').onclick = async () => {
     try { await navigator.clipboard.writeText(d.link); toast('ссылка скопирована'); }
     catch (_) { const r = document.createRange(); r.selectNodeContents($('rl')); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); toast('выделили ссылку — нажмите ctrl+c'); }
+  };
+  if ($('rs-b')) $('rs-b').onclick = async () => {
+    const v = ($('rs-i').value || '').trim().toLowerCase().replace(/^@/, '');
+    if (!v) return toast('введите имя для ссылки');
+    try { await api('/api/referrals/slug', { method: 'POST', body: { slug: v } }); toast('ссылка сохранена'); viewRefs(); }
+    catch (e) { toast(e.message); }
+  };
+  if ($('wd-b')) $('wd-b').onclick = async () => {
+    const n = parseInt($('wd-i').value || $('wd-i').placeholder, 10);
+    if (!n || n < d.wd_min) return toast('минимум ' + d.wd_min + ' звёзд');
+    if (!confirm('вывести ' + n + ' ⭐ на @' + d.username + '? спишется ≈ ' + money(Math.ceil(n * d.wd_unit * 100) / 100) + ' ₽ бонуса.')) return;
+    $('wd-b').disabled = true;
+    try { await api('/api/referrals/withdraw', { method: 'POST', body: { stars: n } }); toast('отправляем звёзды — бот пришлёт сообщение'); viewRefs(); }
+    catch (e) { toast(e.message); $('wd-b').disabled = false; }
   };
 }
 

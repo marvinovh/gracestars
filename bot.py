@@ -618,6 +618,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
     try: cursor.execute("ALTER TABLE puzzle_runs ADD COLUMN hint INTEGER")   # подсказка: одна на головоломку
     except Exception: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_games (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, x_uid INTEGER, o_uid INTEGER, board TEXT, turn TEXT, status TEXT, "
                    "deadline INTEGER, draws INTEGER DEFAULT 0, created_at INTEGER, ended_at INTEGER)")
@@ -4147,10 +4149,15 @@ async def cmd_start(message: types.Message, state: FSMContext):
             ref_id = int(args[1].split("_")[1])
             if ref_id != message.from_user.id: referrer_id = ref_id
         except ValueError: pass
+    slug_ref = None
+    if len(args) > 1 and not args[1].startswith(("ref_", "promo_", "src_", "buy_")):   # своя реф. ссылка grace plus: ?start=имя
+        slug_ref = ref_slug_owner(args[1])
+        if slug_ref and slug_ref != message.from_user.id:
+            referrer_id = slug_ref
                 
     username = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name)
     is_new, ref_id_db = register_user(message.from_user.id, username, referrer_id)
-    src = start_source(args)
+    src = "реферал" if slug_ref else start_source(args)
     track(message.from_user.id, "start", src)
     if is_new:
         db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, message.from_user.id), commit=True)
@@ -4317,7 +4324,7 @@ async def execute_topup_creation(event, state: FSMContext, user_id: int, amount:
 
 @dp.callback_query(F.data == "ref_menu")
 async def process_referral(callback: types.CallbackQuery):
-    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref_{callback.from_user.id}"
+    link = ref_link(callback.from_user.id)
     
     refs = db_query("SELECT username, stars_bought, orders_count, total_spent, user_id FROM users WHERE referrer_id = ? ORDER BY created_at DESC LIMIT 30", (callback.from_user.id,), fetchall=True)
     refs_text = ""
@@ -4335,7 +4342,9 @@ async def process_referral(callback: types.CallbackQuery):
         "<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>реферальная программа</b>\n\n"
         f"приглашайте друзей по вашей уникальной ссылке и получайте <b>{ref_pcts(callback.from_user.id)[0]:g}%</b> от суммы их первой покупки "
         f"и <b>{ref_pcts(callback.from_user.id)[1]:g}%</b> со всех последующих прямо на ваш баланс!" + ("\n<i>повышенная ставка — благодаря grace plus</i>" if is_plus(callback.from_user.id) else "") + "\n\n"
-        f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>ваша ссылка:</b>\n<code>{ref_link}</code>"
+        f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>ваша ссылка:</b>\n<code>{link}</code>"
+        + ("" if is_plus(callback.from_user.id) else "\n<i>своя ссылка с вашим именем — в grace plus</i>") + "\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> бонус можно вывести звездами по себестоимости — в мини-аппе, раздел «рефералы»"
         f"{refs_text}"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
@@ -4722,16 +4731,130 @@ def plus_set_auto(user_id: int, on: bool) -> str | None:
     _plus_cache.pop(user_id, None)
     return None
 
+# --- рефоводам (22.10.2026): вывод реф. бонуса звездами по себестоимости и своя реф. ссылка для grace plus ---
+REF_WD_MIN = 50   # минимум звезд для вывода (меньше fragment не продает)
+_ref_wd_busy: set = set()
+
+def ref_bonus_available(uid: int) -> float:
+    """сколько реф. бонуса можно вывести звездами: всё начисленное минус уже выведенное, но не больше текущего баланса
+    (баланс общий — если бонус уже потрачен на покупки, выводить нечего)"""
+    earned = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ?", (uid,), fetchone=True)[0] or 0
+    out = -(db_query("SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE user_id = ? AND reason = 'ref_stars'", (uid,), fetchone=True)[0] or 0)
+    bal = (get_user(uid) or [0, 0, 0])[2] or 0
+    return round(max(0.0, min(float(earned) - float(out), float(bal))), 2)
+
+async def ref_star_cost(n: int) -> float | None:
+    """цена n звезд по себестоимости: цена fragment в TON + комиссия сети × курс TON, вверх до копейки. без наценки и без надбавок"""
+    ton_rub, _ = await get_rates()
+    if not ton_rub:
+        return None
+    return math.ceil((n * get_star_cost_ton_db() + await get_network_fee_ton()) * ton_rub * 100) / 100
+
+async def ref_withdraw_stars(uid: int, username: str | None, n: int) -> str | None:
+    """вывод реф. бонуса звездами себе по себестоимости. None — выдача запущена (итог придет сообщением), иначе причина отказа.
+    в прибыли это ноль: бонус уже вычтен расходом при начислении, а продажа идет ровно по себестоимости. реф. бонус, кэшбэк,
+    серии и подарок за первую покупку с такого вывода не начисляются"""
+    if not username:
+        return "для вывода нужен @username в настройках Telegram — звезды придут на него"
+    if not isinstance(n, int) or n < REF_WD_MIN or n > MAX_STARS:
+        return f"от {REF_WD_MIN} звезд"
+    if fragment_paused():
+        return "выдача временно приостановлена — fragment недоступен, попробуйте позже"
+    if uid in _ref_wd_busy:
+        return "предыдущий вывод ещё идёт"
+    price = await ref_star_cost(n)
+    if not price:
+        return "курс обновляется — попробуйте через минуту"
+    avail = ref_bonus_available(uid)
+    if price > avail + 0.001:
+        return f"не хватает бонуса: {n} ⭐ стоят {price:.2f} ₽, доступно {avail:.2f} ₽"
+    _ref_wd_busy.add(uid)
+    recipient = "@" + username.lstrip("@")
+    balance_change(uid, -price, "ref_stars", f"{n} ⭐ на {recipient} по себестоимости")
+    asyncio.create_task(_ref_withdraw_job(uid, recipient, n, price))
+    return None
+
+async def _ref_withdraw_job(uid: int, recipient: str, n: int, price: float):
+    t0 = time.time()
+    try:
+        ctx = {}
+        ok = await issue_stars_via_fragment(recipient, n, ctx)
+        if ok:
+            db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient, tx_hash, paid_at, deliver_sec, discount_src) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (uid, price, n, int(time.time()), recipient, ctx.get("tx_hash"), int(t0), round(time.time() - t0, 1), "вывод реф. бонуса"), commit=True)
+            tx_paid_from_balance(uid, price)
+            try:
+                await bot.send_message(uid, f"<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> <b>{n} ⭐</b> отправлены на {html.escape(recipient)} — реферальный бонус выведен по себестоимости ({price:.2f} ₽).")
+            except Exception:
+                pass
+            await log_to_group(f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> вывод реф. бонуса звездами: {uid} — {n} ⭐ на {html.escape(recipient)} за {price:.2f} ₽ (себестоимость)", TOPIC_REF)
+        elif ctx.get("ambiguous"):
+            await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch вывод реф. бонуса {uid}: {n} ⭐ на {html.escape(recipient)} — таймаут fragment, {price:.2f} ₽ списаны и НЕ возвращены. проверьте кошелек.", TOPIC_MAIN)
+            try:
+                await bot.send_message(uid, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает — проверяем, дошли ли звезды. если нет — вернём бонус на баланс.")
+            except Exception:
+                pass
+        else:
+            balance_change(uid, price, "ref_stars", "возврат: выдача не прошла")   # та же причина — доступный бонус восстанавливается
+            try:
+                await bot.send_message(uid, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> звезды не отправлены — бонус вернулся на баланс, попробуйте позже.")
+            except Exception:
+                pass
+    except Exception as e:
+        logging.error(f"ref withdraw {uid}: {e}")
+    finally:
+        _ref_wd_busy.discard(uid)
+
+REF_SLUG_RE = re.compile(r"^[a-z0-9_]{4,24}$")
+REF_SLUG_RESERVED_PREFIX = ("ref_", "promo_", "src_", "buy_", "wl_", "sl_", "pay_", "admin")
+REF_SLUG_RESERVED = {"grace", "gracestars", "support", "help", "start", "plus", "stars", "premium", "roulette", "profile", "referrals", "puzzle", "ttt"}
+REF_SLUG_COOLDOWN = 86400   # менять не чаще раза в сутки
+
+def ref_slug_of(uid: int) -> str | None:
+    r = db_query("SELECT slug FROM ref_slugs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1", (uid,), fetchone=True)
+    return r[0] if r else None
+
+def ref_slug_owner(slug: str) -> int | None:
+    r = db_query("SELECT user_id FROM ref_slugs WHERE slug = ?", ((slug or "").lower(),), fetchone=True)
+    return int(r[0]) if r else None
+
+def ref_link(uid: int) -> str:
+    """реф. ссылка: своя (grace plus) или обычная ref_<id>. старые свои ссылки человека продолжают работать и после смены и после конца plus"""
+    slug = ref_slug_of(uid)
+    return f"https://t.me/{BOT_USERNAME}?start={slug or f'ref_{uid}'}"
+
+def ref_slug_set(uid: int, slug: str) -> str | None:
+    """своя реф. ссылка (только grace plus). None — ок, иначе причина"""
+    if not is_plus(uid):
+        return "своя ссылка — преимущество grace plus"
+    slug = (slug or "").strip().lower().lstrip("@")
+    if not REF_SLUG_RE.match(slug):
+        return "от 4 до 24 символов: латиница, цифры и «_»"
+    if slug.isdigit() or slug.startswith(REF_SLUG_RESERVED_PREFIX) or slug in REF_SLUG_RESERVED:
+        return "это имя занято"
+    owner = ref_slug_owner(slug)
+    if owner == uid:
+        db_query("UPDATE ref_slugs SET created_at = ? WHERE slug = ?", (int(time.time()), slug), commit=True)   # вернуть себе старое имя
+        return None
+    if owner:
+        return "это имя уже занято — попробуйте другое"
+    last = db_query("SELECT MAX(created_at) FROM ref_slugs WHERE user_id = ?", (uid,), fetchone=True)[0]
+    if last and time.time() - last < REF_SLUG_COOLDOWN:
+        return "менять ссылку можно раз в сутки — снова можно через " + left_text(last + REF_SLUG_COOLDOWN)
+    db_query("INSERT INTO ref_slugs (slug, user_id, created_at) VALUES (?, ?, ?)", (slug, uid, int(time.time())), commit=True)
+    return None
+
 def plus_perks_html(short: bool = False) -> str:
     """перечень преимуществ grace plus для сообщений бота. единый источник — при добавлении преимущества править только его (и экран Plus.html, оферту).
     числа берутся из текущих настроек, поэтому сообщения не устаревают"""
     rf, rn = max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
     if short:
-        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%"
+        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%, своя реф. ссылка"
     return (f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
             f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
             f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
             f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> рефералы: {rf:g}% с первой покупки друга и {rn:g}% с остальных\n"
+            f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> своя реферальная ссылка с вашим именем: t.me/{BOT_USERNAME}?start=имя\n"
             f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене")
 
 def _plus_date(ts: int) -> str:
@@ -6371,7 +6494,8 @@ async def admin_promo_stats(callback: types.CallbackQuery):
 
 BAL_REASONS = {"ref": "реферальный бонус", "ref_release": "придержанный рефбонус начислен", "purchase": "покупка с баланса", "mix": "часть заказа с баланса",
                "refund": "возврат", "topup": "пополнение", "promo": "промокод", "reward": "награда за достижение", "admin": "изменено админом",
-               "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)", "cashback": "кэшбэк grace plus"}
+               "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)", "cashback": "кэшбэк grace plus",
+               "ref_stars": "реф. бонус выведен звездами"}
 
 def balance_change(user_id: int, delta: float, reason: str, meta: str = "", actor: int | None = None) -> float:
     """единственный способ менять баланс: обновляет users.balance и пишет строку в журнал. возвращает новый баланс"""

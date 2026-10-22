@@ -1316,9 +1316,25 @@ async def referrals(request):
     fp, np_ = B.ref_pcts(uid)
     earned = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ?", (uid,))[0] or 0
     buyers = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ? AND orders_count > 0", (uid,))[0] or 0
-    return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=ref_{uid}", first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
+    avail = B.ref_bonus_available(uid)
+    one = await B.ref_star_cost(1000)   # цена звезды по себестоимости (на 1000 — чтобы комиссия сети почти не влияла)
+    return ok(link=B.ref_link(uid), slug=B.ref_slug_of(uid), plus=B.is_plus(uid), slug_prefix=f"t.me/{B.BOT_USERNAME}?start=",
+              wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
+              has_username=bool(request["user"].get("username")), username=request["user"].get("username"), first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
               earned=round(float(earned), 2), buyers=buyers, unit=round(await B.get_unit_price(), 4),
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
+
+
+async def referrals_slug(request):
+    uid = uid_of(request)
+    e = B.ref_slug_set(uid, str((await body(request)).get("slug") or ""))
+    return err(e) if e else await referrals(request)
+
+async def referrals_withdraw(request):
+    uid = uid_of(request)
+    n = B.parse_int(str((await body(request)).get("stars", "")), B.REF_WD_MIN, B.MAX_STARS)
+    e = await B.ref_withdraw_stars(uid, request["user"].get("username"), n if n is not None else -1)
+    return err(e) if e else await referrals(request)
 
 
 # ---------------------------------------------------------------- клиент: рулетка
@@ -2678,6 +2694,8 @@ def limit_group(request):
         return "promo", 10   # перебор промокодов
     if p == "/api/puzzle/solve":
         return "pz", 20
+    if p in ("/api/referrals/slug", "/api/referrals/withdraw"):
+        return "refx", 20   # перебор занятых имен
     if p.startswith("/avatar/"):
         return "avatar", 600
     if p.startswith("/api/"):
@@ -2757,6 +2775,8 @@ def make_app() -> web.Application:
     r.add_post("/api/plus/subscribe", U(plus_subscribe))
     r.add_post("/api/plus/auto", U(plus_auto))
     r.add_get("/api/referrals", U(referrals))
+    r.add_post("/api/referrals/slug", U(referrals_slug))
+    r.add_post("/api/referrals/withdraw", U(referrals_withdraw))
     r.add_get("/api/support", U(support_get))
     r.add_post("/api/support/message", U(support_send))
     r.add_get("/api/roulette", U(roulette))

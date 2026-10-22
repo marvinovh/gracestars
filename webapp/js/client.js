@@ -120,7 +120,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next),
+      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), botName: (G.me && G.me.bot_username) || 'gracestars_bot',
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
@@ -447,8 +447,30 @@ class ProfileScreen extends Screen {
 }
 
 class ReferralsScreen extends Screen {
-  constructor(p) { super(p); this.state = { copied: false }; }
+  constructor(p) { super(p); this.state = { copied: false, busy: false }; }
   async load() { this.d = await api('/referrals'); }
+  async saveSlug() {
+    const el = document.querySelector('[data-slug-input]');
+    const v = ((el && el.value) || '').trim().toLowerCase().replace(/^@/, '');
+    if (!v) return UI.toast('введите имя для ссылки', 'err');
+    if (this.state.busy) return;
+    this.setState({ busy: true });
+    try { this.d = await api('/referrals/slug', { body: { slug: v } }); if (el) el.value = ''; UI.haptic('success'); UI.toast('ссылка сохранена'); }
+    catch (e) { UI.err(e); }
+    this.setState({ busy: false });
+  }
+  async withdraw() {
+    const d = this.d, el = document.querySelector('[data-wd-input]');
+    const n = parseInt((el && el.value) || this.wdMax(), 10);
+    if (!n || n < d.wd_min) return UI.toast('минимум ' + d.wd_min + ' звёзд', 'err');
+    if (this.state.busy) return;
+    if (!(await UI.confirm('вывести ' + n + ' ⭐ на @' + (d.username || 'ваш аккаунт') + '? спишется ≈ ' + F.num(Math.ceil(n * d.wd_unit * 100) / 100) + ' ₽ бонуса.'))) return;
+    this.setState({ busy: true });
+    try { this.d = await api('/referrals/withdraw', { body: { stars: n } }); if (el) el.value = ''; UI.haptic('success'); UI.toast('отправляем звёзды — бот пришлёт сообщение'); }
+    catch (e) { UI.err(e); }
+    this.setState({ busy: false });
+  }
+  wdMax() { const d = this.d; return d.wd_unit ? Math.floor(d.wd_avail / d.wd_unit) : 0; }
   renderVals() {
     const self = this, d = this.d, c = this.state.copied;
     const refs = d.refs.map((r, i) => {
@@ -457,6 +479,16 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
+      plus: !!d.plus, noPlus: !d.plus, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',
+      slugBtn: this.state.busy ? 'сохраняем…' : d.slug ? 'изменить ссылку' : 'сохранить ссылку', slugOp: this.state.busy ? '0.6' : '1',
+      saveSlug() { self.saveSlug(); }, toPlus() { App.go('Plus', {}, { tab: true }); },
+      wdAvail: 'доступно ' + F.num(d.wd_avail) + ' ₽', wdUnit: d.wd_unit ? F.num(d.wd_unit) + ' ₽ за звезду' : 'цена обновляется',
+      wdTo: d.username ? '@' + d.username : '@username',
+      wdMin: d.wd_min, wdMax: this.wdMax(), wdCan: d.has_username && !d.wd_busy && this.wdMax() >= d.wd_min,
+      wdNote: !d.has_username || d.wd_busy || this.wdMax() < d.wd_min,
+      wdNoteText: !d.has_username ? 'нужен @username в настройках Telegram — звёзды придут на него' : d.wd_busy ? 'вывод уже идёт — бот пришлёт сообщение'
+        : 'минимум ' + d.wd_min + ' ⭐ — нужно от ' + F.num(Math.ceil(d.wd_min * (d.wd_unit || 0) * 100) / 100) + ' ₽ бонуса. бонус начисляется с покупок ваших друзей.',
+      wdBtn: this.state.busy ? '…' : 'вывести', wdOp: this.state.busy ? '0.6' : '1', withdraw() { self.withdraw(); },
       isAdmin: G.me && G.me.is_admin, first: F.num(d.first_pct), next: F.num(d.next_pct), linkShort: d.link.replace('https://', ''),
       refs, noRefs: !refs.length, refsCount: d.total > 30 ? 'последние 30 из ' + d.total : (d.total ? d.total + ' ' + F.plural(d.total, 'друг', 'друга', 'друзей') : ''),
       footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.' + (d.plus_boost ? ' Ставка повышена благодаря Grace Plus.' : ''),
