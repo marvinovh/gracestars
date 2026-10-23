@@ -8,7 +8,9 @@ a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
 .tw{animation:tw 2.6s ease-in-out infinite}
 .fl{animation:fl 5s ease-in-out infinite}
 .sh{animation:sh 4.5s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.tw,.fl,.sh{animation:none}}
+@keyframes pring{to{transform:rotate(360deg)}}
+.pring{animation:pring 3.2s linear infinite}
+@media (prefers-reduced-motion:reduce){.tw,.fl,.sh,.pring{animation:none}}
 </style>
 <div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
 
@@ -22,6 +24,7 @@ a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
 <svg class="fl" width="120" height="120" viewBox="0 0 24 24" style="position: absolute; right: -18px; top: -16px; opacity: 0.22" fill="#FFFFFF"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>
 <svg class="tw" width="14" height="14" viewBox="0 0 24 24" style="position: absolute; right: 120px; top: 26px" fill="#FFFFFF"><path d="M12 0l2.4 9.6L24 12l-9.6 2.4L12 24l-2.4-9.6L0 12l9.6-2.4z"/></svg>
 <div style="position: relative; display: flex; align-items: center; gap: 14px">
+<template data-if="isPlus"><span class="pring" aria-hidden="true" style="position: absolute; left: -6px; top: 50%; margin-top: -36px; width: 72px; height: 72px; border-radius: 36px; background: conic-gradient(from 0deg, #FFFFFF, #FFC46B, #1A0E00, #FF8C27, #FFFFFF, #FCB825, #1A0E00, #FFFFFF); -webkit-mask: radial-gradient(circle, transparent 31px, #000 32px); mask: radial-gradient(circle, transparent 31px, #000 32px); z-index: 1; pointer-events: none"></span></template>
 <div style="position: relative; width: 60px; height: 60px; flex: none; border-radius: 30px; overflow: hidden; background: {{avBg}}; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 800; box-shadow: 0 0 0 3px rgba(255,255,255,0.5), 0 8px 22px rgba(26,14,0,0.35)"><span style="position: absolute; inset: 0; background: radial-gradient(120% 90% at 28% 12%, rgba(255,255,255,0.5), rgba(255,255,255,0) 55%)"></span><span data-raw style="position: relative; text-shadow: 0 2px 8px rgba(0,0,0,0.35)">{{initial}}</span><template data-if="photo"><img src="{{photo}}" alt="" referrerpolicy="no-referrer" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover"></template></div>
 <div style="display: flex; flex-direction: column; gap: 2px">
 <div style="font-size: 22px; font-weight: 700">{{name}}</div>

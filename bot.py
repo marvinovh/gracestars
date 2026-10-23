@@ -627,6 +627,10 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_prizes (event_id INTEGER, user_id INTEGER, at INTEGER, granted INTEGER, PRIMARY KEY (event_id, user_id))")
     try: cursor.execute("ALTER TABLE users ADD COLUMN events_muted INTEGER DEFAULT 0")   # «не уведомлять» о событиях (золотой час, головоломка, турнир)
     except Exception: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN theme TEXT")   # тема мини-аппа (grace plus): classic / gold / neon / ice
+    except Exception: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS plus_codes (user_id INTEGER NOT NULL, month TEXT NOT NULL, code TEXT NOT NULL, created_at INTEGER, PRIMARY KEY (user_id, code))")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_codes_um ON plus_codes (user_id, month)")
     cursor.execute("CREATE TABLE IF NOT EXISTS team_rewards (week TEXT, user_id INTEGER, at INTEGER, PRIMARY KEY (week, user_id))")
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
@@ -4591,6 +4595,9 @@ async def discount_expiry_scheduler():
 # платежи — ЮKassa с привязкой карты (save_payment_method), продления — списанием с сохраненной карты (payment_method_id) без участия клиента.
 PLUS_PRICE = 99.0              # ₽ за период; у действующей подписки цена продления — та, что была при подключении (plus_subs.price)
 PLUS_DAYS = 30
+PLUS_CODES_N = 3                # grace plus: личных промокодов «скидка другу» в месяц
+PLUS_CODES_PCT = 5.0            # скидка по такому коду (на первую покупку друга)
+PLUS_THEMES = {"classic": "классика", "gold": "золото", "neon": "неон", "ice": "лёд"}   # темы мини-аппа для grace plus
 PLUS_CASHBACK_PCT = 2.0        # % с каждой покупки звезд на баланс
 PLUS_SPINS_PER_DAY = 2          # бесплатных спинов в сутки (календарные сутки по мск) у grace plus; у остальных — один раз в 24 часа после последнего
 
@@ -4856,17 +4863,58 @@ def ref_slug_set(uid: int, slug: str) -> str | None:
     db_query("INSERT INTO ref_slugs (slug, user_id, created_at) VALUES (?, ?, ?)", (slug, uid, int(time.time())), commit=True)
     return None
 
+# --- grace plus: промокоды для друзей на месяц и темы мини-аппа (23.10.2026) ---
+def plus_month_key() -> str:
+    return datetime.datetime.now(MSK).strftime("%Y-%m")
+
+def plus_month_codes(uid: int) -> list:
+    """личные коды «скидка другу» на текущий месяц (по мск): у подписчика их PLUS_CODES_N, выдаются при первом заходе в месяце.
+    каждый — одна активация, только новичку и не самому владельцу (как приз рулетки «другу»). коды прошлых месяцев продолжают работать,
+    показываем только текущие"""
+    if not is_plus(uid) or PLUS_CODES_N <= 0:
+        return []
+    m = plus_month_key()
+    have = [c for (c,) in db_query("SELECT code FROM plus_codes WHERE user_id = ? AND month = ? ORDER BY created_at", (uid, m), fetchall=True) or []]
+    while len(have) < PLUS_CODES_N:
+        code, _ = make_friend_promo(uid, PLUS_CODES_PCT)
+        db_query("INSERT INTO plus_codes (user_id, month, code, created_at) VALUES (?, ?, ?, ?)", (uid, m, code, int(time.time())), commit=True)
+        have.append(code)
+    out = []
+    for c in have[:max(PLUS_CODES_N, len(have))]:
+        pr = db_query("SELECT value FROM promocodes WHERE code = ?", (c,), fetchone=True)
+        used = db_query("SELECT u.user_id, us.username FROM promo_uses u LEFT JOIN users us ON us.user_id = u.user_id WHERE u.code = ? LIMIT 1", (c,), fetchone=True)
+        out.append({"code": c, "pct": pr[0] if pr else PLUS_CODES_PCT, "link": f"https://t.me/{BOT_USERNAME}?start=promo_{c}",
+                    "used": bool(used), "by": (str(used[1]) if used and str(used[1] or "").startswith("@") else ("друг" if used else None))})
+    return out
+
+def user_theme(uid: int) -> str:
+    """тема мини-аппа: своя — только пока действует grace plus, иначе классика"""
+    if not is_plus(uid):
+        return "classic"
+    r = db_query("SELECT theme FROM users WHERE user_id = ?", (uid,), fetchone=True)
+    return r[0] if r and r[0] in PLUS_THEMES else "classic"
+
+def set_user_theme(uid: int, theme: str) -> str | None:
+    if theme not in PLUS_THEMES:
+        return "нет такой темы"
+    if theme != "classic" and not is_plus(uid):
+        return "темы — преимущество grace plus"
+    db_query("UPDATE users SET theme = ? WHERE user_id = ?", (theme, uid), commit=True)
+    return None
+
 def plus_perks_html(short: bool = False) -> str:
     """перечень преимуществ grace plus для сообщений бота. единый источник — при добавлении преимущества править только его (и экран Plus.html, оферту).
     числа берутся из текущих настроек, поэтому сообщения не устаревают"""
     rf, rn = max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
     if short:
-        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%, своя реф. ссылка"
+        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%, своя реф. ссылка, {PLUS_CODES_N} кода другу в месяц, темы мини-аппа"
     return (f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина в день, скидка не мешает крутить\n"
             f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
             f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
             f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> рефералы: {rf:g}% с первой покупки друга и {rn:g}% с остальных\n"
             f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> своя реферальная ссылка с вашим именем: t.me/{BOT_USERNAME}?start=имя\n"
+            f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> {PLUS_CODES_N} промокода в месяц для друзей — скидка {PLUS_CODES_PCT:g}% на их первую покупку\n"
+            f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> свой вид мини-аппа: темы «золото», «неон», «лёд» и анимированная рамка аватарки\n"
             f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене")
 
 def _plus_date(ts: int) -> str:
@@ -8181,6 +8229,8 @@ CFG_FIELDS = {
     "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
     "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
+    "PLUS_CODES_N": ("grace plus: промокодов другу в месяц", int, 0, 10, 1, "шт.", "plus"),
+    "PLUS_CODES_PCT": ("grace plus: скидка по промокоду другу", float, 1, 15, 1, "%", "plus"),
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
     "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
 }

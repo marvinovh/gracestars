@@ -122,6 +122,18 @@ class PlusScreen extends Screen {
     return {
       price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), botName: (G.me && G.me.bot_username) || 'gracestars_bot',
       active: d.active, untilText: d.until ? F.date(d.until) : '',
+      codes: (d.codes || []).map(c => ({ code: c.code, pct: F.num(c.pct), used: c.used, free: !c.used, by: c.by || 'друг',
+        copy() { UI.copy(c.link, 'ссылка с промокодом скопирована'); },
+        share() { UI.haptic('medium'); UI.open('https://t.me/share/url?url=' + encodeURIComponent(c.link) + '&text=' + encodeURIComponent('держи скидку ' + F.num(c.pct) + '% на первую покупку звёзд в grace ⭐')); } })),
+      hasCodes: !!(d.codes && d.codes.length), codesMonth: new Date(Date.now() + 3 * 3600e3).toLocaleString('ru-RU', { month: 'long', timeZone: 'UTC' }), codesPct: F.num(d.codes_pct), codesN: d.codes_n,
+      codesLeft: (d.codes || []).filter(c => !c.used).length,
+      themes: (d.themes || []).map(t => ({ name: t.name, on: t.id === d.theme, sw: ({ classic: 'linear-gradient(135deg, #FF8C27, #FCB825)', gold: 'linear-gradient(135deg, #E0A526, #FFE38F)', neon: 'linear-gradient(135deg, #FF2E9A, #9B5CFF)', ice: 'linear-gradient(135deg, #1E90FF, #4FE3E8)' })[t.id],
+        bd: t.id === d.theme ? '1.5px solid #FFFFFF' : '0.5px solid rgba(255,255,255,0.12)', fw: t.id === d.theme ? '800' : '600',
+        async pick() {
+          if (t.id === d.theme) return;
+          UI.haptic('medium');
+          try { await api('/plus/theme', { body: { theme: t.id } }); setTheme(t.id); } catch (e) { UI.err(e); }
+        } })),
       autoText: d.auto ? 'включено' + (d.card ? ' · ' + d.card : '') : 'выключено', autoColor: d.auto ? '#4CE06A' : '#9A949E',
       leftText: left + ' ' + F.plural(left, 'день', 'дня', 'дней'), cashbackText: F.money(d.cashback_total) + ' ₽',
       showCta: !d.active || !d.auto, ctaOp: st.busy ? '0.6' : '1',
@@ -479,6 +491,7 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
+      plusBoost: !!d.plus_boost, plusTeaser: !d.plus && (d.plus_first > d.base_first || d.plus_next > d.base_next), baseFirst: F.num(d.base_first), baseNext: F.num(d.base_next), plusFirst: F.num(d.plus_first), plusNext: F.num(d.plus_next),
       plus: !!d.plus, noPlus: !d.plus, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
       slugOpenText: d.slug ? 'Изменить имя в ссылке' : 'Своё имя в ссылке',
       openSlug() { self.setState({ edit: true }); self.later(60, () => { const el = document.querySelector('[data-slug-input]'); if (el) { el.value = d.slug || ''; el.focus(); } }); },
@@ -494,7 +507,7 @@ class ReferralsScreen extends Screen {
       wdBtn: this.state.busy ? '…' : 'вывести', wdOp: this.state.busy ? '0.6' : '1', withdraw() { self.withdraw(); },
       isAdmin: G.me && G.me.is_admin, first: F.num(d.first_pct), next: F.num(d.next_pct), linkShort: d.link.replace('https://', ''),
       refs, noRefs: !refs.length, refsCount: d.total > 30 ? 'последние 30 из ' + d.total : (d.total ? d.total + ' ' + F.plural(d.total, 'друг', 'друга', 'друзей') : ''),
-      footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.' + (d.plus_boost ? ' Ставка повышена благодаря Grace Plus.' : ''),
+      footNote: 'Пока друг не купил — ставка ' + F.num(d.first_pct) + '% с его первой покупки, дальше ' + F.num(d.next_pct) + '%.',
       copied: c, notCopied: !c, copyText: c ? 'Готово' : 'Копировать',
       copyBg: c ? 'rgba(50,215,75,0.18)' : '#221F26', copyFg: c ? '#4CE06A' : '#FFFFFF',
       copy() {

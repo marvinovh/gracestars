@@ -919,9 +919,13 @@ async function viewPlus() {
         <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>рулетка дважды в день, и скидка не блокирует прокрутку.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('friend')}</span><b class="bnum grad-t">${pct(d.ref_first)}</b><h3>с покупок друзей</h3><p>вместо ${pct(d.ref_first_base)} с первой и ${pct(d.ref_next)} вместо ${pct(d.ref_next_base)} — со следующих.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки открываются вам сразу, остальным — позже.</p></div>
+        <div class="bx w3 slim"><span class="ic2">${ico('star')}</span><div><h3>${d.codes_n} промокода в месяц</h3><p>скидка ${d.codes_pct}% друзьям на первую покупку — новые коды каждый месяц</p></div></div>
+        <div class="bx w3 slim"><span class="ic2">${ico('spin')}</span><div><h3>свой вид мини-аппа</h3><p>темы «золото», «неон», «лёд» и анимированная рамка аватарки</p></div></div>
         <div class="bx w6 slim"><span class="ic2">${ico('friend')}</span><div><h3>своя реферальная ссылка</h3><p>вместо цифр — ваше имя: t.me/gracestars_bot?start=vasya. задаётся в разделе «рефералы»</p></div></div>
         <div class="bx w6 slim"><span class="ic2">${ico('shield')}</span><div><h3>приоритет в поддержке и значок в профиле</h3><p>на ваши обращения отвечаем первыми</p></div></div>
       </div></div>
+    ${d.codes && d.codes.length ? `<div class="card"><h2>промокоды для друзей · этот месяц</h2><p class="mut" style="margin:0 0 12px">каждый — скидка ${d.codes_pct}% на первую покупку одного друга</p>
+      <div class="refgrid">${d.codes.map(c => `<div class="refc"><div style="flex:1;min-width:0"><b style="font-family:ui-monospace,monospace">${esc(c.code)}</b><span class="mut2" style="font-size:12px">${c.used ? 'использован · ' + esc(c.by || 'друг') : 'свободен'}</span></div>${c.used ? '<span class="pill ok">✓</span>' : `<button class="btn2 acc" type="button" data-cl="${esc(c.link)}">ссылка</button>`}</div>`).join('')}</div></div>` : ''}
     <div class="card"><h2>обычный аккаунт и grace plus</h2>
       <div class="cmp"><div class="cmp-h"><span></span><span>обычный</span><span class="grad-t">grace plus</span></div>
       ${rows.map(r => `<div class="cmp-r"><span>${esc(r[0])}</span><span class="mut">${esc(r[1])}</span><b>${esc(r[2])}</b></div>`).join('')}</div></div>
@@ -932,6 +936,9 @@ async function viewPlus() {
       <details class="qa"><summary>можно оплатить один раз, без привязки карты?</summary><p>да — снимите галочку «продлевать автоматически» перед оплатой: подписка будет на ${d.days} дней, карта не сохранится.</p></details>
     </div>
   </div>`;
+  document.querySelectorAll('[data-cl]').forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.cl); toast('ссылка с промокодом скопирована'); } catch (_) { prompt('скопируйте ссылку', b.dataset.cl); }
+  });
   import('/s/js/star3d.js?v=4').then(m => { if ($('gem3d')) { m.mountStar($('gem3d'), { shape: 'gem' }); $('gem-fb').classList.add('hidden'); } }).catch(() => {});
   if ($('p-auto')) $('p-auto').onclick = async () => {
     try { await api('/api/plus/auto', { method: 'POST', body: { on: !d.auto } }); toast(d.auto ? 'автопродление отключено' : 'автопродление включено'); viewPlus(); } catch (e) { toast(e.message); }
@@ -1030,7 +1037,7 @@ async function viewRefs() {
     <div class="ref-hero">
       <div>
         <h1>зовите друзей —<br><span class="grad-t">получайте ${d.first_pct}%</span></h1>
-        <p class="lead">с первой покупки друга и ${d.next_pct}% со всех следующих. бонус приходит на баланс — им можно платить за звёзды и premium.${d.plus_boost ? ' <span style="color:var(--acc2)">ставка повышена благодаря grace plus.</span>' : ''}</p>
+        <p class="lead">с первой покупки друга и ${d.next_pct}% со всех следующих. бонус приходит на баланс — им можно платить за звёзды и premium.${d.plus_boost ? ` <span style="color:var(--acc2)">ставка повышена с grace plus — обычно ${d.base_first}% и ${d.base_next}%.</span>` : (d.plus_first > d.base_first || d.plus_next > d.base_next) ? ` <a href="#/plus" style="color:var(--acc2)">с grace plus — ${d.plus_first}% с первой покупки и ${d.plus_next}% со следующих →</a>` : ''}</p>
         <div class="linkbox"><code id="rl">${esc(d.link)}</code><button class="btn2 acc" type="button" id="rl-c" aria-label="скопировать ссылку" title="скопировать" style="padding:0;width:44px;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div>
         <div class="btns" style="margin-top:12px"><a class="btn2" target="_blank" rel="noopener" href="${share}"><svg width="16" height="16"><use href="#tgi"/></svg>отправить в Telegram</a></div>
       </div>

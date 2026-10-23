@@ -32,6 +32,43 @@ if (IN_TG && !TG) {   // скрипт telegram не загрузился — м�
 }
 const G = { me: null, session: null, cache: {} };
 
+/* темы мини-аппа (grace plus): фирменные оранжевые цвета подменяются в тексте шаблонов, в подставленных стилях и в style.css.
+   без css-фильтров: hue-rotate на всём приложении ломает «стекло» меню (backdrop-filter) и тормозит на слабых телефонах */
+const THEME_KEYS = ['#FF8C27', '#FCB825', '#FFA53A', '#FFC46B', '#FFB547', '#FF9F30', '#FFD27A', '#1A0E00',
+  '255,140,39', '255,165,58', '255,210,140', '255,190,110', '255,214,160', '255,150,50', '255,236,205', '255,170,80', '255,205,150', '255,190,120', '255,200,120', '255,179,64', '26,14,0'];
+const THEMES = {
+  gold: ['#E0A526', '#FFE38F', '#F0C04D', '#FFE29A', '#F5D06C', '#EBB840', '#FFEDB8', '#1F1700',
+    '224,165,38', '240,192,77', '255,233,170', '245,215,130', '255,236,180', '235,185,60', '255,246,215', '240,200,100', '255,228,160', '248,220,140', '250,224,150', '242,196,80', '31,23,0'],
+  neon: ['#FF2E9A', '#9B5CFF', '#FF57B8', '#FF9BD8', '#FF78C8', '#FF40A8', '#E2B6FF', '#17001F',
+    '255,46,154', '255,87,184', '240,180,255', '230,140,240', '245,190,255', '220,70,200', '250,225,255', '235,110,220', '240,170,250', '238,160,248', '236,165,250', '245,90,190', '23,0,31'],
+  ice: ['#1E90FF', '#4FE3E8', '#45ACFF', '#9AD9FF', '#6CC6FF', '#3399FF', '#BDEFFF', '#00131F',
+    '30,144,255', '69,172,255', '180,230,255', '140,205,255', '190,232,255', '60,160,255', '225,245,255', '100,190,255', '170,222,255', '160,215,255', '165,218,255', '80,175,255', '0,19,31'],
+};
+G.theme = (() => { try { const t = localStorage.getItem('grace_theme'); return THEMES[t] ? t : 'classic'; } catch (e) { return 'classic'; } })();
+const THEME_RX = new RegExp('(' + THEME_KEYS.filter(k => k[0] === '#').join('|') + ')\\b|rgba\\(\\s*(' + THEME_KEYS.filter(k => k[0] !== '#').map(k => k.split(',').join('\\s*,\\s*')).join('|') + ')\\s*,', 'gi');
+function themed(txt) {
+  const pal = THEMES[G.theme];
+  if (!pal || typeof txt !== 'string') return txt;
+  return txt.replace(THEME_RX, (m, hex, rgb) => {
+    if (hex) { const i = THEME_KEYS.indexOf(hex.toUpperCase()); return i >= 0 ? pal[i] : m; }
+    const i = THEME_KEYS.indexOf(rgb.replace(/\s+/g, '')); return i >= 0 ? 'rgba(' + pal[i] + ',' : m;
+  });
+}
+function setTheme(t) {   // запомнить и перезагрузить: шаблоны уже разобраны со старыми цветами
+  t = THEMES[t] ? t : 'classic';
+  try { localStorage.setItem('grace_theme', t); if (localStorage.getItem('grace_theme') !== t) return; } catch (e) { return; }   // не сохранилось — без перезагрузки (иначе по кругу)
+  location.reload();
+}
+async function applyThemeCss() {   // style.css тоже перекрашиваем: меню, шторки, ползунки
+  if (!THEMES[G.theme]) return;
+  try {
+    const link = document.querySelector('link[href="/style.css"]');
+    const css = await (await fetch('/style.css', { cache: 'no-cache' })).text();
+    const st = document.createElement('style'); st.textContent = themed(css);
+    document.head.appendChild(st); if (link) link.disabled = true;
+  } catch (e) { }
+}
+
 /* статистика устройств: блоки «устройства» / «откуда заходят» (воронка мини-апп-админки и сводка десктопа) */
 function deviceRows(dv) {
   const seen = (dv && dv.seen) || 0;
@@ -173,7 +210,7 @@ const Tpl = {
     if (this.cache[name]) return Promise.resolve(this.cache[name]);
     if (this.pending[name]) return this.pending[name];
     return (this.pending[name] = (async () => {
-      const txt = await (await fetch('/screens/' + name + '.html', { cache: 'no-cache' })).text();
+      const txt = themed(await (await fetch('/screens/' + name + '.html', { cache: 'no-cache' })).text());
       const m = txt.match(/^<style>([\s\S]*?)<\/style>/);
       const t = document.createElement('template');
       // атрибуты с {{…}} прячем под data-b-*, иначе браузер ругается на «невалидные» svg-атрибуты еще до подстановки
@@ -262,7 +299,8 @@ function renderInto(srcParent, scope, out, ctx, raw) {
       }
       if (a.value.indexOf('{{') < 0) continue;
       const whole = a.value.match(/^\{\{\s*([\w.$]+)\s*\}\}$/);
-      const val = whole ? lookup(scope, whole[1]) : interp(a.value, scope);
+      let val = whole ? lookup(scope, whole[1]) : interp(a.value, scope);
+      if (G.theme !== 'classic' && typeof val === 'string' && !n.hasAttribute('data-noth') && (name === 'style' || name === 'fill' || name === 'stroke' || name === 'stop-color')) val = themed(val);   // цвета из renderVals
       if (BOOL_ATTRS[name]) { if (val && val !== 'false') el.setAttribute(name, ''); else el.removeAttribute(name); continue; }
       if (name === 'value' && n.tagName === 'TEXTAREA') { el.textContent = val == null ? '' : String(val); continue; }
       el.setAttribute(name, val == null ? '' : (name === 'placeholder' && !raw ? lc(String(val)) : String(val)));

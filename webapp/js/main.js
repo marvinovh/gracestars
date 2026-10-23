@@ -488,7 +488,11 @@ const App = {
         TG.BackButton.onClick(() => this.back());
       } catch (e) { }
       // профиль и первый экран грузим параллельно
-      const meP = api('/me').then(m => { G.me = m; }).catch(() => { G.me = null; });
+      await applyThemeCss();
+      const meP = api('/me').then(m => {
+        G.me = m;
+        if (m && m.theme && m.theme !== G.theme) setTheme(m.theme);   // тема поменялась на другом устройстве или кончился grace plus
+      }).catch(() => { G.me = null; });
       // кнопки бота открывают мини-апп сразу на нужной странице: ?page=roulette|profile|referrals (или start_param)
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
       const pg = new URLSearchParams(location.search).get('page') || sp;

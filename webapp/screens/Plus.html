@@ -35,6 +35,27 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 16px; box-sizing: border-box; font-size: 14px"><span style="flex: 1; color: #9A949E">Кэшбэк получено</span><span style="font-weight: 700; color: #4CE06A">{{cashbackText}}</span></div>
 </div></template>
 
+<template data-if="hasCodes"><div style="flex: none; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; padding: 0 6px"><span style="flex: 1; font-size: 13px; color: #9A949E; font-weight: 700">Промокоды для друзей · {{codesMonth}}</span><span style="font-size: 12px; color: #6F6A73">свободно {{codesLeft}} из {{codesN}}</span></div>
+<div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,165,58,0.3); overflow: hidden">
+<template data-for="codes" data-as="c"><div style="min-height: 56px; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; box-sizing: border-box; box-shadow: inset 0 -0.5px 0 rgba(255,255,255,0.06)">
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span data-raw style="font-family: ui-monospace, 'SF Mono', monospace; font-size: 15px; font-weight: 700; color: #FFC46B">{{c.code}}</span><span style="font-size: 12px; color: #9A949E">−{{c.pct}}% на первую покупку друга</span></span>
+<template data-if="c.free"><button type="button" onClick="{{c.copy}}" aria-label="копировать" style="flex: none; width: 40px; height: 40px; border-radius: 12px; border: 0; background: #221F26; color: #FFFFFF; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+<button type="button" onClick="{{c.share}}" aria-label="отправить другу" style="flex: none; width: 40px; height: 40px; border-radius: 12px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></svg></button></template>
+<template data-if="c.used"><span data-raw style="flex: none; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(50,215,75,0.14); color: #4CE06A; font-size: 12px; font-weight: 700; display: flex; align-items: center">✓ {{c.by}}</span></template>
+</div></template>
+</div>
+<div style="padding: 0 6px; font-size: 12px; color: #6F6A73; line-height: 1.4">Каждый код — одна скидка на первую покупку друга. Новые коды — каждый месяц.</div>
+</div>
+
+<div style="flex: none; display: flex; flex-direction: column; gap: 10px">
+<div style="padding: 0 6px; font-size: 13px; color: #9A949E; font-weight: 700">Тема мини-аппа</div>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px">
+<template data-for="themes" data-as="t"><button type="button" onClick="{{t.pick}}" style="border-radius: 16px; border: {{t.bd}}; background: #141217; padding: 10px 6px; display: flex; flex-direction: column; align-items: center; gap: 8px; color: #FFFFFF; font-family: inherit; font-size: 13px; font-weight: {{t.fw}}; cursor: pointer">
+<span data-raw data-noth style="width: 34px; height: 34px; border-radius: 17px; background: {{t.sw}}; box-shadow: 0 4px 14px rgba(0,0,0,0.4)"></span>{{t.name}}</button></template>
+</div>
+</div></template>
+
 <div style="flex: none; display: flex; flex-direction: column; gap: 10px">
 <div style="padding: 0 6px; font-size: 13px; color: #9A949E; font-weight: 700">Что даёт подписка</div>
 <div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
@@ -56,6 +77,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
 <span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span>
 <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">Своя реферальная ссылка</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Вместо цифр — ваше имя: t.me/{{botName}}?start=vasya. Красиво для канала и сторис, легко продиктовать. Задаётся в разделе «Рефералы».</span></span>
+</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(50,215,75,0.14); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4CE06A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9a2 2 0 0 0 0 6v3a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-3a2 2 0 0 0 0-6V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1z"/><path d="M14 5v2M14 11v2M14 17v2"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">{{codesN}} промокода в месяц для друзей</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Каждый месяц — личные коды со скидкой {{codesPct}}% на первую покупку. Дарите друзьям и зовите их в Grace.</span></span>
+</div>
+<div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
+<span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18c1.5 0 2-1 2-2 0-1.6 1-2 2.5-2H19a2 2 0 0 0 2-2 9 9 0 0 0-9-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></svg></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 16px; font-weight: 700">Свой вид мини-аппа</span><span style="font-size: 13px; line-height: 1.4; color: #9A949E">Темы «золото», «неон» и «лёд» и анимированная рамка вокруг аватарки в профиле.</span></span>
 </div>
 <div style="display: flex; gap: 12px; border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.07); padding: 14px">
 <span style="flex: none; width: 42px; height: 42px; border-radius: 14px; background: rgba(255,140,39,0.16); display: flex; align-items: center; justify-content: center"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFA53A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5 5.6.8-4 3.9 1 5.6-5-2.7-5 2.7 1-5.6-4-3.9 5.6-.8z"/></svg></span>

@@ -474,7 +474,7 @@ async def me(request):
     role = B.role_of(uid_of(request)) if adm else None
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
               perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME,
-              site_url=SITE_URL)
+              site_url=SITE_URL, theme=B.user_theme(uid_of(request)), plus=B.is_plus(uid_of(request)))
 
 _hit_cache = {"ts": 0.0, "n": 500}
 
@@ -1269,7 +1269,14 @@ async def plus_get(request):
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
               cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "",
               ref_first_base=B.REF_FIRST_PCT, ref_next_base=B.REF_NEXT_PCT, small_adj=B.VOL_SMALL_ADJ, small_max=B.VOL_SMALL_MAX,
-              evening_max=max([v for v in B.HOUR_MARKUP_ADJ.values()] + [0]), retry_max=B.PLUS_RETRY_MAX)
+              evening_max=max([v for v in B.HOUR_MARKUP_ADJ.values()] + [0]), retry_max=B.PLUS_RETRY_MAX,
+              codes=B.plus_month_codes(uid) if i["active"] else [], codes_n=B.PLUS_CODES_N, codes_pct=B.PLUS_CODES_PCT,
+              theme=B.user_theme(uid), themes=[{"id": k, "name": v} for k, v in B.PLUS_THEMES.items()])
+
+async def plus_theme(request):
+    uid = uid_of(request)
+    e = B.set_user_theme(uid, str((await body(request)).get("theme") or ""))
+    return err(e) if e else ok(theme=B.user_theme(uid))
 
 async def plus_subscribe(request):
     """создает счет на оплату (карта РФ с привязкой для автопродления); активирует подписку общий опрос plus_payments_scheduler"""
@@ -1320,7 +1327,8 @@ async def referrals(request):
     one = await B.ref_star_cost(1000)   # цена звезды по себестоимости (на 1000 — чтобы комиссия сети почти не влияла)
     return ok(link=B.ref_link(uid), slug=B.ref_slug_of(uid), plus=B.is_plus(uid), slug_prefix=f"t.me/{B.BOT_USERNAME}?start=",
               wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
-              has_username=bool(request["user"].get("username")), username=request["user"].get("username"), first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
+              has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
+              base_first=B.REF_FIRST_PCT, base_next=B.REF_NEXT_PCT, plus_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), plus_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
               earned=round(float(earned), 2), buyers=buyers, unit=round(await B.get_unit_price(), 4),
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
@@ -2772,6 +2780,7 @@ def make_app() -> web.Application:
     r.add_post("/api/profile/alert", U(profile_alert))
     r.add_post("/api/topup", U(topup))
     r.add_get("/api/plus", U(plus_get))
+    r.add_post("/api/plus/theme", U(plus_theme))
     r.add_post("/api/plus/subscribe", U(plus_subscribe))
     r.add_post("/api/plus/auto", U(plus_auto))
     r.add_get("/api/referrals", U(referrals))
