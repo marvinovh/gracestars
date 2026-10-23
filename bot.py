@@ -9401,6 +9401,8 @@ async def golden_team_scheduler():
             logging.error(f"golden_team_scheduler: {e}")
         await asyncio.sleep(60)
 
+PLUS_HINT_AHEAD = 2 * 3600
+
 def plus_best_time(uid: int) -> dict | None:
     """подсказка для grace plus: когда звезда дешевле. у plus действуют только понижения наценки по часам (вечерней надбавки нет)"""
     if not is_plus(uid):
@@ -9419,7 +9421,9 @@ def plus_best_time(uid: int) -> dict | None:
     end = next((((start + k) % 24) for k in range(1, 25) if adj[(start + k) % 24] != low), start)
     now = datetime.datetime.now(MSK)
     t_start = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=(start - h) % 24 or 24)
-    return {"good": False, "text": f"дешевле всего будет через {left_text(t_start.timestamp())} — примерно на {-low}%"}
+    if t_start.timestamp() - time.time() > PLUS_HINT_AHEAD:   # «через 17 часов» бесполезно (владелец, 23.10.2026) — предупреждаем только незадолго
+        return None
+    return {"good": False, "text": f"через {left_text(t_start.timestamp())} звезда станет дешевле примерно на {-low}% — ночная скидка"}
 
 async def flash_sale_scheduler():
     """закрывает истекшие акции и сбрасывает кэш цен"""
