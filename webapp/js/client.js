@@ -326,6 +326,7 @@ class DoneScreen extends Screen {
       toSupport() { UI.haptic('select'); App.go('Support', {}); },
       rvBtn: rv && rv.busy ? 'отправляем…' : (rv && rv.text.trim() ? 'отправить' : 'готово'), rvOp: rv && rv.busy ? '0.6' : '1',
       rvThanksText: rv && rv.skipped ? 'спасибо за оценку ' + '★'.repeat(rv.rating) + '!' : 'спасибо! отзыв сохранен',
+      hasSaved: !!(r.saved && r.saved.saved >= 1), savedRub: r.saved ? F.money0(r.saved.saved) : '', marketRub: r.saved ? F.money0(r.saved.market) : '',
       headWord: prem ? 'Premium уже' : 'Звёзды уже', recipient: shortRcpt(r.recipient),
       plus: prem ? r.amount + ' мес' : '+' + F.money(r.amount), plusWord: prem ? 'подключён' : 'зачислено',
       hasMeta: !!r.tx || r.sec != null, metaTitle: r.tx ? 'Транзакция TON' : 'Время выдачи',

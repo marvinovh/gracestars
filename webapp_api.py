@@ -796,12 +796,14 @@ def _order_state(uid, oid):
         st = {"ok": "done", "failed": "failed"}.get(o[8], "delivering")
         if st == "done":
             col = "premium_months" if o[5] == "premium" else "stars"
-            r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id DESC LIMIT 1", (uid, o[3], o[9] - 5))
+            r = q1(f"SELECT tx_hash, deliver_sec, amount_rub FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id DESC LIMIT 1", (uid, o[3], o[9] - 5))
             tx = r
     elif time.time() - o[7] > 3600:
         st = "expired"
     return {"status": st, "kind": o[5], "amount": o[3], "recipient": o[4], "price": o[2], "id": o[0],
-            "tx": tx[0] if tx else None, "sec": tx[1] if tx else None, "paused": B.fragment_paused() and o[6] == "pending",
+            "tx": tx[0] if tx else None, "sec": tx[1] if tx else None,
+            "saved": B.receipt_savings(o[3], tx[2]) if tx and o[5] != "premium" else None,   # чек: «у конкурентов было бы ≈ N ₽»
+            "paused": B.fragment_paused() and o[6] == "pending",
             "error": o[11] if st == "failed" and o[11].startswith("на балансе не хватило") else None}
 
 async def order_status(request):
@@ -812,7 +814,8 @@ async def order_status(request):
         if not j or j["uid"] != uid:
             return err("не найдено", 404)
         return ok(status=j["status"], kind=j["kind"], amount=j["amount"], recipient=j["recipient"], price=j["price"],
-                  tx=j.get("tx"), sec=j.get("sec"), error=j.get("error"))
+                  tx=j.get("tx"), sec=j.get("sec"), error=j.get("error"),
+                  saved=B.receipt_savings(j["amount"], j["price"]) if j["status"] == "done" and j["kind"] != "premium" else None)
     if ref.startswith("o") and ref[1:].isdigit():
         s = _order_state(uid, int(ref[1:]))
         return ok(**s) if s else err("не найдено", 404)

@@ -3236,6 +3236,34 @@ def humanize_sec(sec: float) -> str:
     h, m = sec // 3600, (sec % 3600) // 60
     return f"{h} ч {m} мин" if m else f"{h} ч"
 
+def receipt_savings(n: int, paid: float) -> dict | None:
+    """«сколько вы сэкономили» для чека (владелец, 23.10.2026): медианная свежая цена конкурентов за 1 ⭐ (парсер, заказ 500 ⭐, без пауз) × n
+    против того, что клиент реально заплатил. на мелких заказах конкуренты обычно дороже за звезду — оценка осторожная. None — не показываем"""
+    try:
+        if not n or n <= 0 or not paid:
+            return None
+        now = time.time()
+        comp = sorted(float(a["price"]) for h, a in load_auto_prices().items()
+                      if h in COMPETITORS and h not in COMP_PAUSED and a.get("price") and now - a.get("ts", 0) < COMP_AUTO_FRESH_SEC)
+        if not comp:
+            return None
+        k = len(comp)
+        med = comp[k // 2] if k % 2 else (comp[k // 2 - 1] + comp[k // 2]) / 2   # честная медиана: при чётном числе — среднее двух средних
+        market = med * n
+        saved = market - float(paid)
+        if saved < 1:
+            return None
+        return {"market": round(market, 2), "saved": round(saved, 2)}
+    except Exception:
+        return None
+
+def savings_line(n: int, paid: float) -> str:
+    r = receipt_savings(n, paid)
+    if not r:
+        return ""
+    return (f"\n<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> у конкурентов эти звезды стоили бы ≈ {r['market']:.0f} ₽ — "
+            f"вы сэкономили <b>{r['saved']:.0f} ₽</b>")
+
 def delivery_time_line(sec: float, what: str = "звезды пришли") -> str:
     return f"\n<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> {what} через <b>{humanize_sec(sec)}</b> после оплаты"
 
@@ -3487,7 +3515,7 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
                 tx_set_bonus(user_id, gift_n)
                 db_query("UPDATE orders SET delivery_status = 'ok' WHERE id = ?", (oid,), commit=True)
                 try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
-                    await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec), kb)
+                    await edit_or_send_screen(chat_id or user_id, msg_id, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {stars} звезд успешно отправлены на аккаунт {html.escape(recipient)}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec) + savings_line(stars, amount_rub), kb)
                 except Exception as e:
                     logging.warning(f"сообщение о выдаче не отправлено: {e}")
                 ref_id, bonus = update_user_stats(user_id, amount_rub, stars)
@@ -5695,7 +5723,7 @@ async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: flo
         tx_paid_from_balance(buyer_id, price_rub)   # execute_star_delivery — только оплата с баланса (бот и мини-апп)
         tx_set_bonus(buyer_id, gift_n)
         try:   # сообщение клиенту — сразу после записи продажи: статистика, серия и логи не должны его задерживать
-            await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec), kb)
+            await render_screen(event, f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> {data['amount']} звезд успешно отправлены на аккаунт {html.escape(data['recipient'])}!" + bonus_stars_line(gift_n) + delivery_time_line(deliver_sec) + savings_line(int(data['amount']), price_rub), kb)
         except Exception as e:
             logging.warning(f"сообщение о выдаче не отправлено: {e}")
         ref_id, bonus = update_user_stats(buyer_id, price_rub, data['amount'])

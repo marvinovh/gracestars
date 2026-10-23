@@ -561,6 +561,7 @@ function showDone(s) {
     <svg class="done-star" viewBox="0 0 24 24" fill="url(#gsg)"><use href="#st"/></svg>
     <h3 style="font-size:30px;margin-top:10px">готово!</h3>
     <p class="mut" style="margin:6px 0 0;font-size:16px">${esc(what)} у <b style="color:#fff">${esc(s.recipient)}</b>${s.sec ? ` · выдано за ${secTxt(s.sec)}` : ''}</p>
+    ${s.saved && s.saved.saved >= 1 ? `<p style="margin:12px 0 0;padding:10px 14px;border-radius:14px;background:rgba(50,215,75,.1);border:.5px solid rgba(50,215,75,.4)"><b style="color:#4CE06A">вы сэкономили ${money(Math.round(s.saved.saved))} ₽</b><br><span class="mut2" style="font-size:12px">у конкурентов эти звёзды стоили бы ≈ ${money(Math.round(s.saved.market))} ₽</span></p>` : ''}
     ${s.tx ? `<p style="margin:10px 0 0;font-size:13px"><a href="https://tonviewer.com/transaction/${esc(s.tx)}" target="_blank" rel="noopener">транзакция в tonviewer ↗</a></p>` : ''}
     <div id="rv" style="margin-top:22px"></div>
     <div class="btns" style="justify-content:center;margin-top:18px"><button class="btn2" type="button" id="d-more">купить ещё</button></div></div>`);
