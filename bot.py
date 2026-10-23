@@ -8826,6 +8826,8 @@ TTT_MAX_DRAWS = 3            # ничья — переигровка той же
 TTT_BOT = 0                  # «игрок» бот в тестовом режиме
 TTT_LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
 _ttt_queue: dict = {}        # событие -> [(uid, когда последний раз спрашивал)] — очередь ждущих соперника
+_ttt_qstart: dict = {}       # (событие, uid) -> когда встал в очередь
+TTT_BOT_WAIT = 20            # ждёт соперника дольше — играет с ботом (владелец, 23.10.2026); победа над ботом даёт приз как обычно
 
 def ev_mute_row() -> list:
     return [InlineKeyboardButton(text="не уведомлять о событиях", callback_data="ev_mute", icon_custom_emoji_id="5323510593573923702")]
@@ -8903,6 +8905,8 @@ def ttt_bot_move(board: str, me: str) -> int:
 
 def user_tag(uid: int) -> str:
     """«id (@ник)» для логов; без ника — имя"""
+    if uid == TTT_BOT:
+        return "бот grace"
     r = db_query("SELECT username FROM users WHERE user_id = ?", (uid,), fetchone=True)
     n = str((r[0] if r else "") or "").strip()
     return f"{uid} ({html.escape(n)})" if n.startswith("@") else f"{uid} (без @{', ' + n if n else ''})"
@@ -8973,6 +8977,8 @@ async def ttt_tick(gid: int):
     gid, eid, x, o, board, turn, status, deadline, draws, test_uid = g
     mover = x if turn == "x" else o
     if mover == TTT_BOT:
+        if time.time() < deadline - TTT_MOVE_SEC + 1.2:   # «думает» секунду, как живой
+            return
         i = ttt_bot_move(board, turn)
         await ttt_apply(gid, TTT_BOT, i)
         return
@@ -9023,9 +9029,13 @@ async def ttt_join(uid: int) -> str | None:
         if (g2 and g2[5] == "play") or (test_uid != TTT_ADMINS and ttt_same_person(uid, u)):   # админов с одного ip сводим — это тест
             continue
         _ttt_queue[eid] = [(a, b) for a, b in q if a != u]
+        _ttt_qstart.pop((eid, u), None); _ttt_qstart.pop((eid, uid), None)
         ttt_new_game(eid, uid, u)
         return None
+    was = any(u == uid and now - t <= TTT_QUEUE_ALIVE for u, t in _ttt_queue.get(eid, []))
     _ttt_queue[eid] = q + [(uid, now)]
+    if not was or (eid, uid) not in _ttt_qstart:   # новый вход в очередь — отсчёт 20 с заново
+        _ttt_qstart[(eid, uid)] = now
     return None
 
 def ttt_seen(eid: int, uid: int):
@@ -9036,6 +9046,7 @@ def ttt_seen(eid: int, uid: int):
 def ttt_leave(uid: int):
     for eid in list(_ttt_queue):
         _ttt_queue[eid] = [(u, t) for u, t in _ttt_queue[eid] if u != uid]
+        _ttt_qstart.pop((eid, uid), None)
 
 def ttt_mask(uid: int) -> str:
     if uid == TTT_BOT:
@@ -9059,6 +9070,12 @@ async def ttt_state(uid: int) -> dict:
            "verified": True,
            "won": bool(db_query("SELECT 1 FROM ttt_prizes WHERE event_id = ? AND user_id = ?", (eid, uid), fetchone=True))}
     g = ttt_game_of(eid, uid)
+    inq = not over and any(u == uid for u, _ in _ttt_queue.get(eid, []))
+    if inq and not (g and g[5] == "play") and time.time() - _ttt_qstart.get((eid, uid), time.time()) >= TTT_BOT_WAIT:
+        _ttt_queue[eid] = [(u, t) for u, t in _ttt_queue.get(eid, []) if u != uid]   # никто не пришёл — играет с ботом
+        _ttt_qstart.pop((eid, uid), None)
+        ttt_new_game(eid, uid, TTT_BOT)
+        g = ttt_game_of(eid, uid)
     if g and g[5] == "play":
         await ttt_tick(g[0])
         g = ttt_game_of(eid, uid)
