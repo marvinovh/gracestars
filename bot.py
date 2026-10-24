@@ -188,12 +188,12 @@ class _RoutedBot:
     """общий `bot`: в контексте партнерского бота сообщения людям уходят от него, остальное — от основного"""
     def __getattr__(self, name):
         attr = getattr(_main_bot, name)
-        if not asyncio.iscoroutinefunction(attr) or not (CUR_PB.get() or _pb_bots):
+        if not asyncio.iscoroutinefunction(attr) or not CUR_PB.get():
             return attr
         async def call(*a, **kw):
             cid = kw.get("chat_id", a[0] if a else None)
             if isinstance(cid, int) and cid > 0:
-                pb = CUR_PB.get() or pb_home_of(cid)   # контекст партнера, иначе — бот, через который человек ходит
+                pb = CUR_PB.get()   # партнерским людям сообщения уходят только из контекста их бота (свои проходы планировщиков, заказы)
                 pbot = _pb_bots.get(pb) if pb else None
                 if pbot is not None:
                     tok = CUR_PB.set(pb)
@@ -238,6 +238,17 @@ def set_pb_home(uid: int, pb):
         return
     db_query("UPDATE users SET pb_home = ? WHERE user_id = ?", (pb or None, uid), commit=True)
     _pb_home[uid] = pb
+
+async def in_pbs(fn, *a):
+    """выполнить проход (планировщика) в контексте каждого работающего партнерского бота: свои таблицы, сообщения — от его бота"""
+    for pb in list(_pb_bots):
+        tok = CUR_PB.set(pb)
+        try:
+            await fn(*a)
+        except Exception as e:
+            logging.error(f"{getattr(fn, '__name__', fn)} в партнерском боте {pb}: {e}")
+        finally:
+            CUR_PB.reset(tok)
 
 def pb_mult(pb: int | None = None) -> float:
     """множитель цены партнерского бота: его наценка сверху нашей цены (наша маржа не меняется)"""
@@ -302,8 +313,12 @@ MIN_TOPUP, MAX_TOPUP = 50, 50000
 USERNAME_RE = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 
 def block_reason(user_id: int):
-    """причина блокировки или None, если юзер не заблокирован"""
-    row = db_query("SELECT blocked, block_reason FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    """причина блокировки или None, если юзер не заблокирован. блокировка grace действует и в партнерских ботах — читаем всегда таблицу grace"""
+    tok = CUR_PB.set(None)
+    try:
+        row = db_query("SELECT blocked, block_reason FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    finally:
+        CUR_PB.reset(tok)
     return (row[1] or "не указана") if row and row[0] else None
 
 _block_notice: dict[int, float] = {}
@@ -331,8 +346,6 @@ class SecurityMiddleware(BaseMiddleware):
         user = getattr(event, "from_user", None)
         if user and not user.is_bot:
             sync_username(user.id, user.username, user.first_name)
-            if _pb_bots:
-                set_pb_home(user.id, None)   # пишет в grace — значит, ходит через grace
         raw_state_ctx = data.get("raw_state") or ""
         cb_data = (event.data or "") if isinstance(event, types.CallbackQuery) else ""
         state_name = raw_state_ctx.split(":", 1)[1] if raw_state_ctx.startswith(("AdminStates:", "PromoCreate:")) else ""
@@ -816,7 +829,37 @@ def _settings_snapshot() -> dict:
         _settings_cache["ts"] = time.time()
     return _settings_cache["data"]
 
+# у каждого партнерского бота своя копия таблиц с данными человека (владелец, 24.10.2026: призы, скидки, рулетка, серия, баланс —
+# раздельно с grace). в контексте CUR_PB запросы к этим таблицам автоматически идут в <таблица>_pb<id> (ensure_pb_tables создает копии по схеме)
+PB_SHADOW = ("users", "price_alerts", "reminders")
+_PB_SHADOW_RX = re.compile(r"\b(" + "|".join(PB_SHADOW) + r")\b")
+
+def _pb_sql(query: str) -> str:
+    pb = CUR_PB.get()
+    if not pb or not _PB_SHADOW_RX.search(query):
+        return query
+    return _PB_SHADOW_RX.sub(lambda m: f"{m.group(1)}_pb{int(pb)}", query)
+
+def ensure_pb_tables(pb: int):
+    """копии таблиц для партнерского бота по схеме grace (и недостающие колонки, если схема grace выросла)"""
+    conn = sqlite3.connect("data/database.db")
+    try:
+        for t in PB_SHADOW:
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()
+            if not row:
+                continue
+            name = f"{t}_pb{int(pb)}"
+            conn.execute(re.sub(r"^CREATE TABLE\s+(IF NOT EXISTS\s+)?[\"`]?\w+[\"`]?", f"CREATE TABLE IF NOT EXISTS {name}", row[0], count=1))
+            have = {c[1] for c in conn.execute(f"PRAGMA table_info({name})")}
+            for c in conn.execute(f"PRAGMA table_info({t})").fetchall():
+                if c[1] not in have:
+                    conn.execute(f"ALTER TABLE {name} ADD COLUMN {c[1]} {c[2]}" + (f" DEFAULT {c[4]}" if c[4] is not None else ""))
+        conn.commit()
+    finally:
+        conn.close()
+
 def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
+    query = _pb_sql(query)
     if fetchone and not commit:
         m = _SETTING_RX.match(query)
         if m:
@@ -843,6 +886,7 @@ def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
     return result
 
 def db_insert(query: str, args=()) -> int:
+    query = _pb_sql(query)
     conn = sqlite3.connect("data/database.db")
     try:
         cur = conn.execute(query, args)
@@ -900,6 +944,8 @@ def flash_plus_head(starts: int, ends: int) -> int:
 
 def flash_best(uid: int):
     """(процент, название, конец, id) лучшей действующей акции для пользователя или None"""
+    if CUR_PB.get():   # акции и золотой час grace в партнерских ботах не действуют
+        return None
     now = int(time.time())
     best = None
     plus = is_plus(uid)
@@ -1480,7 +1526,7 @@ NOT_ADMIN = "(" + (",".join(str(a) for a in ADMIN_IDS) or "0") + ")"
 
 def track(user_id: int, step: str, meta: str | None = None, via: str | None = None):
     """журнал событий воронки; via='miniapp' — действие в мини-аппе (иначе бот)"""
-    if user_id in ADMIN_IDS:
+    if user_id in ADMIN_IDS or CUR_PB.get():   # воронка — только grace (партнерские боты свою статистику видят в панели)
         return
     try:
         db_query("INSERT INTO events (user_id, step, ts, meta, via) VALUES (?, ?, ?, ?, ?)", (user_id, step, int(time.time()), meta, via if via in ("miniapp", "site") else None), commit=True)
@@ -1779,6 +1825,8 @@ async def backfill_gift_costs():
 
 async def send_first_purchase_gift(user_id: int, uname: str):
     """мишка за первую покупку; лог «отправлен» — только при успехе (при очереди/сбое пишет send_telegram_gift)"""
+    if CUR_PB.get():   # мишка — подарок grace, в партнерских ботах его нет
+        return
     if await send_telegram_gift(user_id, GIFT_BEAR_ID, "поздравляем с первой покупкой!", reason="за первую покупку") == "sent":
         await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> пользователю {user_id} ({uname}) отправлен подарок за первую покупку!", TOPIC_GIFT)
 
@@ -2503,6 +2551,12 @@ async def render_screen(event, text: str, kb: InlineKeyboardMarkup, anim: bool |
     anim=None (по умолчанию) — анимация на всех пользовательских экранах и обычная картинка на экранах админки;
     anim=True/False — принудительно (с резервом на фото, если анимация не получилась).
     rich-сообщением остается только главный экран (show_home)."""
+    if event is not None and CUR_PB.get():   # экран на событие основного бота (админ в grace) — всегда от основного бота, даже внутри заказа партнера
+        tok = CUR_PB.set(None)
+        try:
+            return await render_screen(event, text, kb, anim)
+        finally:
+            CUR_PB.reset(tok)
     if _visible_len(text) > CAPTION_LIMIT:
         return await render_long_screen(event, text, kb)
     if anim is None:
@@ -3817,10 +3871,15 @@ async def abandoned_invoice_reminder_scheduler():
                     [InlineKeyboardButton(text="проверить оплату", callback_data="check_payment", icon_custom_emoji_id="5323479888852727676")],
                     [InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")],
                 ])
+                pbo = (db_query("SELECT pb_id FROM orders WHERE id = ?", (oid,), fetchone=True) or [None])[0]
+                tok = CUR_PB.set(pbo) if pbo in _pb_bots else None   # счет из партнерского бота — напоминание от его бота
                 try:
                     await bot.send_message(chat_id or user_id, text, reply_markup=kb)
                 except Exception as e:
                     logging.info(f"reminder: не удалось написать {user_id}: {e}")
+                finally:
+                    if tok is not None:
+                        CUR_PB.reset(tok)
                 await asyncio.sleep(0.2)
         except Exception as e:
             logging.error(f"Ошибка в abandoned_invoice_reminder_scheduler: {e}")
@@ -4771,33 +4830,37 @@ async def process_roulette_moved(callback: types.CallbackQuery):
 ROULETTE_NOTIFY_HOURS = range(10, 22)   # пишем только днем по москве; ночью накопленные уйдут утром
 ROULETTE_NOTIFY_LATE = 36 * 3600        # если рулетка доступна уже дольше — не напоминаем (защита от рассылки «всем» при запуске)
 
+async def _roulette_ready_pass():
+    now = int(time.time())
+    if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
+        cand = db_query("SELECT user_id, last_roulette_spin, COALESCE(roulette_day, 0), COALESCE(roulette_day_n, 0) FROM users WHERE last_roulette_spin > ? "
+                        "AND COALESCE(roulette_notified, 0) != last_roulette_spin LIMIT 600", (now - ROULETTE_NOTIFY_LATE - 86400,), fetchall=True)
+        today = _msk_day(now)
+        midnight = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        rows = []
+        for u, t, dday, dn in cand:
+            # у всех (и у grace plus — спины восстанавливаются через 24 ч после траты) напоминаем, когда прошло 24 ч после последнего спина
+            if t + 86400 <= now and t + 86400 >= now - ROULETTE_NOTIFY_LATE:
+                rows.append((u, t))
+        rows = rows[:30]
+        kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("крутить рулетку", "roulette", "roulette_menu", "5323561935612980423")]])
+        for uid, spin_ts in rows:
+            db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
+            if block_reason(uid) is not None or roulette_discount_lock(uid):
+                continue   # заблокирован или еще действует скидка — крутить все равно нельзя
+            try:
+                await bot.send_message(uid, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка снова доступна!</b>\n\n"
+                                            "пора лудиться — крути и забирай скидку, подписку richvpn или звезды.", reply_markup=kb)
+            except Exception as e:
+                logging.info(f"roulette notify {uid}: {e}")
+            await asyncio.sleep(0.05)
+
 async def roulette_ready_scheduler():
     await asyncio.sleep(60)
     while True:
         try:
-            now = int(time.time())
-            if datetime.datetime.now(MSK).hour in ROULETTE_NOTIFY_HOURS:
-                cand = db_query("SELECT user_id, last_roulette_spin, COALESCE(roulette_day, 0), COALESCE(roulette_day_n, 0) FROM users WHERE last_roulette_spin > ? "
-                                "AND COALESCE(roulette_notified, 0) != last_roulette_spin LIMIT 600", (now - ROULETTE_NOTIFY_LATE - 86400,), fetchall=True)
-                today = _msk_day(now)
-                midnight = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
-                rows = []
-                for u, t, dday, dn in cand:
-                    # у всех (и у grace plus — спины восстанавливаются через 24 ч после траты) напоминаем, когда прошло 24 ч после последнего спина
-                    if t + 86400 <= now and t + 86400 >= now - ROULETTE_NOTIFY_LATE:
-                        rows.append((u, t))
-                rows = rows[:30]
-                kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("крутить рулетку", "roulette", "roulette_menu", "5323561935612980423")]])
-                for uid, spin_ts in rows:
-                    db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
-                    if block_reason(uid) is not None or roulette_discount_lock(uid):
-                        continue   # заблокирован или еще действует скидка — крутить все равно нельзя
-                    try:
-                        await bot.send_message(uid, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка снова доступна!</b>\n\n"
-                                                    "пора лудиться — крути и забирай скидку, подписку richvpn или звезды.", reply_markup=kb)
-                    except Exception as e:
-                        logging.info(f"roulette notify {uid}: {e}")
-                    await asyncio.sleep(0.05)
+            await _roulette_ready_pass()
+            await in_pbs(_roulette_ready_pass)   # и в каждом партнерском боте — его люди, его таблицы
         except Exception as e:
             logging.error(f"roulette_ready_scheduler: {e}")
         await asyncio.sleep(300)
@@ -4811,29 +4874,33 @@ def _msk_when(ts: int) -> str:
     day = "сегодня" if dt.date() == now.date() else "завтра" if dt.date() == (now + datetime.timedelta(days=1)).date() else dt.strftime("%d.%m")
     return f"{day} в {dt.strftime('%H:%M')}"
 
+async def _discount_expiry_pass():
+    now = int(time.time())
+    if datetime.datetime.now(MSK).hour in DISCOUNT_WARN_HOURS_OK:
+        rows = db_query("SELECT user_id, discount, discount_expires, COALESCE(discount_src, '') FROM users WHERE discount > 0 AND discount_expires IS NOT NULL "
+                        "AND discount_expires BETWEEN ? AND ? AND COALESCE(discount_notified, 0) != discount_expires LIMIT 30",
+                        (now + DISCOUNT_WARN_MIN_LEFT, now + DISCOUNT_WARN_HOURS * 3600), fetchall=True)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("купить со скидкой", "buy", "buy_menu", "5323490746530050167")]])
+        for uid, pct, exp, src in rows:
+            db_query("UPDATE users SET discount_notified = ? WHERE user_id = ?", (exp, uid), commit=True)
+            if f"{DISC_FAST_HOURS} ч" in src or block_reason(uid) is not None:
+                continue
+            mn = discount_min_of(src)
+            try:
+                await bot.send_message(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скидка {pct:g}%{f' на заказ от {mn} ⭐' if mn else ''} скоро сгорит</b>\n\n"
+                                            f"она сгорит через {left_text(exp)}. успейте купить звезды по сниженной цене.", reply_markup=kb)
+            except Exception as e:
+                logging.info(f"discount notify {uid}: {e}")
+            await asyncio.sleep(0.05)
+
 async def discount_expiry_scheduler():
     """напоминание «скидка сгорает»: у скидки из рулетки/серии срок 3 дня и многие её теряют. за DISCOUNT_WARN_HOURS часов до конца одно сообщение
     с кнопкой «купить» (users.discount_notified = срок, о котором уже напомнили). скидки на 2 часа не трогаем, заблокированным не шлём"""
     await asyncio.sleep(90)
     while True:
         try:
-            now = int(time.time())
-            if datetime.datetime.now(MSK).hour in DISCOUNT_WARN_HOURS_OK:
-                rows = db_query("SELECT user_id, discount, discount_expires, COALESCE(discount_src, '') FROM users WHERE discount > 0 AND discount_expires IS NOT NULL "
-                                "AND discount_expires BETWEEN ? AND ? AND COALESCE(discount_notified, 0) != discount_expires LIMIT 30",
-                                (now + DISCOUNT_WARN_MIN_LEFT, now + DISCOUNT_WARN_HOURS * 3600), fetchall=True)
-                kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("купить со скидкой", "buy", "buy_menu", "5323490746530050167")]])
-                for uid, pct, exp, src in rows:
-                    db_query("UPDATE users SET discount_notified = ? WHERE user_id = ?", (exp, uid), commit=True)
-                    if f"{DISC_FAST_HOURS} ч" in src or block_reason(uid) is not None:
-                        continue
-                    mn = discount_min_of(src)
-                    try:
-                        await bot.send_message(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скидка {pct:g}%{f' на заказ от {mn} ⭐' if mn else ''} скоро сгорит</b>\n\n"
-                                                    f"она сгорит через {left_text(exp)}. успейте купить звезды по сниженной цене.", reply_markup=kb)
-                    except Exception as e:
-                        logging.info(f"discount notify {uid}: {e}")
-                    await asyncio.sleep(0.05)
+            await _discount_expiry_pass()
+            await in_pbs(_discount_expiry_pass)   # и в каждом партнерском боте — его люди, его таблицы
         except Exception as e:
             logging.error(f"discount_expiry_scheduler: {e}")
         await asyncio.sleep(600)
@@ -4938,6 +5005,8 @@ def plus_until(user_id) -> int:
     return u
 
 def is_plus(user_id) -> bool:
+    if CUR_PB.get():   # grace plus — только в grace
+        return False
     return plus_until(user_id) > time.time()
 
 def plus_info(user_id: int) -> dict:
@@ -6712,51 +6781,57 @@ def purchase_interval_days(timestamps: list[int]) -> float:
     med = gaps[len(gaps) // 2]
     return float(min(45, max(2, med)))
 
+async def _purchase_reminder_pass():
+    now = int(time.time())
+    if datetime.datetime.now(MSK).hour not in REMIND_HOURS:
+        return
+    pbc = CUR_PB.get()   # в партнерском боте — только его покупки, в grace — только покупки grace
+    rows = db_query("SELECT user_id, created_at, stars FROM transactions WHERE stars > 0 AND " + ("pb_id = ?" if pbc else "pb_id IS NULL") + " ORDER BY created_at",
+                    (pbc,) if pbc else (), fetchall=True)
+    by_user: dict[int, list] = {}
+    for uid, ts, stars in rows:
+        by_user.setdefault(uid, []).append((ts, stars))
+    sent = 0
+    for uid, items in by_user.items():
+        if sent >= 20:
+            break
+        last_ts, last_stars = items[-1]
+        interval = purchase_interval_days([t for t, _ in items])
+        due = last_ts + interval * 86400
+        if now < due or now - due > MAX_REMIND_LATE_DAYS * 86400:
+            continue
+        if db_query("SELECT 1 FROM reminders WHERE user_id = ? AND for_purchase_ts = ?", (uid, last_ts), fetchone=True):
+            continue
+        if db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending'", (uid,), fetchone=True):
+            continue
+        if block_reason(uid) is not None:
+            continue
+        db_query("INSERT OR REPLACE INTO reminders (user_id, for_purchase_ts, sent_at) VALUES (?, ?, ?)", (uid, last_ts, now), commit=True)
+        user = get_user(uid)
+        rows_kb = []
+        if user and user[1] and str(user[1]).startswith("@"):
+            rows_kb.append([InlineKeyboardButton(text=f"купить {last_stars}⭐ еще раз", callback_data="repeat_buy", icon_custom_emoji_id="5323490746530050167")])
+        rows_kb.append([InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")])
+        n = int(interval)
+        text = (f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> <b>пора пополнить звезды?</b>\n\n"
+                + (f"вы обычно покупаете примерно раз в {n} дн." if len(items) > 1 else "вы покупали звезды у нас пару недель назад")
+                + f" — последняя покупка была {(now - last_ts) // 86400} дн. назад ({last_stars} ⭐).\n"
+                "цены обновляются каждые несколько секунд, актуальные — в главном меню.")
+        try:
+            await bot.send_message(uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb))
+            sent += 1
+        except Exception as e:
+            logging.info(f"напоминание {uid} не доставлено: {e}")
+        await asyncio.sleep(0.1)
+    if sent:
+        logging.info(f"отправлено напоминаний о покупке: {sent}")
+
 async def purchase_reminder_scheduler():
     while True:
         await asyncio.sleep(900)
         try:
-            now = int(time.time())
-            if datetime.datetime.now(MSK).hour not in REMIND_HOURS:
-                continue
-            rows = db_query("SELECT user_id, created_at, stars FROM transactions WHERE stars > 0 ORDER BY created_at", fetchall=True)
-            by_user: dict[int, list] = {}
-            for uid, ts, stars in rows:
-                by_user.setdefault(uid, []).append((ts, stars))
-            sent = 0
-            for uid, items in by_user.items():
-                if sent >= 20:
-                    break
-                last_ts, last_stars = items[-1]
-                interval = purchase_interval_days([t for t, _ in items])
-                due = last_ts + interval * 86400
-                if now < due or now - due > MAX_REMIND_LATE_DAYS * 86400:
-                    continue
-                if db_query("SELECT 1 FROM reminders WHERE user_id = ? AND for_purchase_ts = ?", (uid, last_ts), fetchone=True):
-                    continue
-                if db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending'", (uid,), fetchone=True):
-                    continue
-                if block_reason(uid) is not None:
-                    continue
-                db_query("INSERT OR REPLACE INTO reminders (user_id, for_purchase_ts, sent_at) VALUES (?, ?, ?)", (uid, last_ts, now), commit=True)
-                user = get_user(uid)
-                rows_kb = []
-                if user and user[1] and str(user[1]).startswith("@"):
-                    rows_kb.append([InlineKeyboardButton(text=f"купить {last_stars}⭐ еще раз", callback_data="repeat_buy", icon_custom_emoji_id="5323490746530050167")])
-                rows_kb.append([InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")])
-                n = int(interval)
-                text = (f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> <b>пора пополнить звезды?</b>\n\n"
-                        + (f"вы обычно покупаете примерно раз в {n} дн." if len(items) > 1 else "вы покупали звезды у нас пару недель назад")
-                        + f" — последняя покупка была {(now - last_ts) // 86400} дн. назад ({last_stars} ⭐).\n"
-                        "цены обновляются каждые несколько секунд, актуальные — в главном меню.")
-                try:
-                    await bot.send_message(uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb))
-                    sent += 1
-                except Exception as e:
-                    logging.info(f"напоминание {uid} не доставлено: {e}")
-                await asyncio.sleep(0.1)
-            if sent:
-                logging.info(f"отправлено напоминаний о покупке: {sent}")
+            await _purchase_reminder_pass()
+            await in_pbs(_purchase_reminder_pass)   # и в каждом партнерском боте — его люди, его таблицы
         except Exception as e:
             logging.error(f"purchase_reminder_scheduler error: {e}")
 
@@ -7398,33 +7473,37 @@ async def price_alert_off(callback: types.CallbackQuery):
     await callback.answer("оповещение выключено")
     await price_alert_screen(callback, callback.from_user.id)
 
+async def _price_alert_pass():
+    rows = db_query("SELECT user_id, threshold, armed, last_sent FROM price_alerts", fetchall=True)
+    if not rows:
+        return
+    now = int(time.time())
+    for uid, thr, armed, last_sent in rows:
+        if block_reason(uid) is not None:
+            continue
+        eff = await effective_user_price(uid)
+        if not armed:
+            if eff > thr * 1.005:  # цена вышла выше порога — снова ждем падения
+                db_query("UPDATE price_alerts SET armed = 1 WHERE user_id = ?", (uid,), commit=True)
+            continue
+        if eff <= thr and now - (last_sent or 0) >= (0 if is_plus(uid) else PRICE_ALERT_COOLDOWN) and not fragment_paused():   # grace plus: мгновенно, без паузы 6 ч
+            db_query("UPDATE price_alerts SET armed = 0, last_sent = ? WHERE user_id = ?", (now, uid), commit=True)
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
+                [InlineKeyboardButton(text="изменить оповещение", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")]])
+            try:
+                await bot.send_message(uid, f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> <b>цена упала!</b>\n\n1 ⭐ сейчас стоит <b>{eff:.2f} ₽</b> (ваш порог — {thr:.2f} ₽).", reply_markup=kb)
+            except Exception as e:
+                logging.info(f"оповещение о цене не доставлено {uid}: {e}")
+                db_query("DELETE FROM price_alerts WHERE user_id = ?", (uid,), commit=True)
+            await asyncio.sleep(0.1)
+
 async def price_alert_scheduler():
     while True:
         await asyncio.sleep(30)
         try:
-            rows = db_query("SELECT user_id, threshold, armed, last_sent FROM price_alerts", fetchall=True)
-            if not rows:
-                continue
-            now = int(time.time())
-            for uid, thr, armed, last_sent in rows:
-                if block_reason(uid) is not None:
-                    continue
-                eff = await effective_user_price(uid)
-                if not armed:
-                    if eff > thr * 1.005:  # цена вышла выше порога — снова ждем падения
-                        db_query("UPDATE price_alerts SET armed = 1 WHERE user_id = ?", (uid,), commit=True)
-                    continue
-                if eff <= thr and now - (last_sent or 0) >= (0 if is_plus(uid) else PRICE_ALERT_COOLDOWN) and not fragment_paused():   # grace plus: мгновенно, без паузы 6 ч
-                    db_query("UPDATE price_alerts SET armed = 0, last_sent = ? WHERE user_id = ?", (now, uid), commit=True)
-                    kb = InlineKeyboardMarkup(inline_keyboard=[
-                        [InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167")],
-                        [InlineKeyboardButton(text="изменить оповещение", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")]])
-                    try:
-                        await bot.send_message(uid, f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> <b>цена упала!</b>\n\n1 ⭐ сейчас стоит <b>{eff:.2f} ₽</b> (ваш порог — {thr:.2f} ₽).", reply_markup=kb)
-                    except Exception as e:
-                        logging.info(f"оповещение о цене не доставлено {uid}: {e}")
-                        db_query("DELETE FROM price_alerts WHERE user_id = ?", (uid,), commit=True)
-                    await asyncio.sleep(0.1)
+            await _price_alert_pass()
+            await in_pbs(_price_alert_pass)   # и в каждом партнерском боте — его люди, его таблицы
         except Exception as e:
             logging.error(f"price_alert_scheduler error: {e}")
 
@@ -8149,6 +8228,17 @@ async def _prior_payment(o: dict):
     return await (find_premium_payment(o["stars"], t_from) if o.get("premium") else find_stars_payment(o.get("send", o["stars"]), t_from))
 
 async def _problem_delivered(callback, oid: int, o: dict, fctx: dict, how: str = "выдано повторно админом"):
+    """заказ из партнерского бота — статистика в его таблицах, клиенту пишет его бот"""
+    pbo = (db_query("SELECT pb_id FROM orders WHERE id = ?", (oid,), fetchone=True) or [None])[0]
+    if pbo and pbo in _pb_bots and not CUR_PB.get():
+        tok = CUR_PB.set(pbo)
+        try:
+            return await _problem_delivered_impl(callback, oid, o, fctx, how)
+        finally:
+            CUR_PB.reset(tok)
+    return await _problem_delivered_impl(callback, oid, o, fctx, how)
+
+async def _problem_delivered_impl(callback, oid: int, o: dict, fctx: dict, how: str = "выдано повторно админом"):
     """заказ из «проблемных» выдан (повторной покупкой или подтвержден по кошельку): статистика, транзакция, уведомление, лог"""
     back = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к списку", callback_data="admin_problems_0", icon_custom_emoji_id="5323458882167676451")]])
     ub = get_user(o["user_id"])

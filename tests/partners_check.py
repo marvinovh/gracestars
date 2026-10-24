@@ -78,12 +78,12 @@ async def main():
     check("вне контекста — основной бот", s3[0] == B._main_bot.id)
 
     print("=== цена")
-    p0, _, _ = await webapp_api.stars_price(OWNER, 500)
     tok = B.CUR_PB.set(PB)
-    p1, _, _ = await webapp_api.stars_price(OWNER, 500)
-    pr1 = await B.premium_price_rub(3)
+    B.db_query("UPDATE partner_bots SET markup = 0 WHERE id = ?", (PB,), commit=True)
+    p0, _, _ = await webapp_api.stars_price(OWNER, 500); pr0 = await B.premium_price_rub(3)
+    B.db_query("UPDATE partner_bots SET markup = 10 WHERE id = ?", (PB,), commit=True)
+    p1, _, _ = await webapp_api.stars_price(OWNER, 500); pr1 = await B.premium_price_rub(3)
     B.CUR_PB.reset(tok)
-    pr0 = await B.premium_price_rub(3)
     check("звёзды: +10% партнеру", abs(p1 / p0 - 1.10) < 1e-6, f"{p0} {p1}")
     check("premium: +10% партнеру", pr0 and pr1 and abs(pr1 / pr0 - 1.10) < 0.01, f"{pr0} {pr1}")
     check("доля партнера в цене", abs(partners.cut_of(p1, PB) - (p1 - p0)) < 0.02)
@@ -107,9 +107,13 @@ async def main():
     SENT.clear()
     check("свой секрет — принято", await partners.handle_update(PB, sec, sec, upd))
     await asyncio.sleep(0.5)
+    tok = B.CUR_PB.set(PB)
     u = B.get_user(777001)
-    check("пользователь заведен с рефоводом", u is not None and u[5] == OWNER, u)
-    check("источник — партнер", (B.db_query("SELECT source FROM users WHERE user_id = 777001", fetchone=True) or [""])[0].startswith("партнер"))
+    src = (B.db_query("SELECT source FROM users WHERE user_id = 777001", fetchone=True) or [""])[0]
+    B.CUR_PB.reset(tok)
+    check("пользователь заведен в таблице бота партнера с рефоводом", u is not None and u[5] == OWNER, u)
+    check("источник — партнер", src.startswith("партнер"))
+    check("в таблице grace его нет", B.get_user(777001) is None)
     check("приветствие от партнерского бота", any(s[0] == PB and s[2] == 777001 for s in SENT))
     check("кнопка «купить» ведет в мини-апп партнера", any(s[4] and any(b.web_app and f"pb={PB}" in b.web_app.url for r in s[4].inline_keyboard for b in r) for s in SENT if s[0] == PB))
     SENT.clear()
@@ -138,15 +142,29 @@ async def main():
     check("initData партнера не пускает в основной мини-апп", webapp_api.auth(Req2())[0] is None)
 
 async def main2():
-    print("=== уведомления без контекста — через «домашний» бот")
-    B.set_pb_home(777001, PB)
+    print("=== уведомления партнерским людям — проход планировщика в контексте бота")
+    tok = B.CUR_PB.set(PB)
+    B.db_query("UPDATE users SET last_roulette_spin = ?, roulette_notified = 0 WHERE user_id = 777001", (int(time.time()) - 86400 - 60,), commit=True)
+    B.CUR_PB.reset(tok)
     SENT.clear()
-    await B.bot.send_message(777001, "рулетка снова доступна! крутите в grace")
-    check("планировщик → партнерский бот", SENT and SENT[-1][0] == PB, SENT[-1:] )
-    check("«grace» в тексте заменено названием", SENT and "grace" not in (SENT[-1][3] or "").lower())
-    B.set_pb_home(777001, None)
+    _h = B.ROULETTE_NOTIFY_HOURS; B.ROULETTE_NOTIFY_HOURS = range(0, 24)
+    await B.in_pbs(B._roulette_ready_pass)
+    B.ROULETTE_NOTIFY_HOURS = _h
+    check("«рулетка доступна» — от партнерского бота", any(x[0] == PB and x[2] == 777001 for x in SENT), SENT[-2:])
+    check("«grace» в тексте заменено названием", all("grace" not in (x[3] or "").lower() for x in SENT if x[0] == PB))
     await B.bot.send_message(777001, "x")
-    check("после действий в grace — снова основной", SENT[-1][0] == B._main_bot.id)
+    check("вне контекста — основной бот", SENT[-1][0] == B._main_bot.id)
+
+    print("=== призы и скидки раздельно")
+    B.grant_discount(OWNER, 10, "рулетка")
+    tok = B.CUR_PB.set(PB)
+    if not B.get_user(OWNER): B.register_user(OWNER, "@own", None)
+    d_pb = B.current_discount_info(OWNER)[0]
+    B.grant_discount(OWNER, 3, "рулетка")
+    d_pb2 = B.current_discount_info(OWNER)[0]
+    B.CUR_PB.reset(tok)
+    check("скидка из grace не действует в боте партнера", d_pb == 0, d_pb)
+    check("приз в боте партнера — только там", d_pb2 == 3 and B.current_discount_info(OWNER)[0] == 10)
 
     print("=== продажа в партнерском боте помечается")
     tok = B.CUR_PB.set(PB)
@@ -167,6 +185,7 @@ async def main2():
     print("=== отдельный кошелек партнерского бота")
     g0 = B.get_user(OWNER)[2]
     tok = B.CUR_PB.set(PB)
+    if not B.get_user(OWNER): B.register_user(OWNER, "@own", None)
     check("в боте партнера баланс grace не виден", B.get_user(OWNER)[2] == 0)
     B.balance_change(OWNER, 25, "admin", "тест")
     pbv = B.get_user(OWNER)[2]

@@ -266,33 +266,32 @@ def need_user(handler):
             return err("unauthorized", 401)
         request["user"], request["admin"] = u, adm
         request["via"] = "site" if request.headers.get("X-Site") else "miniapp"   # канал: заказы и воронка с сайта помечаются отдельно
-        B.note_user_ip(int(u["id"]), client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
-        B.sync_username(int(u["id"]), u.get("username"), u.get("first_name"))
+        uid = int(u["id"])
+        B.note_user_ip(uid, client_ip(request))   # для связи аккаунтов в «подозрительных» (хранится хэш, не сам ip)
         try:
-            note_device(request, int(u["id"]))   # статистика устройств — не должна ломать запрос
+            note_device(request, uid)   # статистика устройств — не должна ломать запрос
         except Exception:
             logging.exception("note_device")
-        if B.block_reason(int(u["id"])) is not None:
+        if B.block_reason(uid) is not None:   # блокировка grace действует везде
             return err("blocked", 403)
         pb = request.get("pb")
-        # первый заход в мини-апп без /start — заводим пользователя так же, как бот
-        if not B.get_user(int(u["id"])):
-            name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
-            B.register_user(int(u["id"]), name, None)
-            src = f"партнер @{(B.pb_row(pb) or {}).get('username')}" if pb else "мини-апп"
-            B.db_query("UPDATE users SET source = ?, reg_pb = ? WHERE user_id = ?", (src, pb, int(u["id"])), commit=True)
-            B.track(int(u["id"]), "start", src, via="miniapp")
-        if not pb:
-            if B._pb_bots and request.headers.get("X-Init-Data"):
-                B.set_pb_home(int(u["id"]), None)   # открыл мини-апп grace
-            return await handler(request)
-        partners.touch_user(int(u["id"]), pb)
-        B.set_pb_home(int(u["id"]), pb)
-        tok = B.CUR_PB.set(pb)   # партнерский бот: цена с его наценкой, подписка на его канал, сообщения — от его бота
+        # партнерский бот: всё дальше — в его контексте (свои таблицы людей, цена с наценкой, подписка на его канал, сообщения от его бота)
+        tok = B.CUR_PB.set(pb) if pb else None
         try:
+            B.sync_username(uid, u.get("username"), u.get("first_name"))
+            # первый заход в мини-апп без /start — заводим пользователя так же, как бот
+            if not B.get_user(uid):
+                name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
+                B.register_user(uid, name, None)
+                src = f"партнер @{(B.pb_row(pb) or {}).get('username')}" if pb else "мини-апп"
+                B.db_query("UPDATE users SET source = ?, reg_pb = ? WHERE user_id = ?", (src, pb, uid), commit=True)
+                B.track(uid, "start", src, via="miniapp")
+            if pb:
+                partners.touch_user(uid, pb)
             return await handler(request)
         finally:
-            B.CUR_PB.reset(tok)
+            if tok is not None:
+                B.CUR_PB.reset(tok)
     return wrap
 
 _live_cache: dict = {}   # короткий кэш тяжелых ответов админки: десктоп обновляется раз в 5 с, несколько вкладок не должны умножать нагрузку на бота

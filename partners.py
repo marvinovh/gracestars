@@ -102,6 +102,7 @@ async def activate(bid: int) -> str | None:
     if not row or not tok:
         return "бот не найден"
     pbot = B._pb_bots.get(bid) or make_bot(tok)
+    B.ensure_pb_tables(bid)   # свои таблицы людей у этого бота
     try:
         await pbot.set_webhook(f"{_base_url()}/tg/{bid}/{row[0]}", secret_token=row[0], allowed_updates=["message", "callback_query"], drop_pending_updates=False)
         await pbot.set_chat_menu_button(menu_button=types.MenuButtonWebApp(text="купить", web_app=WebAppInfo(url=app_url(bid))))
@@ -234,7 +235,12 @@ def admin_info(owner_id: int) -> list:
         cost = sum((B.tx_real_cost(t[1], t[2], t[3], t[4]) or 0) for t in txs)
         b = balance(bid)
         users = B.db_query("SELECT COUNT(*) FROM user_bots WHERE bot_id = ?", (bid,), fetchone=True)[0]
-        regs = B.db_query("SELECT COUNT(*) FROM users WHERE reg_pb = ?", (bid,), fetchone=True)[0]
+        B.ensure_pb_tables(bid)
+        tok = B.CUR_PB.set(bid)   # люди этого бота — в его таблице
+        try:
+            regs = B.db_query("SELECT COUNT(*) FROM users", fetchone=True)[0]
+        finally:
+            B.CUR_PB.reset(tok)
         buyers = B.db_query("SELECT COUNT(DISTINCT user_id) FROM transactions WHERE pb_id = ?", (bid,), fetchone=True)[0]
         d30 = int(time.time()) - 30 * 86400
         t30 = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id = ? AND created_at >= ?", (bid, d30), fetchone=True)
@@ -290,7 +296,6 @@ class PbContext(BaseMiddleware):
         try:
             if u:
                 touch_user(u.id, pbot.id)
-                B.set_pb_home(u.id, pbot.id)
                 B.sync_username(u.id, u.username, u.first_name)
             return await handler(event, data)
         finally:
