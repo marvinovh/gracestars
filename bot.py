@@ -8629,6 +8629,7 @@ CFG_FIELDS = {
     "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
     "NOTIFY_CAP": ("рекламных уведомлений человеку в сутки (события, напоминания)", int, 1, 10, 1, "шт.", "events"),
     "EVENT_ACTIVE_DAYS": ("о событиях писать тем, кто заходил за", int, 3, 365, 1, "дн.", "events"),
+    "TEAM_GOAL_STEP": ("цель недели: на сколько растет после каждой выполненной недели", int, 0, 50000, 1, "⭐", "events"),
     "PLUS_CODES_N": ("grace plus: промокодов другу в месяц", int, 0, 10, 1, "шт.", "plus"),
     "PLUS_CODES_PCT": ("grace plus: скидка по промокоду другу", float, 1, 15, 1, "%", "plus"),
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
@@ -9164,7 +9165,15 @@ def team_conf(pb: int | None = None):
     if pb:
         r = pb_row(pb)
         return (int(r["team_goal"] or 1000), TEAM_GOAL_PCT, TEAM_GOAL_TTL_DAYS) if r and r["team_on"] else None
-    return TEAM_GOAL_STARS, TEAM_GOAL_PCT, TEAM_GOAL_TTL_DAYS
+    return team_goal_grace(), TEAM_GOAL_PCT, TEAM_GOAL_TTL_DAYS
+
+TEAM_GOAL_STEP = 2500   # владелец 24.10.2026: после каждой выполненной недели цель следующих растет на 2500 ⭐
+
+def team_goal_grace() -> int:
+    """цель копилки grace на текущую неделю: базовая + TEAM_GOAL_STEP за каждую прошлую неделю, когда цель была выполнена"""
+    _, _, week = team_week_bounds()
+    done = db_query("SELECT COUNT(*) FROM settings WHERE key LIKE 'team_reached_%' AND key NOT LIKE '%:pb%' AND key < ?", ("team_reached_" + week,), fetchone=True)[0] or 0
+    return int(TEAM_GOAL_STARS + TEAM_GOAL_STEP * done)
 
 def team_status(uid: int | None = None, pb: int | None = None) -> dict | None:
     conf = team_conf(pb)
