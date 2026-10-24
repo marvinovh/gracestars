@@ -3591,7 +3591,16 @@ def sale_log_text(emoji: str, what: str, recipient: str, amount_rub: float, buye
             f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> покупатель: {buyer_id} / {buyer_uname}"
             + _ref_line(buyer_id)
             + (("\n" + discount_line.lstrip("\n")) if discount_line else "")
-            + (FIRST_PURCHASE_LINE if first else ""))
+            + (FIRST_PURCHASE_LINE if first else "")
+            + _pb_sale_line())
+
+def _pb_sale_line() -> str:
+    """продажа в партнерском боте — внизу лога: через какой бот (владелец, 24.10.2026)"""
+    r = pb_row()
+    if not r:
+        return ""
+    return (f"\n\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> куплено через партнерского бота <b>@{html.escape(r['username'] or '')}</b>"
+            f" (наценка партнера {r['markup']:g}%, владелец {r['owner_id']})")
 
 def order_balance_part(oid) -> float:
     r = db_query("SELECT COALESCE(balance_part, 0) FROM orders WHERE id = ?", (oid,), fetchone=True)

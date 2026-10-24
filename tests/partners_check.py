@@ -194,6 +194,13 @@ async def main2():
     check("баланс grace не изменился", B.get_user(OWNER)[2] == g0)
     check("сверка журнала grace не сломалась", OWNER not in B.balance_drift())
 
+    print("=== лог продажи")
+    tok = B.CUR_PB.set(PB)
+    t1 = B.sale_log_text("x", "50 звезд", "@a", 70, 1, "@b", "сбп", "miniapp", "", False)
+    B.CUR_PB.reset(tok)
+    t0 = B.sale_log_text("x", "50 звезд", "@a", 70, 1, "@b", "сбп", "miniapp", "", False)
+    check("в логе продажи — через какого партнерского бота", "test_shop_bot" in t1 and "партнерского бота" not in t0, t1[-160:])
+
     print("=== админка")
     info = partners.admin_info(OWNER)
     mine = [b for b in info if b["id"] == PB]
