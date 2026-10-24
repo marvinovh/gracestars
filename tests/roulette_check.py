@@ -57,7 +57,7 @@ async def main():
         got = collections.Counter((t, float(v)) for t, v in rows)
         exp = {(t, float(v)): c for t, v, c in odds}; exp[("nothing", 0.0)] = 100 - total
         if not orders:
-            st = exp.pop(("stars", 50.0)); exp[("spin", 1.0)] = exp.get(("spin", 1.0), 0) + st / 2; exp[("discount", 7.0)] = exp.get(("discount", 7.0), 0) + st / 2
+            st = exp.pop(("stars", 50.0), 0); exp[("spin", 1.0)] = exp.get(("spin", 1.0), 0) + st / 2; exp[("discount", 7.0)] = exp.get(("discount", 7.0), 0) + st / 2
             for g in B.ROULETTE_GIFTS:   # подарки telegram новичкам не выдаются — вместо них спин
                 for k in [k for k in exp if k[0] == g]: exp[("spin", 1.0)] += exp.pop(k)
         bad = []

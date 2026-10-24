@@ -4696,8 +4696,8 @@ def roulette_label(prize_type: str, prize_val: int) -> str:
 
 # шансы в процентах: скидки 3/5/7 — основные, 10 и 15 — редкие, 50⭐ только тем, кто уже покупал
 ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount_fast', 7, 5), ('discount_min', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
-                         ('vpn_std', 1, 5), ('vpn_bypass', 1, 1), ('stars', 50, 2),
-                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('gift_bear', 15, 0.5), ('gift_heart', 15, 0.5), ('trust', 5, 3)]
+                         ('vpn_std', 1, 5), ('vpn_bypass', 1, 1),
+                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('trust', 5, 3)]   # 50 ⭐ и подарки telegram убраны (владелец, 24.10.2026)
 # новые призы (13.10.2026): discount_fast — скидка на DISC_FAST_HOURS часов; discount_min — скидка на заказ от DISC_MIN_STARS ⭐;
 # bonus_stars — «+N ⭐ к следующей покупке»; friend — промокод на скидку другу (первая покупка); gift_* — подарок telegram без подписи (только покупавшим)
 GIFT_HEART_ID = os.getenv("GIFT_HEART_ID", "5170145012310081615")
@@ -4831,7 +4831,7 @@ def roulette_app_kb() -> InlineKeyboardMarkup:
 async def roulette_moved(callback: types.CallbackQuery):
     """рулетка живет только в мини-аппе; старые кнопки из прошлых сообщений ведут туда"""
     await callback.answer()
-    await render_screen(callback, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка теперь в мини-аппе</b>\n\nоткройте ее по кнопке ниже — там скидки, подписка richvpn и звезды.", roulette_app_kb(), anim=False)
+    await render_screen(callback, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка теперь в мини-аппе</b>\n\nоткройте ее по кнопке ниже — там скидки и подписка richvpn.", roulette_app_kb(), anim=False)
 
 @dp.callback_query(F.data.in_({"roulette_menu", "roulette_spin", "check_sub_roulette"}))
 async def process_roulette_moved(callback: types.CallbackQuery):
@@ -4862,7 +4862,7 @@ async def _roulette_ready_pass():
                 continue
             try:
                 await bot.send_message(uid, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка снова доступна!</b>\n\n"
-                                            "пора лудиться — крути и забирай скидку, подписку richvpn или звезды.", reply_markup=kb)
+                                            "пора лудиться — крути и забирай скидку или подписку richvpn.", reply_markup=kb)
             except Exception as e:
                 logging.info(f"roulette notify {uid}: {e}")
             await asyncio.sleep(0.05)
