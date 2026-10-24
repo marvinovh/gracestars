@@ -875,7 +875,7 @@ async function viewPlus() {
   try { d = await api('/api/plus'); } catch (e) { return errView('plus', e); }
   const daysLeft = d.active ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
   const rows = [
-    ['рулетка', '1 раз в сутки', `${d.spins_per_day} раза в сутки`],
+    ['рулетка', '1 спин раз в сутки', `${d.spins_per_day} спина, каждый через 24 ч`],
     ['скидка блокирует рулетку', 'да', 'нет'],
     ['вечерняя надбавка', `до +${d.evening_max}%`, 'нет'],
     [`надбавка за заказ до ${d.small_max} ★`, `+${pct(d.small_adj)}`, 'нет'],
@@ -917,7 +917,7 @@ async function viewPlus() {
       <div class="bento">
         <div class="bx w3"><span class="bg-ic">${ico('pct')}</span><span class="tagx">главное</span><b class="bnum grad-t">0%</b><h3>цена без надбавок</h3><p>не действуют вечерняя надбавка (до +${d.evening_max}%), надбавка за спрос и за мелкий заказ (+${pct(d.small_adj)}). всегда базовая цена — и все скидки сверху.</p></div>
         <div class="bx w3"><span class="bg-ic">${ico('star')}</span><b class="bnum grad-t">${d.cashback_pct}%</b><h3>кэшбэк с каждой покупки</h3><p>возвращаем на баланс с каждой покупки звёзд. балансом можно платить за звёзды и premium.</p></div>
-        <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>рулетка дважды в день, и скидка не блокирует прокрутку.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>два спина — каждый восстанавливается через 24 часа, и скидка не блокирует прокрутку.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('friend')}</span><b class="bnum grad-t">${pct(d.ref_first)}</b><h3>с покупок друзей</h3><p>вместо ${pct(d.ref_first_base)} с первой и ${pct(d.ref_next)} вместо ${pct(d.ref_next_base)} — со следующих.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки открываются вам сразу, остальным — позже.</p></div>
         <div class="bx w3 slim"><span class="ic2">${ico('star')}</span><div><h3>${d.codes_n} промокода в месяц</h3><p>скидка ${d.codes_pct}% друзьям на первую покупку — новые коды каждый месяц</p></div></div>

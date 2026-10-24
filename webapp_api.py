@@ -1474,7 +1474,7 @@ def _web_label(t, v) -> str:
 
 def _roulette_state(uid):
     last, day, n, bonus = B.roulette_row(uid)
-    return B.roulette_left_seconds(uid, last, day, n), bonus   # grace plus: два бесплатных спина в сутки (по мск), остальные — раз в 24 часа
+    return B.roulette_left_seconds(uid, last, day, n), bonus   # grace plus: два спина, каждый восстанавливается через 24 ч; остальные — раз в 24 часа
 
 async def roulette(request):
     uid = uid_of(request)
@@ -1482,7 +1482,7 @@ async def roulette(request):
     odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
     total = sum(c for _, _, c in B.ROULETTE_ODDS)
     return ok(sub=await B.check_subscription(uid), channel_url=channel_url(), has_username=bool(request["user"].get("username")),
-              plus=B.is_plus(uid), plus_left=(max(0, B.PLUS_SPINS_PER_DAY - B.roulette_counter(*B.roulette_row(uid)[:3])[0]) if B.is_plus(uid) else None), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
+              plus=B.is_plus(uid), plus_left=(B.roulette_plus_left(uid) if B.is_plus(uid) else None), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
               ttl_days=B.DISCOUNT_TTL_DAYS)
 
 _spinning: set = set()   # кто крутит прямо сейчас: параллельный запрос бонусного спина проскакивал мимо блока «пока действует скидка»
@@ -2679,9 +2679,9 @@ async def admin_roulette_reset(request):
         if not row: return err("пользователь не найден")
         target = row[0]
     if target == 0:
-        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0")
+        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0, roulette_slots = NULL")
     else:
-        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0 WHERE user_id = ?", (target,))
+        qc("UPDATE users SET last_roulette_spin = 0, roulette_day = 0, roulette_day_n = 0, roulette_slots = '[]' WHERE user_id = ?", (target,))
     await B.log_to_group(f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> админ {uid_of(request)} сбросил кулдаун рулетки {'всем' if target == 0 else target} (мини-апп)", B.TOPIC_ROULETTE)
     return ok(done=True)
 
