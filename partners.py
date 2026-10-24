@@ -44,6 +44,7 @@ pdp.include_router(router)
 
 
 class PbStates(StatesGroup):
+    photo = State()
     team_goal = State()
     markup = State()
     channel = State()
@@ -322,19 +323,29 @@ async def _home_text(r: dict) -> str:
             f"⭐ цена: от <b>{unit:.2f} ₽</b> за звезду · 50 ⭐ ≈ {unit * 50:.0f} ₽\n"
             f"💳 оплата по СБП и картой РФ")
 
+def _photo(bid: int):
+    r = B.db_query("SELECT photo FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    return r[0] if r and r[0] else None
+
 async def show_home(target, bot):
+    """главный экран бота партнера: его картинка (если загружена) с подписью, иначе текст"""
     r = _row(bot)
     uid = target.from_user.id
     text = await _home_text(r)
     kb = _home_kb(bot.id, uid == r.get("owner_id"), r.get("channel"))
+    photo = _photo(bot.id)
     if isinstance(target, types.CallbackQuery):
-        try:
-            await target.message.edit_text(text, reply_markup=kb)
-        except Exception:
-            await bot.send_message(uid, text, reply_markup=kb)
         await target.answer()
-    else:
-        await target.answer(text, reply_markup=kb)
+        try:
+            await target.message.delete()   # тип сообщения может смениться (текст ↔ картинка) — проще прислать заново
+        except Exception:
+            pass
+    try:
+        if photo:
+            return await bot.send_photo(uid, photo, caption=text, reply_markup=kb)
+    except Exception as e:
+        logging.warning(f"partners: картинка бота {bot.id} не отправилась: {e}")
+    await bot.send_message(uid, text, reply_markup=kb)
 
 @router.message(CommandStart())
 async def pb_start(message: types.Message, state: FSMContext, bot: Bot):
@@ -380,7 +391,7 @@ def _panel_kb(r: dict) -> KM:
         [KB(text="💸 вывести", callback_data="pb_payout")],
         [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
         [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
-        [KB(text=f"🎨 цвет: {THEME_NAMES.get(r.get('theme'), 'оранжевая')}", callback_data="pb_theme")],
+        [KB(text=f"🎨 цвет: {THEME_NAMES.get(r.get('theme'), 'оранжевая')}", callback_data="pb_theme"), KB(text="🖼 картинка в меню", callback_data="pb_set_photo")],
         [KB(text=f"🎰 рулетка: {'вкл' if r.get('roulette_on') else 'выкл'}", callback_data="pb_toggle_roulette"),
          KB(text=f"🏆 копилка недели: {'вкл' if r.get('team_on') else 'выкл'}", callback_data="pb_toggle_team")],
         *([[KB(text=f"🎯 цель копилки: {r.get('team_goal')} ⭐", callback_data="pb_set_team_goal")]] if r.get("team_on") else []),
@@ -422,6 +433,7 @@ _PROMPTS = {
                                           "сначала добавьте этого бота в канал администратором. «-» — убрать проверку подписки."),
     "pb_set_name": (PbStates.name, "пришлите название магазина (2–32 символа) — его увидят в боте и мини-аппе."),
     "pb_set_welcome": (PbStates.welcome, "пришлите текст приветствия (до 500 символов). «-» — вернуть стандартный."),
+    "pb_set_photo": (PbStates.photo, "пришлите картинку (как фото, не файлом) — она будет в главном меню бота над приветствием. «-» — убрать картинку."),
     "pb_set_team_goal": (PbStates.team_goal, "цель копилки недели в звёздах (сколько все покупатели вашего бота должны купить за неделю). "
                                               "набрали — всем, кто покупал на этой неделе, скидка на сутки."),
 }
@@ -527,6 +539,22 @@ async def pb_name(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     await message.answer("готово")
     await show_panel(message, bot)
+
+@router.message(PbStates.photo)
+async def pb_photo(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    if (message.text or "").strip() == "-":
+        B.db_query("UPDATE partner_bots SET photo = NULL WHERE id = ?", (bot.id,), commit=True)
+        await state.clear()
+        await message.answer("картинка убрана")
+        return await show_panel(message, bot)
+    if not message.photo:
+        return await message.answer("пришлите картинку как фото (не файлом) или «-», чтобы убрать")
+    B.db_query("UPDATE partner_bots SET photo = ? WHERE id = ?", (message.photo[-1].file_id, bot.id), commit=True)   # file_id этого бота
+    await state.clear()
+    await message.answer("готово — так теперь выглядит меню:")
+    await show_home(message, bot)
 
 @router.message(PbStates.welcome)
 async def pb_welcome(message: types.Message, state: FSMContext, bot: Bot):

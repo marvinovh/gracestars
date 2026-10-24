@@ -750,7 +750,7 @@ def init_db():
         except Exception: pass
     for tbl, col in (("transactions", "pb_id INTEGER"), ("users", "pb_home INTEGER"), ("users", "reg_pb INTEGER"),
                      ("partner_bots", "theme TEXT DEFAULT 'classic'"), ("partner_bots", "roulette_on INTEGER DEFAULT 1"),
-                     ("partner_bots", "team_on INTEGER DEFAULT 0"), ("partner_bots", "team_goal INTEGER DEFAULT 1000")):
+                     ("partner_bots", "team_on INTEGER DEFAULT 0"), ("partner_bots", "team_goal INTEGER DEFAULT 1000"), ("partner_bots", "photo TEXT")):
         try: cursor.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
         except Exception: pass
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tx_pb ON transactions (pb_id, created_at)")
