@@ -9861,35 +9861,31 @@ async def golden_team_scheduler():
     """раз в минуту: золотой час по плану дня и награды за цель сообщества"""
     await asyncio.sleep(40)
     while True:
-        try:
-            if _setting("golden_on", "1") != "0":
-                plan = golden_plan_today()
+        # каждое событие — отдельно: раньше одна ошибка (например, в закрытии турнира) молча отменяла и головоломку дня
+        async def _plan(kind: str, on_key: str, plan_fn, key: str, starter):
+            if _setting(on_key, "1") != "0":
+                pl = plan_fn()
                 now = int(time.time())
-                if plan["at"] and not plan["done"] and now >= plan["at"]:
-                    plan["done"] = True
-                    _set_setting("golden_plan", json.dumps(plan))
-                    if now - plan["at"] <= 600:   # после долгого простоя прошедшее не запускаем
-                        await start_golden_hour()
-            if _setting("ttt_on", "1") != "0":
-                tp = ttt_plan_today()
-                now = int(time.time())
-                if tp["at"] and not tp["done"] and now >= tp["at"]:
-                    tp["done"] = True
-                    _set_setting("ttt_plan", json.dumps(tp))
-                    if now - tp["at"] <= 600:
-                        await start_ttt()
-            await ttt_close_ended()
-            if _setting("puzzle_on", "1") != "0":
-                pp = puzzle_plan_today()
-                now = int(time.time())
-                if pp["at"] and not pp["done"] and now >= pp["at"]:
-                    pp["done"] = True
-                    _set_setting("puzzle_plan", json.dumps(pp))
-                    if now - pp["at"] <= 600:
-                        await start_puzzle()
-            await team_reward_pass()
-        except Exception as e:
-            logging.error(f"golden_team_scheduler: {e}")
+                if pl["at"] and not pl["done"] and now >= pl["at"]:
+                    pl["done"] = True
+                    _set_setting(key, json.dumps(pl))
+                    if now - pl["at"] > 600:   # после долгого простоя прошедшее не запускаем
+                        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> {kind} по плану на {_fmt_dt(pl['at'])} мск пропущен(а): бот был недоступен", TOPIC_EVENTS)
+                    elif not await starter():
+                        await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> {kind} по плану не запущен(а): " +
+                                           ("продажи на паузе (fragment)" if fragment_paused() else "уже идёт такое же событие"), TOPIC_EVENTS)
+        for kind, on_key, plan_fn, key, starter in (("золотой час", "golden_on", golden_plan_today, "golden_plan", start_golden_hour),
+                                                    ("турнир крестики-нолики", "ttt_on", ttt_plan_today, "ttt_plan", start_ttt),
+                                                    ("головоломка", "puzzle_on", puzzle_plan_today, "puzzle_plan", start_puzzle)):
+            try:
+                await _plan(kind, on_key, plan_fn, key, starter)
+            except Exception as e:
+                logging.error(f"golden_team_scheduler {kind}: {e}")
+        for fn in (ttt_close_ended, team_reward_pass):
+            try:
+                await fn()
+            except Exception as e:
+                logging.error(f"golden_team_scheduler {fn.__name__}: {e}")
         await asyncio.sleep(60)
 
 PLUS_HINT_AHEAD = 2 * 3600
