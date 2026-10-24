@@ -772,6 +772,7 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS pb_balances (user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, balance REAL DEFAULT 0, PRIMARY KEY (user_id, bot_id))")
     try: cursor.execute("ALTER TABLE balance_log ADD COLUMN pb_id INTEGER")
     except Exception: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS notify_day (user_id INTEGER NOT NULL, day INTEGER NOT NULL, n INTEGER DEFAULT 0, PRIMARY KEY (user_id, day))")
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
@@ -4857,6 +4858,8 @@ async def _roulette_ready_pass():
             db_query("UPDATE users SET roulette_notified = ? WHERE user_id = ?", (spin_ts, uid), commit=True)
             if block_reason(uid) is not None or roulette_discount_lock(uid):
                 continue   # заблокирован или еще действует скидка — крутить все равно нельзя
+            if not notify_slot(uid):   # дневной лимит рекламных уведомлений
+                continue
             try:
                 await bot.send_message(uid, "<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> <b>рулетка снова доступна!</b>\n\n"
                                             "пора лудиться — крути и забирай скидку, подписку richvpn или звезды.", reply_markup=kb)
@@ -4895,6 +4898,8 @@ async def _discount_expiry_pass():
             if f"{DISC_FAST_HOURS} ч" in src or block_reason(uid) is not None:
                 continue
             mn = discount_min_of(src)
+            if not notify_slot(uid):   # дневной лимит рекламных уведомлений
+                continue
             try:
                 await bot.send_message(uid, f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> <b>скидка {pct:g}%{f' на заказ от {mn} ⭐' if mn else ''} скоро сгорит</b>\n\n"
                                             f"она сгорит через {left_text(exp)}. успейте купить звезды по сниженной цене.", reply_markup=kb)
@@ -6826,6 +6831,8 @@ async def _purchase_reminder_pass():
                 + (f"вы обычно покупаете примерно раз в {n} дн." if len(items) > 1 else "вы покупали звезды у нас пару недель назад")
                 + f" — последняя покупка была {(now - last_ts) // 86400} дн. назад ({last_stars} ⭐).\n"
                 "цены обновляются каждые несколько секунд, актуальные — в главном меню.")
+        if not notify_slot(uid):   # дневной лимит рекламных уведомлений
+            continue
         try:
             await bot.send_message(uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb))
             sent += 1
@@ -7909,6 +7916,8 @@ def _nudge_ok(uid: int, now: int) -> bool:
     return not db_query("SELECT 1 FROM orders WHERE user_id = ? AND status = 'pending' AND created_at >= ?", (uid, now - 3600), fetchone=True)
 
 async def _send_nudge(uid: int, kind: str, text: str, kb: InlineKeyboardMarkup):
+    if not notify_slot(uid):   # дневной лимит рекламных уведомлений — напоминание не шлем и не засчитываем
+        return
     db_query("INSERT INTO funnel_nudges (user_id, kind, ts) VALUES (?, ?, ?)", (uid, kind, int(time.time())), commit=True)
     try:
         await bot.send_message(uid, text, reply_markup=kb)
@@ -8618,6 +8627,8 @@ CFG_FIELDS = {
     "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
     "PLUS_CASHBACK_PCT": ("grace plus: кэшбэк с покупок звезд на баланс", float, 0, 20, 1, "%", "plus"),
+    "NOTIFY_CAP": ("рекламных уведомлений человеку в сутки (события, напоминания)", int, 1, 10, 1, "шт.", "events"),
+    "EVENT_ACTIVE_DAYS": ("о событиях писать тем, кто заходил за", int, 3, 365, 1, "дн.", "events"),
     "PLUS_CODES_N": ("grace plus: промокодов другу в месяц", int, 0, 10, 1, "шт.", "plus"),
     "PLUS_CODES_PCT": ("grace plus: скидка по промокоду другу", float, 1, 15, 1, "%", "plus"),
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
@@ -9060,11 +9071,17 @@ async def broadcast_flash(sid: int):
     sent = 0
     muted = events_muted_ids() if title == "золотой час" else set()   # отписка — только от событий, не от акций админа
     people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and u not in muted and user_in_segment(u, seg)]
+    if title == "золотой час":   # случайная акция — только активным и в пределах дневного лимита (акции админа — как раньше)
+        act = active_ids()
+        people = [u for u in people if u in act]
+    gate = (lambda u: notify_slot(u)) if title == "золотой час" else (lambda u: True)
     plus_first = [u for u in people if is_plus(u)]
     others = [u for u in people if not is_plus(u)]
     # ранний доступ: grace plus получает акцию и уведомление сразу, остальные — через head секунд (скидка у них тоже включается с этого момента, см. flash_best)
     text_plus = text + ("\n\n<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> вы получили акцию раньше остальных — это ранний доступ grace plus." if head else "")
     for uid in plus_first:
+        if not gate(uid):
+            continue
         try:
             await bot.send_message(uid, text_plus, reply_markup=kb); sent += 1
         except Exception:
@@ -9077,6 +9094,8 @@ async def broadcast_flash(sid: int):
     if others:
         text, kb = flash_message(title, pct, ends)   # «действует ещё …» — пересчитываем после раннего доступа plus
     for uid in others:
+        if not gate(uid):
+            continue
         try:
             await bot.send_message(uid, text, reply_markup=kb); sent += 1
         except Exception:
@@ -9227,6 +9246,34 @@ TTT_BOT_WAIT = 20            # ждёт соперника дольше — иг
 
 def ev_mute_row() -> list:
     return [InlineKeyboardButton(text="не уведомлять о событиях", callback_data="ev_mute", icon_custom_emoji_id="5323510593573923702")]
+
+# --- меньше уведомлений (владелец 24.10.2026: «люди жалуются, что слишком много»): не больше NOTIFY_CAP рекламных сообщений
+# человеку в сутки по мск (события, золотой час, «рулетка доступна», «скидка сгорит», «пора пополнить», напоминания воронки);
+# о событиях пишем только тем, кто заходил за EVENT_ACTIVE_DAYS дней. заказы, выдача, оплата, оценка — без ограничений
+NOTIFY_CAP = 2
+EVENT_ACTIVE_DAYS = 30
+
+def notify_slot(uid: int) -> bool:
+    """можно ли сегодня написать человеку ещё одно рекламное сообщение; если да — занимает место. админам — всегда"""
+    if uid in ADMIN_IDS:
+        return True
+    day = _msk_day(time.time())
+    n = (db_query("SELECT n FROM notify_day WHERE user_id = ? AND day = ?", (uid, day), fetchone=True) or [0])[0]
+    if n >= NOTIFY_CAP:
+        return False
+    db_query("INSERT INTO notify_day (user_id, day, n) VALUES (?, ?, 1) ON CONFLICT(user_id, day) DO UPDATE SET n = n + 1", (uid, day), commit=True)
+    return True
+
+def active_ids(days: int = None) -> set:
+    """кто заходил за последние days дней: действия в боте/мини-аппе (воронка, у партнеров — их бот) или покупки"""
+    since = int(time.time()) - (days or EVENT_ACTIVE_DAYS) * 86400
+    pb = CUR_PB.get()
+    if pb:
+        ids = {u for (u,) in db_query("SELECT user_id FROM user_bots WHERE bot_id = ? AND last_at >= ?", (pb, since), fetchall=True) or []}
+    else:
+        ids = {u for (u,) in db_query("SELECT DISTINCT user_id FROM events WHERE ts >= ?", (since,), fetchall=True) or []}
+    ids |= {u for (u,) in db_query("SELECT DISTINCT user_id FROM transactions WHERE created_at >= ?", (since,), fetchall=True) or []}
+    return ids
 
 def events_muted_ids() -> set:
     return {u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(events_muted, 0) = 1", fetchall=True) or []}
@@ -9495,7 +9542,9 @@ async def event_broadcast(table: str, eid: int, ends: int, text: str, kb, what: 
     """уведомление о событии: всем, кто не заблокирован и не отписался от событий, включая админов (владелец, 22.10.2026),
     grace plus — первыми. итог (дошло / заблокировали бота / ошибки) — в лог событий"""
     muted = events_muted_ids()
-    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in muted]
+    act = active_ids()
+    people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in muted and (u in act or u in ADMIN_IDS)]
+    capped = 0
     for a in ADMIN_IDS:
         if a not in people and a not in muted:
             people.append(a)
@@ -9505,6 +9554,9 @@ async def event_broadcast(table: str, eid: int, ends: int, text: str, kb, what: 
     for uid in people:
         if time.time() > ends - 90:
             break
+        if not notify_slot(uid):
+            capped += 1
+            continue
         try:
             await bot.send_message(uid, text, reply_markup=kb); sent += 1
         except TelegramForbiddenError:
@@ -9517,7 +9569,7 @@ async def event_broadcast(table: str, eid: int, ends: int, text: str, kb, what: 
     db_query(f"UPDATE {table} SET notified = ? WHERE id = ?", (sent, eid), commit=True)
     left = len(people) - sent - gone - fail
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> уведомление «{what}»: дошло <b>{sent}</b> из {len(people)}"
-                       f"\nзаблокировали бота: {gone} · ошибки: {fail} · отписались от событий: {len(muted)}"
+                       f"\nзаблокировали бота: {gone} · ошибки: {fail} · отписались от событий: {len(muted)} · лимит {NOTIFY_CAP} в день: {capped}"
                        + (f" · не успели до конца события: {left}" if left else "")
                        + ("".join(f"\n— {html.escape(k)}: {n}" for k, n in sorted(errs.items(), key=lambda x: -x[1])[:3])), TOPIC_EVENTS)
 
