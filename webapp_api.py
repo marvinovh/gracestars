@@ -1683,7 +1683,7 @@ async def admin_summary(request):
     normal = max(1.0, base + hour + surge)
     comp = B.comp_adjust_now(normal)
     cost_ton = B.get_star_cost_ton_db()
-    ton_rub = float(B._setting("last_ton_rub", 0) or 0) or (await B.get_rates())[0]
+    ton_rub = (await B.get_rates())[0] or float(B._setting("last_ton_rub", 0) or 0)   # живой курс (кэш 30 с), сохраненный — запасной
     wallet = float(B._setting("last_wallet_ton", 0) or 0)
     approx = int(max(0, wallet - 0.05) / cost_ton) if cost_ton > 0 else 0
     run_days, rate = B.wallet_runway(wallet)

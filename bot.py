@@ -1880,6 +1880,7 @@ async def _refresh_rates() -> tuple[float, float]:
         val = await _fetch_rates()
         if val[0] > 0:
             _rates_cache.update(ts=time.time(), val=val)
+            _set_setting("last_ton_rub", val[0])   # сохраненный курс (админка, оценки себестоимости) — всегда свежий, а не с последней выдачи (владелец, 24.10.2026)
         return val
 
 async def _fetch_rates() -> tuple[float, float]:
