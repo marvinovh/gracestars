@@ -3662,6 +3662,34 @@ async def charge_balance_part(oid: int, user_id: int, paid_rub: float, bp: float
     await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> заказ #{oid} (баланс + доплата): на балансе пользователя {user_id} не хватило {bp:.2f} руб. — доплата {paid_rub:.2f} руб. зачислена на баланс, заказ не выдан.", TOPIC_MAIN)
     return False
 
+# --- выдачи «в полете»: при остановке бота ждем их завершения, новые не начинаем (заказ останется pending и выдастся после старта) ---
+BOOT_TS = time.time()
+_inflight = {"n": 0}
+_stopping = {"on": False}
+
+def _deliver_guard(fn):
+    import functools
+    @functools.wraps(fn)
+    async def wrap(*a, **k):
+        _inflight["n"] += 1
+        try:
+            return await fn(*a, **k)
+        finally:
+            _inflight["n"] -= 1
+    return wrap
+
+async def wait_inflight(limit: float = 50.0):
+    """вызывается при остановке: бот перестает брать новые оплаты и ждет текущие выдачи (иначе звезды уходят, а продажа не записывается)"""
+    _stopping["on"] = True
+    t0 = time.time()
+    if _inflight["n"]:
+        logging.warning(f"остановка: жду завершения выдач ({_inflight['n']})")
+    while _inflight["n"] > 0 and time.time() - t0 < limit:
+        await asyncio.sleep(0.3)
+    if _inflight["n"]:
+        logging.error(f"остановка: не дождался {_inflight['n']} выдач за {limit:.0f} с — их подберет восстановление после старта")
+
+@_deliver_guard
 async def process_successful_order(order_tuple, paid_ts: float | None = None):
     pb = (db_query("SELECT pb_id FROM orders WHERE id = ?", (order_tuple[0],), fetchone=True) or [None])[0]
     if pb and pb in _pb_bots:   # заказ из партнерского бота — все сообщения клиенту от его бота
@@ -3674,6 +3702,8 @@ async def process_successful_order(order_tuple, paid_ts: float | None = None):
 
 async def _process_successful_order(order_tuple, paid_ts: float | None = None):
     oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = order_tuple
+    if _stopping["on"]:
+        return   # бот останавливается: заказ остается pending, после старта его подхватит опрос оплат
     
     if pay_type in ("stars", "premium") and fragment_paused():
         # оплата останется pending — выдадим автоматически, когда fragment оживет; пользователю говорим об этом один раз
@@ -5152,6 +5182,7 @@ async def ref_withdraw_stars(uid: int, username: str | None, n: int) -> str | No
     asyncio.create_task(_ref_withdraw_job(uid, recipient, n, price))
     return None
 
+@_deliver_guard
 async def _ref_withdraw_job(uid: int, recipient: str, n: int, price: float):
     t0 = time.time()
     try:
@@ -6029,6 +6060,7 @@ async def process_check_payment(callback: types.CallbackQuery):
     else:
         await callback.answer("оплата еще не поступила. как только вы оплатите, бот автоматически выдаст звезды!", show_alert=True)
 
+@_deliver_guard
 async def execute_star_delivery(event, data: dict, buyer_id: int, price_rub: float, refund_discount: float | None = None, refund_discount_exp: int | None = None, notice=None, discount_src: str | None = None, paid_ts: float | None = None, applied_pct=None, applied_src=None):
     """refund_discount не None — заказ оплачен с баланса: при сбое fragment деньги (и скидка) возвращаются"""
     user_before = get_user(buyer_id)
@@ -6295,6 +6327,7 @@ def premium_done_text(months: int, recipient: str, deliver_sec: float) -> str:
     return (f"{PROG_DONE}\n\n<tg-emoji emoji-id='5323425394307671313'>✉️</tg-emoji> telegram premium на {PREMIUM_NAMES[months]} активирован для {html.escape(recipient)}!"
             + delivery_time_line(deliver_sec, "premium активирован"))
 
+@_deliver_guard
 async def execute_premium_delivery(event, data: dict, buyer_id: int, price: float, paid_ts: float, notice=None):
     """оплата premium с баланса: при сбое fragment деньги возвращаются на баланс"""
     months, recipient = data["prem_months"], data["prem_recipient"]
@@ -8151,7 +8184,7 @@ def problems_btn(text: str) -> InlineKeyboardButton:
 PROBLEM_GRACE_SEC = 600   # заказ, оплаченный меньше 10 минут назад, еще может выдаваться
 PB_PER_PAGE = 5
 
-def find_problem_orders() -> list[dict]:
+def find_problem_orders(grace: float | None = None) -> list[dict]:
     """оплаченные заказы на звезды, которым не нашлось выдачи (transactions) и которые не закрыты вручную"""
     now = int(time.time())
     paid = db_query("SELECT id, user_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, created_at, COALESCE(paid_at, created_at), COALESCE(delivery_status, ''), COALESCE(fail_reason, ''), COALESCE(resolved, 0), COALESCE(resolution, ''), payment_id, pay_type, COALESCE(bonus_stars, 0) "
@@ -8170,7 +8203,7 @@ def find_problem_orders() -> list[dict]:
             continue
         if resolved:
             continue
-        if dstatus == "failed" or now - paid_at > PROBLEM_GRACE_SEC:
+        if dstatus == "failed" or now - paid_at > (PROBLEM_GRACE_SEC if grace is None else grace):
             out.append({"id": oid, "user_id": uid, "amount": amt, "stars": stars, "send": stars + (0 if prem else (obonus or 0)), "recipient": recip, "created": created, "paid_at": paid_at,
                         "status": dstatus, "reason": freason, "provider": "platega" if str(pid).startswith("platega:") else "cryptobot" if str(pid).startswith("cryptobot:") else "юkassa", "premium": prem})
     return out
@@ -8340,6 +8373,47 @@ async def problem_auto_check():
         finally:
             payment_locks.discard(lock)
         await asyncio.sleep(2)
+
+INTERRUPT_WAIT = 240     # отправка по прерванной выдаче могла прийти в сеть позже (очередь fragment-api) — столько ждем после оплаты, прежде чем выдавать заново
+
+async def recover_interrupted():
+    """заказы, оплаченные до старта бота и не выданные (бот перезапустили посреди выдачи, 24.10.2026 заказ #437):
+    в кошельке есть отправка — сразу закрываем как выданный (клиент получает «отправлено», продажа пишется);
+    отправки нет — помечаем сбоем, и автоповтор выдает заново (он еще раз проверяет кошелек)"""
+    done: set = set()
+    for _ in range(40):   # ~10 минут после старта
+        pend = [o for o in find_problem_orders(grace=0) if o["paid_at"] < BOOT_TS and BOOT_TS - o["paid_at"] < 6 * 3600 and o["status"] != "failed" and o["id"] not in done]
+        if not pend:
+            return
+        for o in pend:
+            oid = o["id"]
+            lock = f"redeliver:{oid}"
+            if lock in payment_locks:
+                continue
+            payment_locks.add(lock)
+            try:
+                t0 = float(o["paid_at"])
+                find = find_premium_payment if o.get("premium") else find_stars_payment
+                prior = await find(o.get("send", o["stars"]), t0 - 30, t_to=max(t0 + 60, BOOT_TS + 180), min_age=0, limit=60)
+                what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
+                if prior:
+                    done.add(oid)
+                    await _problem_delivered(None, oid, o, {"tx_hash": prior[2]}, "выдача прервана перезапуском — подтверждено по кошельку")
+                    res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+                    await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
+                    await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>заказ #{oid}: выдача прервана перезапуском бота</b>\n\n"
+                                       f"{what} для {html.escape(str(o['recipient']))} — в кошельке есть отправка через {humanize_sec(max(0, prior[0] - t0))} после оплаты "
+                                       f"(<a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a>). продажа записана, клиент уведомлен.", TOPIC_MAIN)
+                elif time.time() - t0 > INTERRUPT_WAIT and time.time() - BOOT_TS > 90:
+                    done.add(oid)
+                    db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ? AND delivery_status IS NULL",
+                             ("бот перезапускался до выдачи — звезды не ушли (кошелек проверен)", oid), commit=True)
+                    logging.warning(f"восстановление: заказ #{oid} прерван до отправки — отдаю автоповтору")
+            except Exception as e:
+                logging.error(f"recover_interrupted #{oid}: {e}")
+            finally:
+                payment_locks.discard(lock)
+        await asyncio.sleep(15)
 
 async def problem_auto_check_scheduler():
     await asyncio.sleep(60)
@@ -11856,6 +11930,7 @@ async def main():
     asyncio.create_task(sub_gate_watcher())
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(problem_auto_check_scheduler())
+    asyncio.create_task(recover_interrupted())
     asyncio.create_task(problem_auto_retry_scheduler())
     asyncio.create_task(gift_radar_scheduler())
     asyncio.create_task(gift_queue_scheduler())
@@ -11886,6 +11961,7 @@ async def main():
     try:
         await dp.start_polling(_main_bot)
     finally:
+        await wait_inflight()
         if _http_session and not _http_session.closed:
             await _http_session.close()
 
