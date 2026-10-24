@@ -44,10 +44,12 @@ function orderProfitVals(o) {
   const rev = !rv ? { hasReview: false, reviewStars: '', reviewText: '', reviewFg: '#FFFFFF' }
     : rv.rating ? { hasReview: true, reviewStars: '★'.repeat(rv.rating) + '☆'.repeat(5 - rv.rating) + ' · ' + rv.rating + ' из 5', reviewText: rv.text, reviewFg: rv.rating <= 3 ? '#FF8A84' : '#FFC46B' }
       : { hasReview: true, reviewStars: 'вопрос задан — клиент пока не ответил', reviewText: '', reviewFg: '#9A949E' };
+  const pbi = o && o.pb;
+  Object.assign(rev, { hasPb: !!pbi, pbBot: pbi ? '@' + pbi.bot : '', pbText: pbi ? 'владелец ' + pbi.owner + ' · наценка партнёра ' + F.num(pbi.markup) + '% · партнёру ' + F.money(pbi.cut) + ' ₽ ' + (pbi.credited ? '(начислено)' : '(начислится после выдачи)') : '' });
   const w = o && o.why, why = Object.assign(rev, { hasWhy: !!(w && w.lines && w.lines.length), whyHead: w ? w.head : '', whyLines: w ? w.lines.map(t => ({ t })) : [] });
   if (!p) return Object.assign({ hasProfit: false, profitText: '', profitSub: '', profitFg: '#FFFFFF' }, why);
   return Object.assign(why, { hasProfit: true, profitFg: p.profit >= 0 ? '#4CE06A' : '#FF8A84', profitText: (p.profit >= 0 ? '+' : '−') + F.money(Math.abs(p.profit)) + ' ₽ · ' + F.num(p.margin, 1) + '%',
-    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + ' · без комиссии платёжки' });
+    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + ' · без комиссии платёжки' });
 }
 function orderTitle(o) {
   if (o.kind === 'topup') return 'Пополнение баланса';

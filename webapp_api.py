@@ -1251,7 +1251,7 @@ async def profile(request):
         ok_o = {r[0] for r in qa("SELECT id FROM orders WHERE user_id = ? AND pb_id = ?", (uid, pb))}
         ok_t = {r[0] for r in qa("SELECT id FROM transactions WHERE user_id = ? AND pb_id = ?", (uid, pb))}
     else:
-        spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ?", (uid,))
+        spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ? AND pb_id IS NULL", (uid,))
     own = f"@{u['username']}".lower() if u.get("username") else None
     items = []
     hist = B.build_order_history(uid)
@@ -2020,6 +2020,27 @@ def _tx_for(row):
     r = q1(f"SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? AND {col} = ? AND created_at >= ? ORDER BY id LIMIT 1", (row["uid"], row["stars"], (row["paid_at"] or row["created"]) - 5))
     return (r[0], r[1]) if r else (None, None)
 
+def _order_pb(row):
+    """заказ из партнерского бота: какой бот, владелец, наценка и сколько ушло партнеру. None — заказ grace"""
+    tx = None
+    if isinstance(row["id"], str) and row["id"].startswith("T"):
+        tx = q1("SELECT pb_id, created_at, user_id FROM transactions WHERE id = ?", (int(row["id"][1:]),))
+        if not tx or not tx[0]:
+            return None
+        bid = tx[0]
+        led = q1("SELECT amount, ts FROM partner_ledger WHERE bot_id = ? AND user_id = ? AND kind = 'earn' AND ts BETWEEN ? AND ? ORDER BY ABS(ts - ?) LIMIT 1",
+                 (bid, tx[2], tx[1] - 120, tx[1] + 300, tx[1]))
+        cut, credited = (led[0], True) if led else (0.0, False)
+    elif isinstance(row["id"], int):
+        o = q1("SELECT pb_id, COALESCE(pb_cut, 0), COALESCE(pb_credited, 0) FROM orders WHERE id = ?", (row["id"],))
+        if not o or not o[0]:
+            return None
+        bid, cut, credited = o[0], o[1], bool(o[2])
+    else:
+        return None
+    r = B.pb_row(bid) or {}
+    return {"bot": r.get("username"), "name": r.get("name"), "owner": r.get("owner_id"), "markup": r.get("markup"), "cut": round(float(cut or 0), 2), "credited": credited}
+
 def _order_profit(row):
     """чистая прибыль заказа: полная цена − себестоимость (star_costs этой выдачи) − рефбонус, начисленный за эту покупку.
     комиссия платёжки не входит (как и во всей админке). None — заказ не выдан, это пополнение или нет записи о себестоимости"""
@@ -2043,8 +2064,11 @@ def _order_profit(row):
     if not cost:
         return None
     bonus = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
-    profit = price - cost[0] - bonus
-    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "margin": round(profit / price * 100, 1) if price else 0}
+    pbi = _order_pb(row)
+    partner = pbi["cut"] if pbi else 0.0   # доля партнерского бота (его наценка) — расход grace
+    profit = price - cost[0] - bonus - partner
+    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2),
+            "margin": round(profit / price * 100, 1) if price else 0}
 
 def _order_review(row):
     """оценка и отзыв клиента по этому заказу (reviews привязаны к продаже): {rating, text, asked} или None, если вопрос не задавали"""
@@ -2120,6 +2144,7 @@ async def admin_order(request):
     o["profit"] = _order_profit(o)
     o["why"] = _order_why(o)
     o["review"] = _order_review(o)
+    o["pb"] = _order_pb(o)
     pb = next((p for p in B.find_problem_orders() if p["id"] == oid), None)
     o["problem"] = bool(pb)
     return ok(**o)
@@ -2143,10 +2168,16 @@ async def admin_order_action(request):
     if not o:
         return err("заказ уже обработан")
     if action == "refund":
-        B.balance_change(o["user_id"], o["amount"], "refund", f"заказ #{oid}", admin)
+        pbo = (q1("SELECT pb_id FROM orders WHERE id = ?", (oid,)) or [None])[0]
+        tokr = B.CUR_PB.set(pbo) if pbo in B._pb_bots else None   # заказ из партнерского бота — возврат в его кошелек, сообщение от его бота
+        try:
+            B.balance_change(o["user_id"], o["amount"], "refund", f"заказ #{oid}", admin)
+            try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
+            except Exception: pass
+        finally:
+            if tokr is not None:
+                B.CUR_PB.reset(tokr)
         qc("UPDATE orders SET resolved = 1, resolution = ? WHERE id = ?", (f"возврат на баланс админом {admin}", oid))
-        try: await B.bot.send_message(o["user_id"], f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> по заказу #{oid} выдать не удалось — <b>{o['amount']:.2f} руб.</b> возвращены на ваш баланс в боте. приносим извинения!")
-        except Exception: pass
         await B.log_to_group(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> админ {admin} вернул {o['amount']:.2f} руб. на баланс пользователя {o['user_id']} по заказу #{oid}", B.TOPIC_MAIN)
         return ok(done=True)
     if action == "redeliver":

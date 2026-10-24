@@ -7561,9 +7561,11 @@ def _fmt_dt(ts: int) -> str:
 
 def build_order_history(user_id: int) -> list[dict]:
     """единая история: выдачи звезд (из transactions) + пополнения + неоплаченные/зависшие счета (из orders)"""
-    txs = db_query("SELECT id, amount_rub, stars, created_at, recipient, tx_hash, COALESCE(premium_months, 0) FROM transactions WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
+    pbc = CUR_PB.get()   # история в grace — только заказы grace, в партнерском боте — только его (владелец, 24.10.2026)
+    cond, cargs = ("pb_id = ?", (pbc,)) if pbc else ("pb_id IS NULL", ())
+    txs = db_query(f"SELECT id, amount_rub, stars, created_at, recipient, tx_hash, COALESCE(premium_months, 0) FROM transactions WHERE user_id = ? AND {cond} ORDER BY created_at", (user_id, *cargs), fetchall=True)
     # сумма заказа — полная цена: по счёту (amount_rub) + часть, списанная с баланса (баланс — отдельный кошелёк клиента)
-    orders = db_query("SELECT id, payment_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, pay_type, status, created_at FROM orders WHERE user_id = ? ORDER BY created_at", (user_id,), fetchall=True)
+    orders = db_query(f"SELECT id, payment_id, amount_rub + COALESCE(balance_part, 0), stars, recipient, pay_type, status, created_at FROM orders WHERE user_id = ? AND {cond} ORDER BY created_at", (user_id, *cargs), fetchall=True)
     used_tx: set[int] = set()
     items: list[dict] = []
     now = int(time.time())
