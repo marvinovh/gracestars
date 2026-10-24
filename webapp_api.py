@@ -2131,6 +2131,7 @@ async def admin_orders(request):
     for r in rows:
         r["tx"], r["sec"] = _tx_for(r)
         r["profit"] = _order_profit(r)
+        r["pb"] = _order_pb(r)   # десктоп рисует карточку из строки списка
         r["why"] = _order_why(r)
         r["review"] = _order_review(r)
     return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)

@@ -3069,7 +3069,7 @@ FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")
 # покупки владельцев (ADMIN_IDS) — не выручка: это их же деньги (решение владельца 22.10.2026). их себестоимость остается расходом (звезды реально
 # куплены), кроме покупок, после которых владелец в течение OWN_FUND_SEC пополнил звезды бота, — те ушли на подарки и уже вычитаются как подарки
 # (star_costs.free = 1, owner_funding_mark). начисления владельцам на баланс (кэшбэк, рефбонусы, награды) — тоже не расход
-OWN_OUT = f"user_id NOT IN {NOT_ADMIN}"
+OWN_OUT = "1 = 1"   # владелец 24.10.2026: «я такой же клиент, как все» — его покупки снова считаются выручкой (было user_id NOT IN NOT_ADMIN)
 OWN_FUND_SEC = 300   # зачисления на баланс, за которые никто не платил
 
 def owner_funding_mark(owner: int, ts: int) -> list:
@@ -3122,7 +3122,7 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     баланс пользователя — отдельный кошелек: начисление на него — расход в момент начисления (рефбонус вычитается из прибыли того заказа,
     за который начислен), а покупка с баланса потом — обычная продажа с полной выручкой. придержанный бонус становится расходом, когда его начислили"""
     until = until if until is not None else 1 << 40
-    ref = db_query(f"SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ? AND referrer_id NOT IN {NOT_ADMIN}", (since, until), fetchone=True)[0]
+    ref = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (since, until), fetchone=True)[0]
     free = db_query(f"SELECT COALESCE(SUM(delta), 0) FROM balance_log WHERE reason IN ({', '.join('?' * len(FREE_BALANCE_REASONS))}) AND ts >= ? AND ts < ? AND {OWN_OUT}",
                     (*FREE_BALANCE_REASONS, since, until), fetchone=True)[0]
     # подарки от бота (gift_costs: звезды × себестоимость звезды на момент отправки) — расход в момент отправки подарка, идут во вторую часть.
