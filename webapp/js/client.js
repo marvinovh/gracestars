@@ -50,6 +50,10 @@ class MainScreen extends Screen {
     const u = st.username.replace(/^@/, '');
     const total = prem ? (PP[prem] || 0) : priceOf(stars);
     return {
+      showCatch: !!(d.catch && d.catch.left > 0), showVideo: !G.pb && !(d.catch && d.catch.left > 0),
+      catchLeft: d.catch ? d.catch.left + ' ' + F.plural(d.catch.left, 'попытка', 'попытки', 'попыток') : '',
+      openCatch() { UI.haptic('medium'); App.go('Catch', {}); },
+      showBrand: !!G.pb && !(d.catch && d.catch.left > 0),
       isPb: !!G.pb, noPb: !G.pb, brandName: G.brand || '', showRoulette: d.roulette !== false,
       g1: '#FF8C27', g2: '#FCB825', isAdmin: G.me && G.me.is_admin,
       rangeText: 'от ' + F.int(d.min) + ' до ' + F.int(d.max),
@@ -777,6 +781,188 @@ class TttScreen extends Screen {
       conf: res === 'win' ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
       join() { self.join(); }, leave() { self.leave(); },
       toBuy() { App.go('Main', {}, { tab: true }); }, back() { if (self.d && self.d.queue) self.leave(); App.back(); },
+    };
+  }
+}
+
+/* ---------------- мини-игра «ловец звёзд» (24.10.2026) ----------------
+   физика CatchSim — копия catch_simulate в bot.py: сервер переигрывает раунд по зерну и положениям корзины. менять — только в обоих местах */
+function catchRng(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const CATCH_BASE = { star: 0.42, gold: 0.62, gem: 0.45, clock: 0.40, bomb: 0.48, meteor: 0.95 };
+const CATCH_PTS = { star: 1, gold: 5, gem: 3, clock: 3 };
+class CatchSim {
+  constructor(seed) { this.rng = catchRng(seed); this.end = 600; this.i = 0; this.bx = 0.5; this.score = 0; this.combo = 0; this.magnet = 0; this.stun = 0; this.extra = 0; this.objs = []; }
+  step(want) {
+    const ev = [], rng = this.rng, i = this.i;
+    want = Math.min(0.94, Math.max(0.06, want));
+    if (this.stun > 0) this.stun -= 1; else this.bx += Math.min(0.12, Math.max(-0.12, want - this.bx));
+    const k = Math.min(1, i / 600);
+    if (rng() < 0.10 + 0.10 * k) {
+      const r = rng();
+      const pg = 0.07, pm = 0.035, pc = this.extra < 5 ? 0.03 : 0.0, pb = 0.10 + 0.08 * k, pt = i >= 400 ? 0.06 : 0.0;
+      let t;
+      if (r < pg) t = 'gold'; else if (r < pg + pm) t = 'gem'; else if (r < pg + pm + pc) t = 'clock'; else if (r < pg + pm + pc + pb) t = 'bomb'; else if (r < pg + pm + pc + pb + pt) t = 'meteor'; else t = 'star';
+      const x = 0.08 + rng() * 0.84;
+      this.objs.push({ t, x, y: -0.04, v: CATCH_BASE[t] * (1 + i / 600), rot: (i * 37) % 360 });
+    }
+    const keep = [];
+    for (const o of this.objs) {
+      const py = o.y; o.y = py + o.v * 0.05;
+      if (py < 0.86 && 0.86 <= o.y) {
+        const t = o.t, hit = Math.abs(o.x - this.bx) <= 0.12 || (this.magnet > 0 && (t === 'star' || t === 'gold' || t === 'gem'));
+        if (hit) {
+          if (t === 'bomb' || t === 'meteor') {
+            this.score = Math.max(0, this.score - (t === 'bomb' ? 5 : 3)); this.combo = 0;
+            if (t === 'bomb') this.stun = 20;
+            ev.push({ t, x: o.x, pts: t === 'bomb' ? -5 : -3 });
+          } else {
+            this.combo += 1;
+            let mult = this.combo >= 25 ? 3 : this.combo >= 10 ? 2 : 1;
+            if (i >= this.end - 100) mult *= 2;
+            this.score += CATCH_PTS[t] * mult;
+            if (t === 'gem') this.magnet = 100;
+            if (t === 'clock') { this.extra += 1; this.end = Math.min(900, this.end + 60); }
+            ev.push({ t, x: o.x, pts: CATCH_PTS[t] * mult, combo: this.combo });
+          }
+          continue;
+        }
+        if (o.t === 'star' || o.t === 'gold') { if (this.combo >= 5) ev.push({ t: 'miss', x: o.x }); this.combo = 0; }
+      }
+      if (o.y <= 1.05) keep.push(o);
+    }
+    this.objs = keep;
+    if (this.magnet > 0) this.magnet -= 1;
+    this.i += 1;
+    return ev;
+  }
+}
+
+function drawStar(g, x, y, r, rot, fill, glow) {
+  g.save(); g.translate(x, y); g.rotate(rot); g.beginPath();
+  for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? r * 0.46 : r; g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  g.closePath(); g.shadowColor = glow; g.shadowBlur = r * 1.1; g.fillStyle = fill; g.fill(); g.restore();
+}
+
+class CatchScreen extends Screen {
+  constructor(p) { super(p); this.state = { phase: 'idle', count: 3, busy: false, res: null }; this.d = null; }
+  async load() { this.d = await api('/catch'); }
+  async play() {
+    if (this.state.busy || !this.d || this.d.left <= 0) return;
+    Sfx.init();
+    this.setState({ busy: true });
+    let r;
+    try { r = await api('/catch/start', { body: {} }); } catch (e) { UI.err(e); this.setState({ busy: false }); return; }
+    this.round = r; this.d.left = Math.max(0, this.d.left - 1);
+    this.setState({ busy: false, phase: 'count', count: 3, res: null });
+    for (let n = 3; n >= 1; n--) { this.setState({ count: n }); UI.haptic('select'); Sfx.bell && Sfx.ctx && Sfx.bell(Sfx.SCALE[1], Sfx.ctx.currentTime, 0.05, 0.3, 0.3); await new Promise(res => setTimeout(res, 700)); if (!this.alive) return; }
+    this.setState({ phase: 'play' });
+    this.run(r.seed);
+  }
+  run(seed) {
+    const all = document.querySelectorAll('canvas[data-catch]'), cv = all[all.length - 1]; if (!cv) return;
+    const sim = new CatchSim(seed), path = [], fx = [], self = this;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const fit = () => { const b = cv.getBoundingClientRect(); cv.width = Math.round(b.width * dpr); cv.height = Math.round(b.height * dpr); };
+    fit();
+    let want = 0.5, shown = 0.5, last = performance.now(), acc = 0, stopped = false;
+    const setX = e => { const b = cv.getBoundingClientRect(); want = Math.min(1, Math.max(0, ((e.clientX != null ? e.clientX : e.touches[0].clientX) - b.left) / b.width)); };
+    const onMove = e => { setX(e); e.preventDefault && e.preventDefault(); };
+    const onKey = e => { if (e.key === 'ArrowLeft') want = Math.max(0, want - 0.08); if (e.key === 'ArrowRight') want = Math.min(1, want + 0.08); };
+    cv.addEventListener('pointerdown', onMove); cv.addEventListener('pointermove', onMove); window.addEventListener('keydown', onKey);
+    const g = cv.getContext('2d');
+    const bg = Array.from({ length: 40 }, (_, k) => ({ x: (k * 97) % 100 / 100, y: (k * 53) % 100 / 100, r: 0.6 + (k % 3) * 0.5, p: k }));
+    const frame = now => {
+      if (stopped) return;
+      if (!this.alive) { cleanup(); return; }
+      acc += Math.min(250, now - last); last = now;
+      while (acc >= 50 && sim.i < sim.end) {
+        const w = Math.round(want * 1000) / 1000;
+        path.push(w);
+        for (const e of sim.step(w)) {
+          if (e.t === 'bomb' || e.t === 'meteor') { UI.haptic('warning'); if (Sfx.ctx) Sfx.lose(); }
+          else if (e.t === 'miss') { }
+          else { UI.haptic(e.t === 'gold' ? 'medium' : 'select'); if (Sfx.ctx) Sfx.bell(Sfx.SCALE[Math.min(7, (e.combo || 0) % 8)] * (e.t === 'gold' ? 1.5 : 1), Sfx.ctx.currentTime, 0.05, 0.25, 0.3); }
+          fx.push({ x: e.x, y: 0.82, t0: now, text: e.t === 'miss' ? 'комбо сброшено' : (e.pts > 0 ? '+' : '') + e.pts, c: e.pts < 0 || e.t === 'miss' ? '#FF8A84' : e.t === 'gold' ? '#FFE38F' : '#FFC46B' });
+        }
+        acc -= 50;
+      }
+      // отрисовка
+      { const b = cv.getBoundingClientRect(); if (Math.abs(Math.round(b.width * dpr) - cv.width) > 1 || Math.abs(Math.round(b.height * dpr) - cv.height) > 1) fit(); }
+      const W = cv.width, H = cv.height, frac = Math.min(1, acc / 50);
+      g.clearRect(0, 0, W, H);
+      for (const s of bg) { g.globalAlpha = 0.25 + 0.25 * Math.sin(now / 700 + s.p); g.fillStyle = '#FFE7C2'; g.beginPath(); g.arc(s.x * W, s.y * H, s.r * dpr, 0, 7); g.fill(); }
+      g.globalAlpha = 1;
+      const R = Math.min(W, H) * 0.045;
+      for (const o of sim.objs) {
+        const x = o.x * W, y = (o.y + o.v * 0.05 * frac) * H, rot = (o.rot + now / 8) * Math.PI / 180;
+        if (o.t === 'star') drawStar(g, x, y, R, rot, '#FFA53A', 'rgba(255,140,39,0.8)');
+        else if (o.t === 'gold') drawStar(g, x, y, R * 1.3, rot, '#FFE38F', 'rgba(255,220,120,1)');
+        else if (o.t === 'gem') { g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.shadowColor = '#7FE3FF'; g.shadowBlur = R; g.fillStyle = '#6FD8FF'; g.fillRect(-R * 0.7, -R * 0.7, R * 1.4, R * 1.4); g.restore(); }
+        else if (o.t === 'clock') { g.save(); g.shadowColor = '#FFFFFF'; g.shadowBlur = R; g.fillStyle = '#F5F0FF'; g.beginPath(); g.arc(x, y, R * 0.85, 0, 7); g.fill(); g.strokeStyle = '#1A0E00'; g.lineWidth = 2 * dpr; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - R * 0.55); g.moveTo(x, y); g.lineTo(x + R * 0.4, y); g.stroke(); g.restore(); }
+        else if (o.t === 'bomb') { g.save(); g.fillStyle = '#2A2530'; g.shadowColor = 'rgba(255,60,60,0.8)'; g.shadowBlur = R * 0.8; g.beginPath(); g.arc(x, y, R * 0.9, 0, 7); g.fill(); g.fillStyle = (now / 120 | 0) % 2 ? '#FF5A4E' : '#FFC46B'; g.beginPath(); g.arc(x + R * 0.55, y - R * 0.75, R * 0.25, 0, 7); g.fill(); g.restore(); }
+        else if (o.t === 'meteor') { g.save(); const gr = g.createLinearGradient(x, y - R * 4, x, y); gr.addColorStop(0, 'rgba(255,90,60,0)'); gr.addColorStop(1, 'rgba(255,90,60,0.9)'); g.fillStyle = gr; g.fillRect(x - R * 0.35, y - R * 4, R * 0.7, R * 4); g.fillStyle = '#FF6A4A'; g.shadowColor = '#FF6A4A'; g.shadowBlur = R; g.beginPath(); g.arc(x, y, R * 0.7, 0, 7); g.fill(); g.restore(); }
+      }
+      // корзина
+      shown += (sim.bx - shown) * 0.5;
+      const bx = shown * W, by = 0.86 * H, bw = 0.24 * W, bh = Math.max(14 * dpr, H * 0.05);
+      if (sim.magnet > 0) { g.save(); g.strokeStyle = 'rgba(111,216,255,' + (0.35 + 0.25 * Math.sin(now / 90)) + ')'; g.lineWidth = 3 * dpr; g.beginPath(); g.arc(bx, by, bw * 0.75, Math.PI, 0); g.stroke(); g.restore(); }
+      g.save(); g.shadowColor = 'rgba(255,140,39,0.7)'; g.shadowBlur = 18 * dpr;
+      const bh2 = bh * 1.45;
+      const gr = g.createLinearGradient(bx, by, bx, by + bh2); gr.addColorStop(0, sim.stun ? '#6F6A73' : '#FFB443'); gr.addColorStop(1, sim.stun ? '#4A4550' : '#E8620F');   // корзина как на баннере: плетёный корпус + светлый обод
+      g.fillStyle = gr; g.beginPath(); g.moveTo(bx - bw * 0.46, by); g.lineTo(bx + bw * 0.46, by); g.lineTo(bx + bw * 0.36, by + bh2); g.lineTo(bx - bw * 0.36, by + bh2); g.closePath(); g.fill(); g.restore();
+      g.save(); g.strokeStyle = sim.stun ? 'rgba(40,36,44,0.6)' : 'rgba(185,80,12,0.55)'; g.lineWidth = 1.5 * dpr; g.beginPath();
+      for (const k of [0.33, 0.66]) { const yy = by + bh2 * k, sh = 0.46 - 0.1 * k; g.moveTo(bx - bw * sh + 2 * dpr, yy); g.lineTo(bx + bw * sh - 2 * dpr, yy); }
+      for (const k of [-0.2, 0, 0.2]) { g.moveTo(bx + bw * k, by); g.lineTo(bx + bw * k * 0.8, by + bh2); }
+      g.stroke();
+      const rh = Math.max(6 * dpr, bh * 0.45); g.fillStyle = sim.stun ? '#8A848F' : '#FFE0A0'; g.beginPath(); g.roundRect ? g.roundRect(bx - bw / 2, by - rh / 2, bw, rh, rh / 2) : g.rect(bx - bw / 2, by - rh / 2, bw, rh); g.fill();
+      g.fillStyle = 'rgba(255,255,255,0.7)'; g.fillRect(bx - bw * 0.4, by - rh * 0.25, bw * 0.4, Math.max(1, rh * 0.2)); g.restore();
+      // всплывающие очки
+      for (let k = fx.length - 1; k >= 0; k--) { const f = fx[k], a = (now - f.t0) / 700; if (a >= 1) { fx.splice(k, 1); continue; }
+        g.globalAlpha = 1 - a; g.fillStyle = f.c; g.font = '800 ' + Math.round(18 * dpr) + 'px Evolventa, sans-serif'; g.textAlign = 'center'; g.fillText(f.text, f.x * W, (f.y - a * 0.12) * H); }
+      g.globalAlpha = 1;
+      // счёт, время, комбо
+      const left = Math.max(0, (sim.end - sim.i) * 0.05), fin = sim.i >= sim.end - 100;
+      g.fillStyle = '#FFFFFF'; g.textAlign = 'left'; g.font = '800 ' + Math.round(30 * dpr) + 'px Evolventa, sans-serif'; g.fillText(String(sim.score), 16 * dpr, 40 * dpr);
+      g.textAlign = 'right'; g.font = '700 ' + Math.round(16 * dpr) + 'px Evolventa, sans-serif'; g.fillStyle = fin ? '#FFE38F' : '#C9C3CC';
+      g.fillText((fin ? 'звездопад ×2 · ' : '') + left.toFixed(1) + ' с', W - 16 * dpr, 34 * dpr);
+      g.fillStyle = 'rgba(255,255,255,0.1)'; g.fillRect(16 * dpr, 52 * dpr, W - 32 * dpr, 4 * dpr);
+      g.fillStyle = fin ? '#FFE38F' : '#FF8C27'; g.fillRect(16 * dpr, 52 * dpr, (W - 32 * dpr) * Math.min(1, left / 30), 4 * dpr);
+      if (sim.combo >= 10) { g.textAlign = 'left'; g.fillStyle = '#4CE06A'; g.font = '800 ' + Math.round(16 * dpr) + 'px Evolventa, sans-serif'; g.fillText('комбо ×' + (sim.combo >= 25 ? 3 : 2) + ' · ' + sim.combo, 16 * dpr, 78 * dpr); }
+      if (sim.i >= sim.end) { cleanup(); self.finish(path, sim); return; }
+      requestAnimationFrame(frame);
+    };
+    const cleanup = () => { stopped = true; cv.removeEventListener('pointerdown', onMove); cv.removeEventListener('pointermove', onMove); window.removeEventListener('keydown', onKey); };
+    requestAnimationFrame(t => { last = t; frame(t); });
+  }
+  async finish(path, sim) {
+    let r;
+    try { r = await api('/catch/finish', { body: { id: this.round.id, path } }); }
+    catch (e) { UI.err(e); this.setState({ phase: 'idle' }); try { this.d = await api('/catch'); App.schedule(); } catch (_) { } return; }
+    this.d = r.state;
+    if (r.prize) { UI.haptic('success'); if (Sfx.ctx) Sfx.win(true); } else if (Sfx.ctx) Sfx.win(false);
+    this.setState({ phase: 'result', res: r });
+  }
+  renderVals() {
+    const self = this, d = this.d || { left: 0, prizes: [] }, st = this.state, res = st.res;
+    const prizeText = p => p.kind === 'disc' ? 'скидка ' + F.num(p.val) + '% на сутки' : '+' + p.val + ' ★ к покупке';
+    const next = d.next_at ? 'новая попытка через ' + F.left(Math.max(0, d.next_at - Date.now() / 1000)) : '';
+    const s = res && res.stats;
+    const colors = ['#FF8C27', '#FCB825', '#FFC46B', '#FFFFFF', '#32D74B'];
+    return {
+      left: d.left, sub: (d.plus ? 'grace plus: ' : '') + d.total + ' ' + F.plural(d.total, 'попытка', 'попытки', 'попыток') + ' в сутки' + (d.bonus ? ' (+' + d.bonus + ' за покупки)' : ''),
+      showIdle: st.phase === 'idle', showCount: st.phase === 'count', showResult: st.phase === 'result', count: st.count,
+      prizes: (d.prizes || []).map(p => ({ score: p.score + ' очк.', text: prizeText(p), mark: p.got ? '✓ получен' : '', bg: p.got ? 'rgba(50,215,75,0.08)' : '#141217', border: p.got ? 'rgba(50,215,75,0.35)' : 'rgba(255,255,255,0.08)' })),
+      bestText: 'лучший за 24 ч: ' + (d.best24 || 0) + ' · рекорд: ' + (d.record || 0) + ' · приз — один раз за 24 ч за лучший порог',
+      canPlay: d.left > 0, noTries: d.left <= 0, noTriesText: 'попытки кончились' + (next ? ' — ' + next : '') + '. каждая покупка звёзд даёт +1 попытку',
+      playText: st.busy ? 'загружаем…' : 'играть', playOp: st.busy ? '0.6' : '1',
+      resScore: res ? res.score : 0, resPrize: res ? res.prize : '',
+      resStats: s ? '★ ' + s.star + ' · 🌟 ' + s.gold + ' · 💎 ' + s.gem + ' · ⏱ ' + s.clock + ' · 💣 ' + s.bomb + ' · комбо ' + s.best_combo : '',
+      resNote: res && !res.prize ? ((d.prizes || []).some(p => !p.got) ? 'до приза: ' + ((d.prizes.find(p => !p.got) || {}).score || 0) + ' очков' : 'все призы за 24 часа уже получены') : '',
+      conf: res && res.prize ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
+      play() { self.play(); }, back() { App.back(); }, toBuy() { App.go('Main', {}, { tab: true }); },
     };
   }
 }

@@ -632,7 +632,8 @@ async def shop(request):
     ppct, psrc = B.personal_discount_info(uid)
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
-    return ok(roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    cst = B.catch_state(uid)
+    return ok(catch={"left": cst["left"], "total": cst["total"], "best24": cst["best24"], "top": max(v for _, k, v in B.CATCH_PRIZES if k == "disc")}, roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -900,6 +901,18 @@ async def promo_apply(request):
     p = q1("SELECT type, value FROM promocodes WHERE code = ?", (code.strip().lower(),))
     effect = (f"−{p[1]:g}%" if p[0] == "discount" else f"+{p[1]:g} ₽ на баланс" if p[0] == "balance" else f"+{int(p[1])} ⭐") if p else ""
     return ok(msg=text, code=code.strip().upper(), effect=effect)
+
+async def catch_get(request):
+    return ok(**B.catch_state(uid_of(request)))
+
+async def catch_start(request):
+    r, e = B.catch_start(uid_of(request))
+    return err(e) if e else ok(**r)
+
+async def catch_finish(request):
+    d = await body(request)
+    r, e = B.catch_finish(uid_of(request), d.get("id"), d.get("path"))
+    return err(e) if e else ok(**r)
 
 async def puzzle_get(request):
     return ok(**B.puzzle_state(uid_of(request)))
@@ -2989,6 +3002,8 @@ def limit_group(request):
         return "promo", 10   # перебор промокодов
     if p == "/api/puzzle/solve":
         return "pz", 20
+    if p in ("/api/catch/start", "/api/catch/finish"):
+        return "catch", 30
     if p in ("/api/referrals/slug", "/api/referrals/withdraw"):
         return "refx", 20   # перебор занятых имен
     if p.startswith("/avatar/"):
@@ -3071,6 +3086,9 @@ def make_app() -> web.Application:
     r.add_post("/api/plus/subscribe", U(plus_subscribe))
     r.add_post("/api/plus/auto", U(plus_auto))
     r.add_get("/api/referrals", U(referrals))
+    r.add_get("/api/catch", U(catch_get))
+    r.add_post("/api/catch/start", U(catch_start))
+    r.add_post("/api/catch/finish", U(catch_finish))
     r.add_post("/tg/{bid}/{secret}", partner_webhook)
     r.add_post("/api/referrals/slug", U(referrals_slug))
     r.add_post("/api/referrals/withdraw", U(referrals_withdraw))

@@ -1,0 +1,53 @@
+<style>
+@keyframes ctpl{0%,100%{opacity:.45;transform:scale(1)}50%{opacity:.85;transform:scale(1.08)}}
+@keyframes ctpop{0%{transform:scale(.6);opacity:0}70%{transform:scale(1.1);opacity:1}100%{transform:scale(1)}}
+@keyframes ctdrop{0%{transform:translateY(-20px) rotate(0);opacity:1}100%{transform:translateY(560px) rotate(540deg);opacity:0}}
+.ctpl{animation:ctpl 5s ease-in-out infinite}
+.ctpop{animation:ctpop .35s cubic-bezier(.3,1.4,.5,1) both}
+.ctc{position:absolute;top:0;width:8px;height:12px;border-radius:2px;animation:ctdrop 2.4s ease-in forwards}
+@media (prefers-reduced-motion:reduce){.ctpl,.ctpop,.ctc{animation:none}}
+</style>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow: hidden">
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div class="ctpl" style="position: absolute; left: 50%; top: 120px; width: 460px; height: 460px; margin-left: -230px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 66%); pointer-events: none"></div>
+
+<div style="flex: none; position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 16px 8px">
+<button type="button" onClick="{{back}}" aria-label="назад" style="width: 40px; height: 40px; border-radius: 20px; border: 0; background: #221F26; color: #C9C3CC; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; flex: none"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 20px; font-weight: 700; line-height: 1.2">Ловец звёзд</span>
+<span style="font-size: 13px; color: #9A949E">{{sub}}</span>
+</div>
+<span style="height: 30px; padding: 0 12px; border-radius: 15px; background: #141217; border: 0.5px solid rgba(255,165,58,0.35); color: #FFC46B; display: flex; align-items: center; font-size: 13px; font-weight: 800; flex: none">попыток: {{left}}</span>
+</div>
+
+<div style="flex: 1; min-height: 0; position: relative; padding: 4px 12px 24px; display: flex; flex-direction: column">
+<div data-catch-box style="position: relative; flex: 1; min-height: 0; border-radius: 24px; overflow: hidden; background: radial-gradient(120% 80% at 50% 0%, #1B1410, #0B0908 70%); border: 0.5px solid rgba(255,165,58,0.25); touch-action: none">
+<canvas data-catch style="position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none"></canvas>
+
+<template data-if="showIdle"><div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; text-align: center; background: rgba(8,7,10,0.55)">
+<span style="font-size: 26px; font-weight: 800; line-height: 1.15">Лови звёзды —<br><span style="color: #FFA53A">забирай призы</span></span>
+<span style="font-size: 14px; color: #C9C3CC; line-height: 1.5; max-width: 300px">Води пальцем по полю — корзина поедет за ним. 30 секунд. Золотые звёзды ×5, кристалл включает магнит, часы дают +3 секунды. Бомбы и метеоры — мимо!</span>
+<div style="display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 300px">
+<template data-for="prizes" data-as="p"><div style="display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 14px; background: {{p.bg}}; border: 0.5px solid {{p.border}}"><b style="font-size: 15px; width: 64px; text-align: left">{{p.score}}</b><span style="flex: 1; text-align: left; font-size: 14px; color: #E7E2E9">{{p.text}}</span><span style="font-size: 13px; color: #4CE06A; font-weight: 700">{{p.mark}}</span></div></template>
+</div>
+<span style="font-size: 12px; color: #9A949E">{{bestText}}</span>
+<template data-if="canPlay"><button type="button" onClick="{{play}}" style="width: 100%; max-width: 300px; height: 56px; border-radius: 28px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 18px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 34px rgba(255,140,39,0.45); opacity: {{playOp}}">{{playText}}</button></template>
+<template data-if="noTries"><span style="font-size: 14px; color: #FFC46B; line-height: 1.45">{{noTriesText}}</span></template>
+</div></template>
+
+<template data-if="showCount"><div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none"><span class="ctpop" style="font-size: 96px; font-weight: 800; color: #FFC46B; text-shadow: 0 0 40px rgba(255,140,39,0.7)">{{count}}</span></div></template>
+
+<template data-if="showResult"><div style="position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; text-align: center; background: rgba(8,7,10,0.72)">
+<span style="font-size: 15px; color: #9A949E">ваш результат</span>
+<span class="ctpop" style="font-size: 64px; font-weight: 800; line-height: 1; color: #FFC46B; text-shadow: 0 0 30px rgba(255,140,39,0.6)">{{resScore}}</span>
+<span style="font-size: 13px; color: #C9C3CC">{{resStats}}</span>
+<template data-if="resPrize"><div class="ctpop" style="padding: 12px 16px; border-radius: 16px; background: linear-gradient(165deg, rgba(50,215,75,0.18), rgba(50,215,75,0.04) 70%); border: 0.5px solid rgba(50,215,75,0.45); font-size: 15px; font-weight: 700; color: #4CE06A">🎁 {{resPrize}}</div></template>
+<template data-if="resNote"><span style="font-size: 13px; color: #9A949E; max-width: 300px; line-height: 1.45">{{resNote}}</span></template>
+<template data-if="canPlay"><button type="button" onClick="{{play}}" style="width: 100%; max-width: 300px; height: 54px; border-radius: 27px; border: 0; background: linear-gradient(135deg, #FF8C27, #FCB825); color: #1A0E00; font-family: inherit; font-size: 17px; font-weight: 800; cursor: pointer; box-shadow: 0 12px 34px rgba(255,140,39,0.45); opacity: {{playOp}}">ещё раз · попыток {{left}}</button></template>
+<template data-if="resPrize"><button type="button" onClick="{{toBuy}}" style="width: 100%; max-width: 300px; height: 48px; border-radius: 24px; border: 0.5px solid rgba(255,165,58,0.4); background: #141217; color: #FFC46B; font-family: inherit; font-size: 15px; font-weight: 700; cursor: pointer">купить звёзды с призом</button></template>
+<template data-if="noTries"><span style="font-size: 13px; color: #FFC46B">{{noTriesText}}</span></template>
+</div></template>
+<template data-if="resPrize"><div style="position: absolute; inset: 0; pointer-events: none; overflow: hidden"><template data-for="conf" data-as="k"><span class="ctc" style="left: {{k.l}}; background: {{k.c}}; animation-delay: {{k.d}}"></span></template></div></template>
+</div>
+</div>
+</div>

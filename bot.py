@@ -773,6 +773,9 @@ def init_db():
     try: cursor.execute("ALTER TABLE balance_log ADD COLUMN pb_id INTEGER")
     except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS notify_day (user_id INTEGER NOT NULL, day INTEGER NOT NULL, n INTEGER DEFAULT 0, PRIMARY KEY (user_id, day))")
+    cursor.execute("CREATE TABLE IF NOT EXISTS catch_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, pb_id INTEGER, seed INTEGER, started_at INTEGER, finished_at INTEGER, score INTEGER, ticks INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_catch_user ON catch_rounds (user_id, started_at)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS catch_prizes (user_id INTEGER NOT NULL, pb_id INTEGER, tier INTEGER, at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
@@ -9770,6 +9773,159 @@ def pz_solve_lights(b: list, n: int = 5) -> list | None:
     return best
 
 PZ_DONE = pz_done("slide", 3)   # старый вид (3×3) — для запусков до 22.10
+
+# --- мини-игра «ловец звёзд» (24.10.2026): 30 с ловишь падающие звёзды корзиной, за очки — призы.
+# попытки восстанавливаются через 24 часа после траты (как спины plus); бонус +1 за каждую покупку звёзд за 24 ч (до CATCH_BUY_BONUS_MAX).
+# защита: сервер выдает зерно раунда, клиент присылает положение корзины на каждом такте (50 мс), сервер сам переигрывает раунд
+# (catch_simulate — та же физика, что в webapp/js/client.js: CatchSim) и считает очки. призы — один раз за 24 ч по лучшему порогу
+CATCH_TRIES = 3
+CATCH_TRIES_PLUS = 5
+CATCH_BUY_BONUS_MAX = 3
+CATCH_PRIZES = [(120, "disc", 3), (220, "disc", 5), (350, "stars", 10)]   # (очки, вид, размер): скидка % на сутки / +N ⭐ к покупке
+CATCH_TICK = 0.05
+CATCH_BASE_TICKS = 600
+CATCH_MAX_TICKS = 900
+_CM = 0xFFFFFFFF
+
+def _catch_rng(seed: int):
+    a = [seed & _CM]
+    def imul(x, y):
+        return ((x & _CM) * (y & _CM)) & _CM
+    def nxt() -> float:   # mulberry32 — как в js
+        a[0] = (a[0] + 0x6D2B79F5) & _CM
+        t = a[0]
+        t = imul(t ^ (t >> 15), t | 1)
+        t = (t ^ ((t + imul(t ^ (t >> 7), t | 61)) & _CM)) & _CM
+        return ((t ^ (t >> 14)) & _CM) / 4294967296
+    return nxt
+
+def catch_simulate(seed: int, path: list) -> dict:
+    """переигрывает раунд по зерну и положениям корзины. возвращает очки, длину раунда в тактах и счетчики"""
+    rng = _catch_rng(seed)
+    end, i, bx, score, combo, magnet, stun, extra = CATCH_BASE_TICKS, 0, 0.5, 0, 0, 0, 0, 0
+    objs = []
+    stats = {"star": 0, "gold": 0, "gem": 0, "clock": 0, "bomb": 0, "meteor": 0, "best_combo": 0}
+    base = {"star": 0.42, "gold": 0.62, "gem": 0.45, "clock": 0.40, "bomb": 0.48, "meteor": 0.95}
+    while i < end:
+        if i >= len(path):
+            return {"ok": False, "score": score, "ticks": end, "stats": stats}
+        want = min(0.94, max(0.06, float(path[i])))
+        if stun > 0:
+            stun -= 1
+        else:
+            bx += min(0.12, max(-0.12, want - bx))
+        k = min(1.0, i / 600)
+        if rng() < 0.10 + 0.10 * k:
+            r = rng()
+            p_gold, p_gem, p_clock = 0.07, 0.035, (0.03 if extra < 5 else 0.0)
+            p_bomb, p_met = 0.10 + 0.08 * k, (0.06 if i >= 400 else 0.0)
+            if r < p_gold: t = "gold"
+            elif r < p_gold + p_gem: t = "gem"
+            elif r < p_gold + p_gem + p_clock: t = "clock"
+            elif r < p_gold + p_gem + p_clock + p_bomb: t = "bomb"
+            elif r < p_gold + p_gem + p_clock + p_bomb + p_met: t = "meteor"
+            else: t = "star"
+            x = 0.08 + rng() * 0.84
+            objs.append([t, x, -0.04, base[t] * (1 + i / 600)])
+        keep = []
+        for o in objs:
+            py = o[2]
+            o[2] = py + o[3] * CATCH_TICK
+            if py < 0.86 <= o[2]:
+                t = o[0]
+                hit = abs(o[1] - bx) <= 0.12 or (magnet > 0 and t in ("star", "gold", "gem"))
+                if hit:
+                    stats[t] += 1
+                    if t in ("bomb", "meteor"):
+                        score = max(0, score - (5 if t == "bomb" else 3))
+                        combo = 0
+                        if t == "bomb":
+                            stun = 20
+                    else:
+                        pts = {"star": 1, "gold": 5, "gem": 3, "clock": 3}[t]
+                        combo += 1
+                        stats["best_combo"] = max(stats["best_combo"], combo)
+                        mult = 3 if combo >= 25 else 2 if combo >= 10 else 1
+                        if i >= end - 100:
+                            mult *= 2
+                        score += pts * mult
+                        if t == "gem":
+                            magnet = 100
+                        if t == "clock":
+                            extra += 1
+                            end = min(CATCH_MAX_TICKS, end + 60)
+                    continue
+                if o[0] in ("star", "gold"):
+                    combo = 0
+            if o[2] <= 1.05:
+                keep.append(o)
+        objs = keep
+        if magnet > 0:
+            magnet -= 1
+        i += 1
+    return {"ok": True, "score": score, "ticks": end, "stats": stats}
+
+def _catch_cond():
+    pb = CUR_PB.get()
+    return ("pb_id = ?", (pb,)) if pb else ("pb_id IS NULL", ())
+
+def catch_state(uid: int) -> dict:
+    now = int(time.time())
+    cond, ca = _catch_cond()
+    rows = db_query(f"SELECT started_at FROM catch_rounds WHERE user_id = ? AND started_at > ? AND {cond} ORDER BY started_at", (uid, now - 86400, *ca), fetchall=True) or []
+    bought = db_query(f"SELECT COUNT(*) FROM transactions WHERE user_id = ? AND stars > 0 AND created_at > ? AND {cond}", (uid, now - 86400, *ca), fetchone=True)[0] or 0
+    base = CATCH_TRIES_PLUS if is_plus(uid) else CATCH_TRIES
+    total = base + min(CATCH_BUY_BONUS_MAX, int(bought))
+    left = max(0, total - len(rows))
+    best = db_query(f"SELECT COALESCE(MAX(score), 0) FROM catch_rounds WHERE user_id = ? AND started_at > ? AND {cond}", (uid, now - 86400, *ca), fetchone=True)[0] or 0
+    record = db_query(f"SELECT COALESCE(MAX(score), 0) FROM catch_rounds WHERE user_id = ? AND {cond}", (uid, *ca), fetchone=True)[0] or 0
+    got = db_query(f"SELECT COALESCE(MAX(tier), -1) FROM catch_prizes WHERE user_id = ? AND at > ? AND {cond}", (uid, now - 86400, *ca), fetchone=True)[0]
+    nxt = (rows[len(rows) - total][0] + 86400) if left == 0 and len(rows) >= total and total > 0 else None
+    return {"left": left, "total": total, "bonus": min(CATCH_BUY_BONUS_MAX, int(bought)), "best24": best, "record": record, "next_at": nxt,
+            "prizes": [{"score": sc, "kind": kd, "val": v, "got": i <= got} for i, (sc, kd, v) in enumerate(CATCH_PRIZES)],
+            "plus": is_plus(uid), "tries": base}
+
+def catch_start(uid: int) -> tuple:
+    st = catch_state(uid)
+    if st["left"] <= 0:
+        return None, "попытки кончились — новая будет " + (f"через {left_text(st['next_at'])}" if st["next_at"] else "позже")
+    seed = random.randint(1, 2**31 - 1)
+    rid = db_insert("INSERT INTO catch_rounds (user_id, pb_id, seed, started_at) VALUES (?, ?, ?, ?)", (uid, CUR_PB.get(), seed, int(time.time())))
+    return {"id": rid, "seed": seed}, None
+
+def catch_finish(uid: int, rid, path) -> tuple:
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):
+        return None, "раунд не найден"
+    r = db_query("SELECT user_id, seed, started_at, finished_at FROM catch_rounds WHERE id = ?", (rid,), fetchone=True)
+    if not r or r[0] != uid:
+        return None, "раунд не найден"
+    if r[3]:
+        return None, "этот раунд уже засчитан"
+    if not isinstance(path, list) or len(path) > CATCH_MAX_TICKS + 5 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in path):
+        return None, "плохие данные раунда"
+    sim = catch_simulate(r[1], path)
+    now = time.time()
+    if not sim["ok"] or now - r[2] < sim["ticks"] * CATCH_TICK * 0.8:   # раунд не доигран или прислан быстрее, чем шло время
+        db_query("UPDATE catch_rounds SET finished_at = ?, score = 0, ticks = ? WHERE id = ?", (int(now), sim["ticks"], rid), commit=True)
+        return None, "раунд не засчитан"
+    score = int(sim["score"])
+    db_query("UPDATE catch_rounds SET finished_at = ?, score = ?, ticks = ? WHERE id = ?", (int(now), score, sim["ticks"], rid), commit=True)
+    cond, ca = _catch_cond()
+    got = db_query(f"SELECT COALESCE(MAX(tier), -1) FROM catch_prizes WHERE user_id = ? AND at > ? AND {cond}", (uid, int(now) - 86400, *ca), fetchone=True)[0]
+    tier = max([i for i, (sc, _, _) in enumerate(CATCH_PRIZES) if score >= sc], default=-1)
+    prize = None
+    if tier > got:
+        sc, kind, val = CATCH_PRIZES[tier]
+        if kind == "disc":
+            final, new = grant_discount(uid, val, "ловец звёзд", ttl=86400)
+            prize = f"скидка {val:g}% на сутки" if new else f"скидка {val:g}% — но у вас уже действует {final:g}%, оставили большую"
+        else:
+            give_bonus_stars(uid, val)
+            prize = f"+{val} ⭐ к следующей покупке"
+        db_query("INSERT INTO catch_prizes (user_id, pb_id, tier, at) VALUES (?, ?, ?, ?)", (uid, CUR_PB.get(), tier, int(now)), commit=True)
+    return {"score": score, "stats": sim["stats"], "prize": prize, "state": catch_state(uid)}, None
 
 def puzzle_active(uid: int | None = None):
     """действующая головоломка. тестовая (test_uid) видна только владельцу, который ее запустил, и важнее общей для него"""
