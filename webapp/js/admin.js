@@ -474,6 +474,8 @@ function userCardActions(self, u, reload) {
     showRisk() { showUserRisk(u, reload); },
     showIns() { showUserInsights(u); },
     hasPb: !!(u.partner_bots && u.partner_bots.length), showPb() { showUserPartners(u); },
+    hasRef: !!u.ref_link, refText: 'Реф. ссылка: ' + String(u.ref_link || '').replace('https://', '') + ((u.ref_slugs || []).length > 1 ? ' · прежние: ' + u.ref_slugs.slice(1).join(', ') : ''),
+    copyRef() { UI.copy(u.ref_link, 'реф. ссылка скопирована'); },
     pbText: (() => { const l = u.partner_bots || []; if (!l.length) return ''; const e = l.reduce((a, b) => a + b.partner_earn, 0), t = l.reduce((a, b) => a + b.turnover, 0);
       return 'Партнёрские боты (' + l.length + ') · оборот ' + F.money0(t) + ' ₽ · партнёру ' + F.money0(e) + ' ₽'; })(),
     plusBtn: 'Grace Plus: ' + (u.plus && u.plus.active ? 'до ' + F.date(u.plus.until) + (u.plus.auto ? ' · автопродление' : '') : 'нет'),

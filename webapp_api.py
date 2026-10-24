@@ -2433,7 +2433,8 @@ async def admin_user(request):
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
               plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid),
-              partner_bots=partners.admin_info(uid) if B.can(uid_of(request), "stats") else [])
+              partner_bots=partners.admin_info(uid) if B.can(uid_of(request), "stats") else [],
+              ref_link=B.ref_link(uid), ref_slugs=[r[0] for r in qa("SELECT slug FROM ref_slugs WHERE user_id = ? ORDER BY created_at DESC", (uid,))])
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
