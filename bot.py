@@ -9251,7 +9251,7 @@ def ev_mute_row() -> list:
 # человеку в сутки по мск (события, золотой час, «рулетка доступна», «скидка сгорит», «пора пополнить», напоминания воронки);
 # о событиях пишем только тем, кто заходил за EVENT_ACTIVE_DAYS дней. заказы, выдача, оплата, оценка — без ограничений
 NOTIFY_CAP = 2
-EVENT_ACTIVE_DAYS = 30
+EVENT_ACTIVE_DAYS = 14
 
 def notify_slot(uid: int) -> bool:
     """можно ли сегодня написать человеку ещё одно рекламное сообщение; если да — занимает место. админам — всегда"""
@@ -9271,7 +9271,7 @@ def active_ids(days: int = None) -> set:
     if pb:
         ids = {u for (u,) in db_query("SELECT user_id FROM user_bots WHERE bot_id = ? AND last_at >= ?", (pb, since), fetchall=True) or []}
     else:
-        ids = {u for (u,) in db_query("SELECT DISTINCT user_id FROM events WHERE ts >= ?", (since,), fetchall=True) or []}
+        ids = {u for (u,) in db_query("SELECT DISTINCT user_id FROM events WHERE ts >= ? AND step != 'start'", (since,), fetchall=True) or []}   # просто запустил бота — не считается
     ids |= {u for (u,) in db_query("SELECT DISTINCT user_id FROM transactions WHERE created_at >= ?", (since,), fetchall=True) or []}
     return ids
 
