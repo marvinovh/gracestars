@@ -2205,6 +2205,136 @@ async def admin_order_action(request):
     return err("неизвестное действие")
 
 
+# ---------------------------------------------------------------- админка: куда уходит маржа (24.10.2026)
+
+async def admin_margin(request):
+    """разбор чистой прибыли за период: наценка с продаж и все расходы по статьям (как считается net_profit), топ скидок и наград"""
+    p = request.query.get("p", "t")
+    st, _n, _step, _xl, en, _ps, _pe = _bounds(p)
+    st, en = int(st), int(en)
+    txs = qa("SELECT id, amount_rub, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), created_at, COALESCE(discount_pct, 0), COALESCE(discount_src, ''), user_id, pb_id "
+             "FROM transactions WHERE created_at >= ? AND created_at < ?", (st, en))
+    revenue = sum(t[1] or 0 for t in txs)
+    cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (st, en))[0] or 0
+    plus_n, plus_sum = B.plus_income(st, en)
+    disc = {}
+    loss = []
+    for tid, amt, stars, pm, bonus, ts, d, src, uid, pb in txs:
+        if 0 < d < 100:
+            k = src or "без источника"
+            k = "рулетка" if k.startswith("рулетка") else k
+            v = disc.setdefault(k, [0.0, 0]); v[0] += amt / (1 - d / 100.0) - amt; v[1] += 1
+        c = B.tx_real_cost(stars, pm, bonus, ts)
+        if c is not None and amt - c < 2:   # продано почти в ноль или в минус
+            loss.append({"id": tid, "uid": uid, "name": uname_of((B.get_user(uid) or [0, None])[1], uid), "stars": stars, "pm": pm, "price": round(amt, 2),
+                         "cost": round(c, 2), "margin": round(amt - c, 2), "why": (f"скидка {d:g}% ({src})" if d else "") or ("+%d бонусных ⭐" % bonus if bonus else "низкая наценка")})
+    ref = q1("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (st, en))
+    free = qa(f"SELECT reason, COALESCE(meta, ''), ROUND(SUM(delta), 2), COUNT(*) FROM balance_log WHERE reason IN ({', '.join('?' * len(B.FREE_BALANCE_REASONS))}) "
+              "AND ts >= ? AND ts < ? GROUP BY reason, meta ORDER BY SUM(delta) DESC", (*B.FREE_BALANCE_REASONS, st, en))
+    gifts = q1("SELECT COALESCE(SUM(cost_rub), 0), COUNT(*) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (st, en)) if B.gifts_in_profit() else (0, 0)
+    partner = q1("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM partner_ledger WHERE kind = 'earn' AND ts >= ? AND ts < ?", (st, en))
+    gross = revenue + plus_sum - cost
+    names = {"reward": "награды за достижения", "promo": "промокоды на баланс", "admin": "начислено админом", "cashback": "кэшбэк grace plus"}
+    items = [{"name": "рефбонусы", "sum": round(ref[0] or 0, 2), "n": ref[1]}]
+    for reason, meta, sm, n in free:
+        items.append({"name": names.get(reason, reason) + (f" · {meta}" if meta and reason == "reward" else ""), "sum": round(sm or 0, 2), "n": n})
+    items.append({"name": "подарки бота (мишки, сердечки)", "sum": round(gifts[0] or 0, 2), "n": gifts[1]})
+    items.append({"name": "доли партнёрских ботов", "sum": round(partner[0] or 0, 2), "n": partner[1]})
+    merged = {}
+    for i in items:   # одна строка на статью (кэшбэк и прочее приходят разбитыми по описанию)
+        m = merged.setdefault(i["name"], {"name": i["name"], "sum": 0.0, "n": 0}); m["sum"] = round(m["sum"] + i["sum"], 2); m["n"] += i["n"]
+    items = [i for i in merged.values() if i["sum"]]
+    items.sort(key=lambda i: -i["sum"])
+    net = B.net_profit(st, en)[2]
+    disc_list = sorted(({"name": k, "sum": round(v[0], 2), "n": v[1]} for k, v in disc.items()), key=lambda x: -x["sum"])
+    loss.sort(key=lambda x: x["margin"])
+    return ok(p=p, revenue=round(revenue, 2), plus=round(plus_sum, 2), cost=round(cost, 2), gross=round(gross, 2), sales=len(txs),
+              discounts=disc_list, disc_total=round(sum(d["sum"] for d in disc_list), 2), expenses=items, exp_total=round(sum(i["sum"] for i in items), 2),
+              net=round(net, 2), loss=loss[:15], loss_n=len(loss))
+
+
+# ---------------------------------------------------------------- админка: календарь событий (24.10.2026)
+
+_EV_KINDS = {"golden": ("золотой час", "golden_plan", "golden_on"), "puzzle": ("головоломка", "puzzle_plan", "puzzle_on"), "ttt": ("турнир крестики-нолики", "ttt_plan", "ttt_on")}
+
+def _ev_plans():
+    return {"golden": B.golden_plan_today(), "puzzle": B.puzzle_plan_today(), "ttt": B.ttt_plan_today()}
+
+async def admin_events_plan(request):
+    """сегодняшние события по плану, идущие сейчас и отложенные рассылки"""
+    now = int(time.time())
+    plans = _ev_plans()
+    out = []
+    for k, (name, key, on_key) in _EV_KINDS.items():
+        pl = plans[k] or {}
+        on = B._setting(on_key, "1") != "0"
+        st = "off" if not on else "none" if not pl.get("at") else "done" if pl.get("done") else "planned"
+        out.append({"kind": k, "name": name, "at": pl.get("at"), "state": st})
+    live = []
+    fl = q1("SELECT id, ends_at, pct FROM flash_sales WHERE active = 1 AND title = 'золотой час' AND ends_at > ? ORDER BY id DESC LIMIT 1", (now,))
+    if fl: live.append({"kind": "golden", "name": f"золотой час −{fl[2]:g}%", "ends": fl[1]})
+    pz = q1("SELECT id, ends_at FROM puzzle_events WHERE test_uid IS NULL AND starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1", (now, now))
+    if pz: live.append({"kind": "puzzle", "name": "головоломка", "ends": pz[1]})
+    tt = q1("SELECT id, ends_at FROM ttt_events WHERE test_uid IS NULL AND starts_at <= ? AND ends_at > ? ORDER BY id DESC LIMIT 1", (now, now))
+    if tt: live.append({"kind": "ttt", "name": "турнир крестики-нолики", "ends": tt[1]})
+    other = [{"id": r[0], "name": r[1], "pct": r[2], "ends": r[3]} for r in qa("SELECT id, title, pct, ends_at FROM flash_sales WHERE active = 1 AND title != 'золотой час' AND ends_at > ?", (now,))]
+    posts = [{"id": r[0], "key": r[1], "at": r[2], "status": r[3]} for r in qa("SELECT id, key, run_at, status FROM scheduled_posts WHERE status IN ('pending', 'running') ORDER BY run_at")]
+    return ok(events=out, live=live, flash=other, posts=posts, now=now)
+
+async def admin_events_action(request):
+    """действия с событием дня: now — запустить сейчас, cancel — не запускать сегодня, move — перенести на чч:мм (сегодня, мск)"""
+    d = await body(request)
+    kind, act = d.get("kind"), d.get("action")
+    admin = uid_of(request)
+    if kind == "post":   # отложенная рассылка
+        pid = int(d.get("id") or 0)
+        if act == "cancel":
+            qc("UPDATE scheduled_posts SET status = 'canceled' WHERE id = ? AND status = 'pending'", (pid,))
+        elif act == "move":
+            at = _parse_hhmm(d.get("at"), allow_tomorrow=True)
+            if not at:
+                return err("время в формате чч:мм")
+            qc("UPDATE scheduled_posts SET run_at = ? WHERE id = ? AND status = 'pending'", (at, pid))
+        else:
+            return err("неизвестное действие")
+        return ok(done=True)
+    if kind not in _EV_KINDS:
+        return err("неизвестное событие")
+    name, key, _on = _EV_KINDS[kind]
+    pl = _ev_plans()[kind]
+    if act == "now":
+        starter = {"golden": B.start_golden_hour, "puzzle": B.start_puzzle, "ttt": B.start_ttt}[kind]
+        r = await starter(admin)
+        if not r:
+            return err("не запустилось: " + ("продажи на паузе" if B.fragment_paused() else "уже идёт такое же событие"))
+        pl["done"] = True
+    elif act == "cancel":
+        pl["done"] = True
+    elif act == "move":
+        at = _parse_hhmm(d.get("at"))
+        if not at:
+            return err("время сегодня в формате чч:мм, не раньше чем сейчас")
+        pl["at"], pl["done"] = at, False
+    else:
+        return err("неизвестное действие")
+    B._set_setting(key, json.dumps(pl))
+    await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> {name}: " + {"now": "запущен(а) вручную", "cancel": "сегодня отменен(а)",
+                         "move": f"перенесен(а) на {d.get('at')} мск"}[act] + f" (админ {admin})", B.TOPIC_EVENTS)
+    return ok(done=True)
+
+def _parse_hhmm(v, allow_tomorrow: bool = False):
+    m = re.match(r"^\s*(\d{1,2})[:.](\d{2})\s*$", str(v or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    now = datetime.datetime.now(B.MSK)
+    t = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    if t.timestamp() < time.time():
+        if not allow_tomorrow:
+            return None
+        t += datetime.timedelta(days=1)
+    return int(t.timestamp())
+
+
 # ---------------------------------------------------------------- админка: клиенты
 
 def referrer_rows() -> list[dict]:
@@ -2949,6 +3079,9 @@ def make_app() -> web.Application:
     r.add_get("/api/roulette", U(roulette))
     r.add_post("/api/roulette/spin", U(roulette_spin))
     r.add_get("/api/admin/summary", A(admin_summary, "stats"))
+    r.add_get("/api/admin/margin", A(admin_margin, "stats"))
+    r.add_get("/api/admin/events_plan", A(admin_events_plan, "marketing"))
+    r.add_post("/api/admin/events_plan", A(admin_events_action, "marketing", "календарь событий"))
     r.add_get("/api/admin/plus", A(admin_plus, "stats", "просмотр grace plus"))
     r.add_get("/api/admin/funnel", A(admin_funnel, "stats"))
     r.add_get("/api/admin/heatmap", A(admin_heatmap, "stats"))

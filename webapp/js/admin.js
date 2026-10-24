@@ -129,7 +129,7 @@ class AdminHome extends Screen {
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет' },
         { label: 'Новые клиенты', value: F.int(per.new_users), sub: 'подписка ' + (per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—') },
       ],
-      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'), showPlus: can('stats'),
+      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'), showPlus: can('stats'), showMargin: can('stats'), showEvents: can('marketing'), openMargin() { showMargin('t'); }, openEvents() { showEvents(); },
       supBg: openTk ? 'rgba(255,179,64,0.08)' : '#141217', supBorder: openTk ? 'rgba(255,179,64,0.35)' : 'rgba(255,255,255,0.06)', supIcon: openTk ? '#FFB340' : '#4CE06A', supFg: openTk ? '#FFB340' : '#9A949E',
       supSub: openTk ? openTk + ' ' + F.plural(openTk, 'открытое', 'открытых', 'открытых') : 'открытых нет',
       days7: days7.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽', w: (x.rev / mx7 * 100).toFixed(1), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })),
@@ -438,6 +438,64 @@ function showUserInsights(u) {
   h += g.free.map(x => row('Начислено на баланс · ' + F.esc(x.name), '+' + F.money(x.sum) + ' ₽ (' + x.n + ')', '#4CE06A')).join('');
   UI.sheet({ title: 'Аналитика · ' + u.name, html: h + '</div>' });
 }
+/* куда уходит маржа: наценка с продаж → скидки (уже в цене) → расходы → чистая прибыль (24.10.2026) */
+const MARGIN_P = [['t', 'сегодня'], ['y', 'вчера'], ['7', '7 дней'], ['m', 'месяц'], ['a', 'всё время']];
+async function showMargin(p) {
+  p = p || 't';
+  let d;
+  try { d = await api('/admin/margin?p=' + p); } catch (e) { return UI.err(e); }
+  const row = (a, b, c, sub) => `<div style="display:flex;align-items:baseline;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0;color:#C9C3CC">${a}${sub ? `<span style="display:block;font-size:12px;color:#6F6A73">${sub}</span>` : ''}</span><b style="text-align:right;white-space:nowrap;color:${c || '#FFFFFF'}">${b}</b></div>`;
+  const sec = t => `<div style="font-size:12px;font-weight:700;color:#9A949E;margin:14px 0 4px">${t}</div>`;
+  const pct = v => d.gross > 0 ? ' · ' + Math.round(v / d.gross * 100) + '%' : '';
+  let h = `<div style="display:flex;gap:6px;flex-wrap:wrap">${MARGIN_P.map(([k, n]) => `<button type="button" data-mp="${k}" style="height:34px;padding:0 12px;border-radius:17px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${k === p ? 'linear-gradient(135deg,#FF8C27,#FCB825)' : '#221F26'};color:${k === p ? '#1A0E00' : '#C9C3CC'}">${n}</button>`).join('')}</div>`;
+  h += sec('Наценка с продаж') + row('Выручка · ' + d.sales + ' продаж', F.money(d.revenue) + ' ₽') + (d.plus ? row('Grace Plus', '+' + F.money(d.plus) + ' ₽') : '')
+    + row('Себестоимость (TON)', '−' + F.money(d.cost) + ' ₽', '#FF8A84') + row('<b>Наценка</b>', F.money(d.gross) + ' ₽', '#FFC46B');
+  h += sec('Расходы из наценки · ' + F.money(d.exp_total) + ' ₽' + pct(d.exp_total));
+  h += d.expenses.length ? d.expenses.map(x => row(F.esc(x.name), '−' + F.money(x.sum) + ' ₽', '#FF8A84', x.n + ' шт.' + pct(x.sum))).join('') : '<div style="color:#9A949E;font-size:14px;padding:6px 2px">нет</div>';
+  h += row('<b>Чистая прибыль</b>', (d.net >= 0 ? '+' : '−') + F.money(Math.abs(d.net)) + ' ₽', d.net >= 0 ? '#4CE06A' : '#FF8A84');
+  h += sec('Скидки клиентам · ' + F.money(d.disc_total) + ' ₽') + '<div style="font-size:12px;color:#6F6A73;margin-bottom:4px">уже внутри цены — столько недополучили от полной цены</div>';
+  h += d.discounts.length ? d.discounts.map(x => row(F.esc(x.name), F.money(x.sum) + ' ₽', '#FFC46B', x.n + ' заказ.')).join('') : '<div style="color:#9A949E;font-size:14px;padding:6px 2px">нет</div>';
+  if (d.loss_n) {
+    h += sec('Проданы почти в ноль или в минус · ' + d.loss_n);
+    h += d.loss.map(x => row(F.esc(x.name) + ' · ' + (x.pm ? 'premium ' + x.pm + ' мес' : F.int(x.stars) + ' ★'), (x.margin >= 0 ? '+' : '−') + F.money(Math.abs(x.margin)) + ' ₽', x.margin >= 0 ? '#FFC46B' : '#FF8A84',
+      'цена ' + F.money(x.price) + ' − себестоимость ' + F.money(x.cost) + ' · ' + F.esc(x.why))).join('');
+  }
+  UI.sheet({ title: 'Куда уходит маржа', html: h, onMount(bg, close) {
+    bg.querySelectorAll('[data-mp]').forEach(b => b.onclick = () => { close(null); setTimeout(() => showMargin(b.dataset.mp), 380); });
+  } });
+}
+
+/* календарь событий дня: золотой час, головоломка, турнир, акции, отложенные рассылки — запустить сейчас, перенести, отменить */
+async function showEvents() {
+  let d;
+  try { d = await api('/admin/events_plan'); } catch (e) { return UI.err(e); }
+  const hm = ts => ts ? F.time(ts).replace(/^.*?(\d\d:\d\d).*$/, '$1') : '—';
+  const ST = { planned: ['по плану', '#FFC46B'], done: ['прошло / запущено', '#4CE06A'], none: ['сегодня не будет', '#9A949E'], off: ['выключено', '#9A949E'] };
+  const btn = (attrs, t, red) => `<button type="button" ${attrs} style="height:34px;padding:0 12px;border-radius:12px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${red ? 'rgba(255,105,97,0.14)' : '#221F26'};color:${red ? '#FF8A84' : '#FFFFFF'}">${t}</button>`;
+  let h = '';
+  if (d.live.length) h += '<div style="font-size:12px;font-weight:700;color:#9A949E;margin:6px 0">Идёт сейчас</div>' + d.live.map(x => `<div style="padding:10px 2px;font-size:15px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06)"><b style="color:#4CE06A">● ${F.esc(x.name)}</b> <span style="color:#9A949E">до ${hm(x.ends)}</span></div>`).join('');
+  h += '<div style="font-size:12px;font-weight:700;color:#9A949E;margin:14px 0 6px">Сегодня по плану</div>';
+  h += d.events.map(e => { const s = ST[e.state] || ST.none;
+    return `<div style="padding:10px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);display:flex;flex-direction:column;gap:8px"><div style="display:flex;align-items:baseline;gap:10px"><b style="flex:1;font-size:15px">${F.esc(e.name)}</b><span style="font-size:15px;font-weight:700">${e.at ? hm(e.at) : ''}</span><span style="font-size:12px;color:${s[1]}">${s[0]}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${btn(`data-ev="${e.kind}" data-act="now"`, 'запустить сейчас')}${e.state === 'planned' ? btn(`data-ev="${e.kind}" data-act="move"`, 'перенести') + btn(`data-ev="${e.kind}" data-act="cancel"`, 'отменить', true) : btn(`data-ev="${e.kind}" data-act="move"`, 'назначить на время')}</div></div>`; }).join('');
+  if (d.flash.length) h += '<div style="font-size:12px;font-weight:700;color:#9A949E;margin:14px 0 6px">Акции</div>' + d.flash.map(x => `<div style="padding:8px 2px;font-size:14px">«${F.esc(x.name)}» −${F.num(x.pct)}% <span style="color:#9A949E">до ${F.time(x.ends)}</span></div>`).join('');
+  if (d.posts.length) h += '<div style="font-size:12px;font-weight:700;color:#9A949E;margin:14px 0 6px">Отложенные рассылки</div>' + d.posts.map(x => `<div style="padding:10px 2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="flex:1;font-size:14px">${F.esc(x.key)} · ${F.time(x.at)}${x.status === 'running' ? ' · идёт' : ''}</span>${x.status === 'pending' ? btn(`data-post="${x.id}" data-act="move"`, 'перенести') + btn(`data-post="${x.id}" data-act="cancel"`, 'отменить', true) : ''}</div>`).join('');
+  h += '<div style="font-size:12px;color:#6F6A73;margin-top:12px;line-height:1.4">время случайных событий на день выбирается в 00:00 мск; «запустить сейчас» — с рассылкой всем по обычным правилам (лимит уведомлений и активные за 14 дней)</div>';
+  UI.sheet({ title: 'Календарь событий', html: h, onMount(bg, close) {
+    bg.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
+      const act = b.dataset.act, body = b.dataset.post ? { kind: 'post', id: b.dataset.post, action: act } : { kind: b.dataset.ev, action: act };
+      if (act === 'move') {
+        close(null);
+        const v = await UI.sheet({ title: 'На какое время?', text: 'сегодня, по москве (для рассылки — ближайшее такое время)', fields: [{ label: 'время', ph: '18:30' }], action: 'перенести' });
+        if (!v || !v[0]) return;
+        body.at = v[0];
+      } else if (!(await UI.confirm(act === 'now' ? 'запустить сейчас?' : 'отменить на сегодня?'))) return;
+      try { await api('/admin/events_plan', { body }); UI.toast('готово'); } catch (e) { return UI.err(e); }
+      close(null); setTimeout(showEvents, 380);
+    });
+  } });
+}
+
 /* партнерские боты клиента: оборот, заработок партнера, наш доход, настройки */
 function showUserPartners(u) {
   const list = u.partner_bots || []; if (!list.length) return;

@@ -126,6 +126,16 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span style="font-size: 13px; font-weight: 700; line-height: 1.2">Журнал и команда</span>
 <span style="font-size: 12px; color: #9A949E">кто что делал</span>
 </a></template>
+<template data-if="showMargin"><button type="button" onClick="{{openMargin}}" style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-align: left; cursor: pointer; font-family: inherit">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2.2 2.6 5 3 5 1.2 5 3.2-2.2 3-5 3-5-1.2-5-3"/></svg>
+<span style="font-size: 13px; font-weight: 700; line-height: 1.2">Куда уходит маржа</span>
+<span style="font-size: 12px; color: #9A949E">скидки и расходы</span>
+</button></template>
+<template data-if="showEvents"><button type="button" onClick="{{openEvents}}" style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-align: left; cursor: pointer; font-family: inherit">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+<span style="font-size: 13px; font-weight: 700; line-height: 1.2">Календарь событий</span>
+<span style="font-size: 12px; color: #9A949E">план на сегодня</span>
+</button></template>
 </div>
 <div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: none">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">звёзды для подарков</span><span style="font-size: 12px; font-weight: 700; color: {{giftFg}}; display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{giftDot}}"></span>{{giftStatus}}</span></div>
