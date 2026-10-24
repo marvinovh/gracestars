@@ -9967,6 +9967,31 @@ def catch_start(uid: int) -> tuple:
     rid = db_insert("INSERT INTO catch_rounds (user_id, pb_id, seed, started_at) VALUES (?, ?, ?, ?)", (uid, CUR_PB.get(), seed, int(time.time())))
     return {"id": rid, "seed": seed}, None
 
+def _catch_log(uid: int, rid: int, sim: dict, score: int | None, prize: str | None = None, st: dict | None = None, bad: str | None = None):
+    """итог раунда — в лог событий (TOPIC_EVENTS): игрок, очки, что поймал, приз; незасчитанные — с причиной"""
+    try:
+        s = sim.get("stats") or {}
+        pb = CUR_PB.get()
+        pbn = ""
+        if pb:
+            r = db_query("SELECT username FROM partner_bots WHERE id = ?", (pb,), fetchone=True)
+            pbn = f"\nчерез партнёрского бота @{html.escape(str((r or [pb])[0]))}"
+        head = (f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>ловец звёзд: раунд #{rid} не засчитан</b>" if bad else
+                f"<tg-emoji emoji-id='{'5323615283401763691' if prize else '5323561935612980423'}'>🎯</tg-emoji> <b>ловец звёзд: {score} очк.</b>")
+        lines = [head, "", f"игрок: {user_tag(uid)}"]
+        if bad:
+            lines.append(f"причина: {html.escape(bad)}")
+        else:
+            lines.append(f"поймал: ⭐ {s.get('star', 0)} · золотых {s.get('gold', 0)} · кристаллов {s.get('gem', 0)} · часов {s.get('clock', 0)}")
+            lines.append(f"попал под: бомб {s.get('bomb', 0)} · метеоров {s.get('meteor', 0)} · лучшее комбо {s.get('best_combo', 0)}")
+            lines.append(f"длился {sim.get('ticks', 0) * CATCH_TICK:.0f} с")
+            if st:
+                lines.append(f"лучший за 24 ч: {st.get('best24', 0)} · рекорд: {st.get('record', 0)} · попыток осталось: {st.get('left', 0)}")
+            lines.append(f"приз: {html.escape(prize)}" if prize else "приз: нет" + (" (уже получал за этот порог)" if score >= CATCH_PRIZES[0][0] else ""))
+        asyncio.create_task(log_to_group("\n".join(lines) + pbn, TOPIC_EVENTS))
+    except Exception as e:
+        logging.error(f"catch log: {e}")
+
 def catch_finish(uid: int, rid, path) -> tuple:
     try:
         rid = int(rid)
@@ -9983,6 +10008,7 @@ def catch_finish(uid: int, rid, path) -> tuple:
     now = time.time()
     if not sim["ok"] or now - r[2] < sim["ticks"] * CATCH_TICK * 0.8:   # раунд не доигран или прислан быстрее, чем шло время
         db_query("UPDATE catch_rounds SET finished_at = ?, score = 0, ticks = ? WHERE id = ?", (int(now), sim["ticks"], rid), commit=True)
+        _catch_log(uid, rid, sim, None, bad="раунд не доигран" if not sim["ok"] else f"прислан слишком быстро ({now - r[2]:.0f} с вместо {sim['ticks'] * CATCH_TICK:.0f})")
         return None, "раунд не засчитан"
     score = int(sim["score"])
     db_query("UPDATE catch_rounds SET finished_at = ?, score = ?, ticks = ? WHERE id = ?", (int(now), score, sim["ticks"], rid), commit=True)
@@ -9999,7 +10025,9 @@ def catch_finish(uid: int, rid, path) -> tuple:
             give_bonus_stars(uid, val)
             prize = f"+{val} ⭐ к следующей покупке"
         db_query("INSERT INTO catch_prizes (user_id, pb_id, tier, at) VALUES (?, ?, ?, ?)", (uid, CUR_PB.get(), tier, int(now)), commit=True)
-    return {"score": score, "stats": sim["stats"], "prize": prize, "state": catch_state(uid)}, None
+    st = catch_state(uid)
+    _catch_log(uid, rid, sim, score, prize, st)
+    return {"score": score, "stats": sim["stats"], "prize": prize, "state": st}, None
 
 def puzzle_active(uid: int | None = None):
     """действующая головоломка. тестовая (test_uid) видна только владельцу, который ее запустил, и важнее общей для него"""
