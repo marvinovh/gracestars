@@ -1078,6 +1078,7 @@ async function viewRefs() {
       <div class="step3"><span class="ci"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><use href="#st"/></svg></span><b>2. друг покупает звёзды</b><span>в боте, мини-аппе или на сайте — без разницы</span></div>
       <div class="step3"><span class="ci"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 7l11-3v3"/></svg></span><b>3. бонус на баланс</b><span>${d.first_pct}% с первой покупки и ${d.next_pct}% с каждой следующей — сразу после выдачи</span></div>
     </div>
+    ${d.pb ? '' : `<div class="card" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:240px"><h2 style="margin-bottom:6px">свой бот звёзд под вашим названием</h2><p class="mut" style="margin:0">вы ставите наценку и зарабатываете с каждой покупки — выдачу, оплату и мини-апп берём на себя. вывод по СБП.</p></div><a class="btn2 acc" target="_blank" rel="noopener" href="https://t.me/${esc(S.bot || 'gracestars_bot')}?start=partner">создать своего бота</a></div>`}
     <div class="card"><h2>приглашённые${d.total ? ` · ${int(d.total)}` : ''}</h2>${list}</div>
   </div>`;
   const calc = () => {

@@ -2,6 +2,7 @@ import asyncio
 import math
 import sys
 import webapp_api
+import partners
 import gzip
 import shutil
 import logging
@@ -125,7 +126,92 @@ class RetrySession(AiohttpSession):
                 logging.info(f"сеть до telegram на {name}: {e} — повтор {attempt + 1}")
                 await asyncio.sleep(0.7 * (attempt + 1))
 
-bot = Bot(token=BOT_TOKEN, session=RetrySession(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+_main_bot = Bot(token=BOT_TOKEN, session=RetrySession(), default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+
+# --- партнерские боты (24.10.2026, partners.py): тот же grace под брендом партнера. CUR_PB — id партнерского бота, в контексте которого
+# идет работа (запрос мини-аппа с X-Pb, выдача заказа из такого бота, обработчик партнерского бота). Сообщения ЛЮДЯМ (chat_id > 0),
+# отправленные через общий `bot`, в этом контексте уходят от партнерского бота: человек мог не запускать grace, и написать ему может только тот бот.
+# группы логов (chat_id < 0) и каналы (@…) всегда идут от основного бота
+CUR_PB: contextvars.ContextVar = contextvars.ContextVar("CUR_PB", default=None)
+_pb_bots: dict = {}   # id бота -> aiogram.Bot (заполняет partners.py)
+
+_TG_EMOJI_RX = re.compile(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", re.S)
+
+def plain_emoji(text):
+    """кастомные эмодзи — только у основного бота (у партнерских ботов их нет): оставляем обычный символ-заглушку"""
+    return _TG_EMOJI_RX.sub(r"\1", text) if isinstance(text, str) else text
+
+def _pb_markup(kb, pb: int):
+    """кнопки для партнерского бота: без кастомных иконок, ссылки мини-аппа — с меткой партнера (иначе вход не пройдет)"""
+    if not isinstance(kb, InlineKeyboardMarkup):
+        return kb
+    rows = []
+    for row in kb.inline_keyboard:
+        r2 = []
+        for b in row:
+            upd = {"icon_custom_emoji_id": None, "style": None}
+            if b.web_app and b.web_app.url:
+                u = b.web_app.url
+                upd["web_app"] = WebAppInfo(url=u + ("&" if "?" in u else "?") + f"pb={pb}")
+            r2.append(b.model_copy(update=upd))
+        rows.append(r2)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+async def _pb_send(pbot, pb: int, name: str, a: tuple, kw: dict):
+    kw = dict(kw)
+    a = list(a)
+    if name in ("send_photo", "send_animation", "send_video"):   # картинки grace партнеру не шлем — только текст
+        name = "send_message"
+        kw.pop("photo", None); kw.pop("animation", None); kw.pop("video", None)
+        if len(a) > 1:
+            a = a[:1]
+        kw["text"] = kw.pop("caption", "") or "…"
+    elif name == "edit_message_caption":
+        name = "edit_message_text"
+        kw["text"] = kw.pop("caption", "") or "…"
+    for k in ("text", "caption"):
+        if k in kw:
+            kw[k] = plain_emoji(kw[k])
+    if name == "send_message" and len(a) > 1:
+        a[1] = plain_emoji(a[1])
+    if "reply_markup" in kw:
+        kw["reply_markup"] = _pb_markup(kw["reply_markup"], pb)
+    return await getattr(pbot, name)(*a, **kw)
+
+class _RoutedBot:
+    """общий `bot`: в контексте партнерского бота сообщения людям уходят от него, остальное — от основного"""
+    def __getattr__(self, name):
+        attr = getattr(_main_bot, name)
+        pb = CUR_PB.get()
+        if pb and asyncio.iscoroutinefunction(attr):
+            pbot = _pb_bots.get(pb)
+            if pbot is not None:
+                async def call(*a, **kw):
+                    cid = kw.get("chat_id", a[0] if a else None)
+                    if isinstance(cid, int) and cid > 0:
+                        return await _pb_send(pbot, pb, name, a, kw)
+                    return await attr(*a, **kw)
+                return call
+        return attr
+    def __setattr__(self, k, v):
+        setattr(_main_bot, k, v)
+    async def __call__(self, method, request_timeout=None):
+        return await _main_bot(method, request_timeout)
+
+bot = _RoutedBot()
+
+def pb_row(pb: int | None = None):
+    """настройки партнерского бота (по умолчанию — текущего контекста)"""
+    pb = pb if pb is not None else CUR_PB.get()
+    if not pb:
+        return None
+    r = db_query("SELECT id, owner_id, username, name, markup, channel, welcome, status FROM partner_bots WHERE id = ?", (pb,), fetchone=True)
+    return dict(zip(("id", "owner_id", "username", "name", "markup", "channel", "welcome", "status"), r)) if r else None
+
+def pb_mult(pb: int | None = None) -> float:
+    """множитель цены партнерского бота: его наценка сверху нашей цены (наша маржа не меняется)"""
+    r = pb_row(pb)
+    return 1 + max(0.0, float(r["markup"] or 0)) / 100.0 if r else 1.0
 
 _bg_tasks: set = set()
 _orig_create_task = asyncio.create_task
@@ -618,6 +704,17 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS puzzle_runs (event_id INTEGER, user_id INTEGER, start TEXT, started_at INTEGER, solved_at INTEGER, moves INTEGER, prize INTEGER, PRIMARY KEY (event_id, user_id))")
     try: cursor.execute("ALTER TABLE puzzle_runs ADD COLUMN hint INTEGER")   # подсказка: одна на головоломку
     except Exception: pass
+    cursor.execute("CREATE TABLE IF NOT EXISTS partner_bots (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, username TEXT, name TEXT, token_enc TEXT NOT NULL, "
+                   "secret TEXT NOT NULL, markup REAL DEFAULT 5, channel TEXT, welcome TEXT, status TEXT DEFAULT 'active', created_at INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS user_bots (user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, first_at INTEGER, last_at INTEGER, PRIMARY KEY (user_id, bot_id))")
+    cursor.execute("CREATE TABLE IF NOT EXISTS partner_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, "
+                   "ref TEXT UNIQUE, user_id INTEGER, ts INTEGER, meta TEXT)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_pledger_bot ON partner_ledger (bot_id, ts)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS partner_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, owner_id INTEGER, amount REAL, details TEXT, "
+                   "status TEXT DEFAULT 'pending', created_at INTEGER, decided_at INTEGER, decided_by INTEGER)")
+    for col in ("pb_id INTEGER", "pb_cut REAL", "pb_credited INTEGER DEFAULT 0"):
+        try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
+        except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
@@ -1370,6 +1467,16 @@ def pass_sub_check(user_id: int):
 # --- вспомогательные функции ---
 
 async def check_subscription(user_id: int) -> bool:
+    if CUR_PB.get():   # партнерский бот: подписка на ЕГО канал (через его бота); канала нет — проверки нет
+        r = pb_row()
+        if not r or not r["channel"]:
+            return True
+        try:
+            m = await _pb_bots[r["id"]].get_chat_member(chat_id=r["channel"], user_id=user_id)
+            return m.status in ["member", "administrator", "creator"]
+        except Exception as e:
+            logging.warning(f"подписка на канал партнера {r['channel']}: {e}")
+            return True
     try:
         member = await bot.get_chat_member(chat_id=CHANNEL_USERNAME, user_id=user_id)
         return member.status in ["member", "administrator", "creator"]
@@ -1971,6 +2078,8 @@ async def stream_draft(chat_id: int, html_text: str, rich: bool = False, delay: 
     """плавно «печатает» сообщение черновиком (как официальный бот с кодами).
     работает только в личных чатах; любая ошибка просто молча отключает анимацию —
     итоговое сообщение все равно отправляется обычным способом."""
+    if CUR_PB.get():   # черновики идут сырым запросом от основного бота — партнерскому человеку не нужны
+        return
     if not STREAM_DRAFTS or not chat_id or chat_id < 0 or is_lite(chat_id):
         return
     html_text = re.sub(r"<img[^>]*/>", "", html_text)  # картинка в черновике не нужна (делает его высоким)
@@ -2916,7 +3025,8 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     # подарки от бота (gift_costs: звезды × себестоимость звезды на момент отправки) — расход в момент отправки подарка, идут во вторую часть.
     # пополнение звезд бота владельцем (free-выдачи) в прибыль не входит, поэтому двойного счета нет: деньги, потраченные на звезды для подарков, возвращаются
     # из прибыли по мере отправки подарков, а не «из кармана»
-    return ref, free + gift_in_profit(since, until)
+    pbx = db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE kind = 'earn' AND ts >= ? AND ts < ?", (since, until), fetchone=True)[0] or 0
+    return ref, free + gift_in_profit(since, until) + float(pbx)   # заработок партнеров (их наценка) — тоже расход: деньги уходят им
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
     try:
@@ -3437,6 +3547,16 @@ async def charge_balance_part(oid: int, user_id: int, paid_rub: float, bp: float
     return False
 
 async def process_successful_order(order_tuple, paid_ts: float | None = None):
+    pb = (db_query("SELECT pb_id FROM orders WHERE id = ?", (order_tuple[0],), fetchone=True) or [None])[0]
+    if pb and pb in _pb_bots:   # заказ из партнерского бота — все сообщения клиенту от его бота
+        tok = CUR_PB.set(pb)
+        try:
+            return await _process_successful_order(order_tuple, paid_ts)
+        finally:
+            CUR_PB.reset(tok)
+    return await _process_successful_order(order_tuple, paid_ts)
+
+async def _process_successful_order(order_tuple, paid_ts: float | None = None):
     oid, payment_id, user_id, amount_rub, stars, recipient, pay_type, chat_id, msg_id = order_tuple
     
     if pay_type in ("stars", "premium") and fragment_paused():
@@ -4080,6 +4200,7 @@ def main_menu_kb(is_admin: bool = False, user_id: int | None = None):
     ]
     if is_admin:
         buttons.append([InlineKeyboardButton(text="админ-панель", callback_data="admin_panel", icon_custom_emoji_id="5323479888852727676")])
+    buttons.append([InlineKeyboardButton(text="создать своего бота", callback_data="partner_info", icon_custom_emoji_id="5323449209901326661")])   # партнерка (владелец, 24.10.2026)
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 PZ_TITLES = {"slide": "пятнашки 4×4", "rotate": "поворот плиток 4×4", "lights": "погасите звёзды 5×5"}
@@ -4135,6 +4256,59 @@ async def cmd_golden(message: types.Message):
                           else "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> золотой час уже идет или продажи на паузе.")
                          + f"\n\nслучайный по плану: {when}" + ("" if _setting("golden_on", "1") != "0" else " (случайные выключены)"))
 
+# --- партнерские боты: подключение из основного бота (/partner, кнопка в профиле) и решения по выплатам ---
+class PartnerReg(StatesGroup):
+    token = State()
+
+def _partner_info_text(uid: int) -> str:
+    mine = db_query("SELECT id, username, markup FROM partner_bots WHERE owner_id = ? AND status = 'active'", (uid,), fetchall=True) or []
+    lines = "".join(f"\n• @{html.escape(u or '')} — наценка {m:g}%" for _, u, m in mine)
+    return ("<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>свой бот звёзд под вашим названием</b>\n\n"
+            "подключите своего бота — и он будет продавать звёзды как grace: мини-апп, рулетка, рефералы, выдача за секунды. "
+            "оплату и выдачу берём на себя.\n\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> вы сами ставите наценку сверху нашей цены (0–{partners.PB_MAX_MARKUP}%) — это ваш заработок с каждой покупки. "
+            f"вывод по СБП от {partners.PB_MIN_PAYOUT} ₽.\n\n"
+            "<b>как подключить:</b>\n1. в @BotFather — /newbot, придумайте имя и @username\n2. скопируйте токен и пришлите сюда\n"
+            "3. откройте своего бота и нажмите «панель партнера» — там наценка, канал для подписки, название и вывод денег"
+            + (f"\n\n<b>ваши боты:</b>{lines}" if lines else ""))
+
+def _partner_kb(uid: int) -> InlineKeyboardMarkup:
+    """кнопки: открыть свои боты (там «панель партнера»), создать бота в @BotFather, в меню"""
+    rows = [[InlineKeyboardButton(text=f"открыть @{u}", url=f"https://t.me/{u}")] for (u,) in
+            db_query("SELECT username FROM partner_bots WHERE owner_id = ? AND status = 'active'", (uid,), fetchall=True) or []]
+    rows.append([InlineKeyboardButton(text="создать бота в @BotFather", url="https://t.me/BotFather", icon_custom_emoji_id="5323700903574808437")])
+    rows.append([InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+@dp.message(Command("partner"))
+async def cmd_partner(message: types.Message, state: FSMContext):
+    await state.set_state(PartnerReg.token)
+    await render_screen(message, _partner_info_text(message.from_user.id) + "\n\n<i>пришлите токен бота следующим сообщением</i>", _partner_kb(message.from_user.id))
+
+@dp.callback_query(F.data == "partner_info")
+async def cb_partner_info(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(PartnerReg.token)
+    await render_screen(callback, _partner_info_text(callback.from_user.id) + "\n\n<i>пришлите токен бота следующим сообщением</i>", _partner_kb(callback.from_user.id))
+
+@dp.message(PartnerReg.token)
+async def partner_token(message: types.Message, state: FSMContext):
+    try: await message.delete()   # токен — секрет: не оставляем его в чате
+    except Exception: pass
+    okp, res = await partners.register(message.from_user.id, message.text or "")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    if not okp:
+        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {res}\n\nпришлите токен ещё раз или нажмите «в меню»", reply_markup=kb)
+    await state.clear()
+    kb2 = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"открыть @{res}", url=f"https://t.me/{res}", style="success")],
+                                                [InlineKeyboardButton(text="в меню", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]])
+    await message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> готово! ваш бот @{html.escape(res)} уже работает.\n\n"
+                         f"наценка по умолчанию {partners.PB_DEFAULT_MARKUP}%. откройте своего бота и нажмите «панель партнера» — там наценка, канал для подписки, название и вывод денег.\n"
+                         f"рекламируйте своего бота — с каждой покупки в нём вам начисляется наценка.", reply_markup=kb2)
+
+@dp.callback_query(F.data.regexp(r"^pbp_(ok|no)_\d+$"))
+async def cb_partner_payout(callback: types.CallbackQuery):
+    await partners.payout_decide(callback)
+
 @dp.message(Command("lite"))
 async def cmd_lite(message: types.Message):
     try: await message.delete()
@@ -4171,6 +4345,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
     await maybe_auto_lite(message.from_user.id)
     if len(args) > 1 and args[1].startswith("sl_"):   # вход клиента на сайт grace.eande.dev
         return await webapp_api.approve_site_login(message, args[1][3:])
+    if len(args) > 1 and args[1] == "partner":   # «создать своего бота» из мини-аппа/сайта
+        return await cmd_partner(message, state)
     if len(args) > 1 and args[1].startswith("wl_"):   # вход в веб-админку через бота
         return await webapp_api.approve_web_login(message, args[1][3:])
     referrer_id = None
@@ -4259,6 +4435,7 @@ async def process_profile(callback: types.CallbackQuery):
         [InlineKeyboardButton(text="мои заказы", callback_data="my_orders_0", icon_custom_emoji_id="5323662583876594792"),
          InlineKeyboardButton(text="оповещение о цене", callback_data="price_alert", icon_custom_emoji_id="5321210703011422112")],
         [app_btn("поддержка", "support", "start_menu", "5323655978216893657")],
+        [InlineKeyboardButton(text="свой бот звёзд — партнёрка", callback_data="partner_info", icon_custom_emoji_id="5323449209901326661")],
         [InlineKeyboardButton(text="оферта", url=OFFER_URL, icon_custom_emoji_id="5323362898238551250"),
          InlineKeyboardButton(text="политика", url=POLICY_URL, icon_custom_emoji_id="5323362898238551250")],
         [InlineKeyboardButton(text="назад", callback_data="start_menu", icon_custom_emoji_id="5323458882167676451")]
@@ -5276,7 +5453,7 @@ async def is_subscribed_strict(user_id: int):
 
 async def resume_after_sub(uid: int, g: dict):
     kind, msg = g["kind"], g["msg"]
-    cq = types.CallbackQuery(id="auto-sub", from_user=g["user"], chat_instance="auto-sub", message=msg, data="auto_sub").as_(bot)
+    cq = types.CallbackQuery(id="auto-sub", from_user=g["user"], chat_instance="auto-sub", message=msg, data="auto_sub").as_(_main_bot)
     state = FSMContext(storage=dp.storage, key=StorageKey(bot_id=bot.id, chat_id=msg.chat.id, user_id=uid))
     data = await state.get_data()
     if kind != "roulette":
@@ -5784,7 +5961,7 @@ async def premium_price_rub(months: int):
     if ton <= 0 or ton_rub <= 0:
         return None
     fee = await get_network_fee_ton()
-    return float(math.ceil((ton + fee) * ton_rub * (1 + PREMIUM_MARKUP / 100.0)))
+    return float(math.ceil((ton + fee) * ton_rub * (1 + PREMIUM_MARKUP / 100.0) * pb_mult()))   # pb_mult — наценка партнерского бота (вне его — 1)
 
 async def premium_eligible(username: str):
     """(можно ли подарить premium этому @username, причина). при сбое проверки не блокируем покупку"""
@@ -6338,6 +6515,8 @@ async def ask_review(user_id: int, chat_id: int | None = None, delay: float = 2.
     """после успешной выдачи — отдельное сообщение с оценкой после каждого заказа.
     покупка из мини-аппа: сначала ждем экран «готово» (review_offer создает строку в reviews); если за 3 мин
     его не было (оплатил СБП в банке и не вернулся) — спрашиваем в чате"""
+    if CUR_PB.get():   # партнерский бот: кнопок оценки в нем нет, оценку спрашивает экран «готово» мини-аппа
+        return
     if via in ("miniapp", "site"):   # на сайте оценку тоже спрашивает экран «готово»
         delay = max(delay, REVIEW_MINIAPP_FALLBACK)
     try:
@@ -11254,6 +11433,12 @@ async def main():
         await webapp_api.start(sys.modules[__name__])
     except Exception as e:
         logging.error(f"мини-апп api не запустился: {e}")
+    partners.setup(sys.modules[__name__])
+    try:
+        await partners.start_all()   # партнерские боты: вебхуки на наш домен (сервер мини-аппа уже слушает)
+    except Exception as e:
+        logging.error(f"партнерские боты не запустились: {e}")
+    asyncio.create_task(partners.scheduler())
     asyncio.create_task(funnel_nudge_scheduler())
     asyncio.create_task(price_alert_scheduler())
     balance_log_start()
@@ -11269,10 +11454,12 @@ async def main():
     live_home.load()
     asyncio.create_task(live_home_scheduler())
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(_main_bot)
     finally:
         if _http_session and not _http_session.closed:
             await _http_session.close()
+
+partners.setup(sys.modules[__name__])   # модуль партнерских ботов знает про бота сразу (тесты импортируют bot без main())
 
 if __name__ == "__main__":
     asyncio.run(main())

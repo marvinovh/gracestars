@@ -5,6 +5,7 @@
 авторизация: в мини-аппе — initData (hmac по токену бота), в браузере — вход через бота (/start wl_<nonce>) и токен сессии.
 """
 import asyncio
+import base64
 import datetime
 import hashlib
 import hmac
@@ -20,6 +21,7 @@ import urllib.parse
 from aiohttp import web
 
 B = None                     # модуль бота, задается в start()
+import partners
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 PORT = int(os.getenv("WEBAPP_PORT", "8095"))
 WEBAPP_URL = os.getenv("WEBAPP_URL", "https://grace.richvpn.fun")
@@ -80,7 +82,34 @@ async def body(request) -> dict:
 
 # ---------------------------------------------------------------- авторизация
 
-def check_init_data(init_data: str):
+# открытый ключ telegram для проверки initData «третьей стороной» (Bot API 8.0): подпись ставит сам telegram, токен бота для нее не нужен
+_sig_probe = {"n": 0, "ok": 0, "bad": 0, "none": 0}
+TG_PUBKEY = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d"
+
+def tg_signature_ok(init_data: str, bot_id: int) -> bool:
+    """подпись telegram (ed25519) в initData. партнерский бот проверяется ТОЛЬКО так: его владелец знает токен и мог бы
+    сам подписать initData от имени любого человека (и потратить чужой баланс grace), а подпись telegram подделать нельзя"""
+    try:
+        from nacl.signing import VerifyKey
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        sig = parsed.pop("signature", None)
+        parsed.pop("hash", None)
+        if not sig:
+            return False
+        dcs = f"{bot_id}:WebAppData\n" + "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        VerifyKey(bytes.fromhex(TG_PUBKEY)).verify(dcs.encode(), base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4)))
+        return True
+    except Exception:
+        return False
+
+def channel_url() -> str:
+    """канал для подписки: у партнерского бота — его канал"""
+    r = B.pb_row()
+    if r is not None:
+        return f"https://t.me/{r['channel'].lstrip('@')}" if r["channel"] else ""
+    return B.CHANNEL_URL
+
+def check_init_data(init_data: str, token: str | None = None):
     """проверка подписи telegram webapp initData; возвращает dict пользователя или None"""
     try:
         parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
@@ -90,7 +119,7 @@ def check_init_data(init_data: str):
     if not h:
         return None
     dcs = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
-    secret = hmac.new(b"WebAppData", B.BOT_TOKEN.encode(), hashlib.sha256).digest()
+    secret = hmac.new(b"WebAppData", (token or B.BOT_TOKEN).encode(), hashlib.sha256).digest()
     calc = hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(calc, h):
         return None
@@ -104,9 +133,24 @@ def check_init_data(init_data: str):
 def auth(request):
     """(user dict, is_admin) или (None, False)"""
     init = request.headers.get("X-Init-Data", "")
+    pbh = request.headers.get("X-Pb", "")
+    if init and pbh:   # мини-апп партнерского бота: подпись токеном этого бота + подпись telegram, без прав админки
+        if not pbh.isdigit() or int(pbh) not in B._pb_bots:
+            return None, False
+        bid = int(pbh)
+        u = check_init_data(init, B._pb_bots[bid].token)   # токен уже расшифрован при запуске бота
+        if u and u.get("id") and tg_signature_ok(init, bid):
+            request["pb"] = bid
+            return u, False
+        return None, False
     if init:
         u = check_init_data(init)
         if u and u.get("id"):
+            if _sig_probe["n"] < 30:   # проверка открытого ключа telegram на настоящих входах в grace (для партнерских ботов)
+                _sig_probe["n"] += 1
+                _sig_probe["ok" if tg_signature_ok(init, B._main_bot.id) else ("bad" if "signature=" in init else "none")] += 1
+                if _sig_probe["n"] in (5, 30):
+                    logging.info(f"подпись telegram в initData: {_sig_probe}")
             return u, B.is_staff(int(u["id"]))
         return None, False
     stok = request.headers.get("X-Site", "")
@@ -230,13 +274,22 @@ def need_user(handler):
             logging.exception("note_device")
         if B.block_reason(int(u["id"])) is not None:
             return err("blocked", 403)
+        pb = request.get("pb")
         # первый заход в мини-апп без /start — заводим пользователя так же, как бот
         if not B.get_user(int(u["id"])):
             name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
             B.register_user(int(u["id"]), name, None)
-            B.db_query("UPDATE users SET source = ? WHERE user_id = ?", ("мини-апп", int(u["id"])), commit=True)
-            B.track(int(u["id"]), "start", "мини-апп", via="miniapp")
-        return await handler(request)
+            src = f"партнер @{(B.pb_row(pb) or {}).get('username')}" if pb else "мини-апп"
+            B.db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, int(u["id"])), commit=True)
+            B.track(int(u["id"]), "start", src, via="miniapp")
+        if not pb:
+            return await handler(request)
+        partners.touch_user(int(u["id"]), pb)
+        tok = B.CUR_PB.set(pb)   # партнерский бот: цена с его наценкой, подписка на его канал, сообщения — от его бота
+        try:
+            return await handler(request)
+        finally:
+            B.CUR_PB.reset(tok)
     return wrap
 
 _live_cache: dict = {}   # короткий кэш тяжелых ответов админки: десктоп обновляется раз в 5 с, несколько вкладок не должны умножать нагрузку на бота
@@ -466,7 +519,11 @@ async def stars_price(uid: int, amount: int):
     d, src = B.current_discount_info(uid, amount)   # скидка с условием на объем действует только от нужного количества
     if d > 0:
         price *= (1 - d / 100.0)
-    return price, d, src
+    return price * B.pb_mult(), d, src   # pb_mult — наценка партнерского бота (вне его — 1)
+
+def _brand(request):
+    r = B.pb_row(request.get("pb")) if request.get("pb") else None
+    return {"pb": r["id"], "name": r["name"] or r["username"], "bot": r["username"]} if r else None
 
 async def me(request):
     u, adm = request["user"], request["admin"]
@@ -474,7 +531,8 @@ async def me(request):
     role = B.role_of(uid_of(request)) if adm else None
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
               perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME,
-              site_url=SITE_URL, theme=B.user_theme(uid_of(request)), plus=B.is_plus(uid_of(request)))
+              site_url=SITE_URL, theme=B.user_theme(uid_of(request)) if not request.get("pb") else "classic", plus=B.is_plus(uid_of(request)),
+              brand=_brand(request))
 
 _hit_cache = {"ts": 0.0, "n": 500}
 
@@ -698,7 +756,7 @@ async def pay(request):
     # подписка на канал — как в боте
     if not await B.check_subscription(uid):
         B.create_sub_check(uid, amount, price, recipient, kind)
-        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+        return ok(need_sub=True, channel_url=channel_url())
     B.pass_sub_check(uid)
     B.track(uid, "pay_method", method, via=request.get("via", "miniapp"))
 
@@ -707,7 +765,8 @@ async def pay(request):
         if not user or user[2] < price:
             return err("недостаточно средств на балансе")
         jid = secrets.token_hex(8)
-        jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time()}
+        jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time(),
+                     "pb": request.get("pb"), "pb_cut": partners.cut_of(price, request.get("pb")) if request.get("pb") else 0}
         if kind == "premium":
             B.track(uid, "premium_paid", "balance", via=request.get("via", "miniapp"))
             B.remember_pay_method(uid, "internal")
@@ -750,6 +809,8 @@ async def pay(request):
         B.track(uid, "invoice", method, via=request.get("via", "miniapp"))
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
     qc("UPDATE orders SET via = ? WHERE id = ?", (request.get("via", "miniapp"), oid))
+    if request.get("pb"):   # заказ из партнерского бота: его доля = надбавка в цене (полная цена = счет + часть с баланса)
+        qc("UPDATE orders SET pb_id = ?, pb_cut = ? WHERE id = ?", (request["pb"], partners.cut_of(price, request["pb"]), oid))
     conf = getattr(payment, "confirmation", None)
     return ok(order=f"o{oid}", pay_url=getattr(conf, "confirmation_url", None), qr=getattr(conf, "confirmation_data", None), method=method,
               crypto=getattr(payment, "crypto_label", None), balance_part=bp, to_pay=invoice_rub)
@@ -764,6 +825,8 @@ async def _job_stars(jid, uid, data, price, prev_discount, prev_exp, eff_pct, ef
         okk = False
     j = jobs.get(jid, {})
     j["status"] = "done" if okk else "failed"
+    if okk and j.get("pb"):
+        partners.credit(j["pb"], uid, j.get("pb_cut") or 0, f"j{jid}", "оплата с баланса")
     if okk:
         tx = q1("SELECT tx_hash, deliver_sec FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,))
         j["tx"], j["sec"] = (tx[0], tx[1]) if tx else (None, time.time() - t0)
@@ -781,6 +844,8 @@ async def _job_premium(jid, uid, data, price):
         okk, last = False, None
     j = jobs.get(jid, {})
     j["status"] = "done" if okk else "failed"
+    if okk and j.get("pb"):
+        partners.credit(j["pb"], uid, j.get("pb_cut") or 0, f"j{jid}", "premium с баланса")
     if okk:
         j["tx"], j["sec"] = last[0], last[1]
     else:
@@ -1250,7 +1315,7 @@ async def topup(request):
         return err(f"сумма должна быть от {B.MIN_TOPUP} до {B.MAX_TOPUP} ₽")
     if not await B.check_subscription(uid):
         B.create_sub_check(uid, 0, amount, "", "topup")
-        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+        return ok(need_sub=True, channel_url=channel_url())
     B.pass_sub_check(uid)
     try:
         payment = await B.create_yookassa_payment(amount, "", "bank_card", user_id=uid)
@@ -1328,6 +1393,15 @@ async def referrals(request):
     buyers = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ? AND orders_count > 0", (uid,))[0] or 0
     avail = B.ref_bonus_available(uid)
     one = await B.ref_star_cost(1000)   # цена звезды по себестоимости (на 1000 — чтобы комиссия сети почти не влияла)
+    pbr = B.pb_row(request.get("pb")) if request.get("pb") else None
+    if pbr:   # партнерский бот: своя ссылка на его бота, grace plus и своих имен в ссылке нет
+        return ok(link=f"https://t.me/{pbr['username']}?start=ref_{uid}", slug=None, plus=False, slug_prefix="", pb=True,
+                  wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
+                  has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
+                  base_first=B.REF_FIRST_PCT, base_next=B.REF_NEXT_PCT, plus_first=B.REF_FIRST_PCT, plus_next=B.REF_NEXT_PCT,
+                  first_pct=B.REF_FIRST_PCT, next_pct=B.REF_NEXT_PCT, plus_boost=False, total=total, earned=round(float(earned), 2), buyers=buyers,
+                  unit=round(await B.get_unit_price() * B.pb_mult(), 4),
+                  refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
     return ok(link=B.ref_link(uid), slug=B.ref_slug_of(uid), plus=B.is_plus(uid), slug_prefix=f"t.me/{B.BOT_USERNAME}?start=",
               wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
               has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
@@ -1335,6 +1409,18 @@ async def referrals(request):
               earned=round(float(earned), 2), buyers=buyers, unit=round(await B.get_unit_price(), 4),
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
+
+async def partner_webhook(request):
+    """обновления партнерских ботов (вебхук). секрет в адресе и в заголовке telegram; без них — 404"""
+    bid = request.match_info["bid"]
+    if not bid.isdigit():
+        return web.Response(status=404)
+    try:
+        data = await request.json()
+    except Exception:
+        return web.Response(status=400)
+    okk = await partners.handle_update(int(bid), request.match_info["secret"], request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), data)
+    return web.Response(status=200 if okk else 404)
 
 async def referrals_slug(request):
     uid = uid_of(request)
@@ -1374,7 +1460,7 @@ async def roulette(request):
     left, bonus = _roulette_state(uid)
     odds = [{"type": t, "val": v, "chance": c, "label": _web_label(t, v)} for t, v, c in B.ROULETTE_ODDS]
     total = sum(c for _, _, c in B.ROULETTE_ODDS)
-    return ok(sub=await B.check_subscription(uid), channel_url=B.CHANNEL_URL, has_username=bool(request["user"].get("username")),
+    return ok(sub=await B.check_subscription(uid), channel_url=channel_url(), has_username=bool(request["user"].get("username")),
               plus=B.is_plus(uid), plus_left=(max(0, B.PLUS_SPINS_PER_DAY - B.roulette_counter(*B.roulette_row(uid)[:3])[0]) if B.is_plus(uid) else None), lock=B.roulette_discount_lock(uid), free=left == 0, free_in=left, bonus=bonus, odds=odds, empty=max(0, 100 - total),
               ttl_days=B.DISCOUNT_TTL_DAYS)
 
@@ -1395,7 +1481,7 @@ async def _roulette_spin(request, uid):
     if not username:
         return err("для призов нужен @username в настройках Telegram")
     if not await B.check_subscription(uid):
-        return ok(need_sub=True, channel_url=B.CHANNEL_URL)
+        return ok(need_sub=True, channel_url=channel_url())
     lock = B.roulette_discount_lock(uid)
     if lock:
         return err(lock)
@@ -2787,6 +2873,7 @@ def make_app() -> web.Application:
     r.add_post("/api/plus/subscribe", U(plus_subscribe))
     r.add_post("/api/plus/auto", U(plus_auto))
     r.add_get("/api/referrals", U(referrals))
+    r.add_post("/tg/{bid}/{secret}", partner_webhook)
     r.add_post("/api/referrals/slug", U(referrals_slug))
     r.add_post("/api/referrals/withdraw", U(referrals_withdraw))
     r.add_get("/api/support", U(support_get))

@@ -1,0 +1,503 @@
+"""партнерские боты grace (24.10.2026): любой человек подключает своего бота из @BotFather и продает звезды под своим названием.
+
+как устроено:
+- токен партнерского бота хранится зашифрованным (AES-GCM, ключ PARTNER_KEY из .env) и нигде не логируется;
+- партнерские боты работают через вебхуки на наш домен (/tg/<id>/<секрет>), обновления разбирает отдельный диспетчер `pdp`
+  с «оболочкой»: /start с брендом, кнопки мини-аппа (?pb=<id>), панель владельца /panel. покупка, рулетка, рефералы — в мини-аппе;
+- B.CUR_PB = id бота, в контексте которого идет работа: сообщения людям уходят от партнерского бота, цена — с его наценкой,
+  подписка проверяется на его канал (bot.py);
+- партнер сам ставит наценку сверху нашей цены (0–25%): с каждой выдачи ему начисляется эта надбавка (partner_ledger),
+  вывод — заявкой от PB_MIN_PAYOUT ₽, владелец grace платит по СБП вручную и отмечает кнопкой в инфо.
+"""
+import asyncio
+import base64
+import hashlib
+import hmac
+import html
+import json
+import logging
+import os
+import re
+import secrets
+import time
+
+from aiogram import Bot, Dispatcher, Router, F, BaseMiddleware, types
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import InlineKeyboardMarkup as KM, InlineKeyboardButton as KB, WebAppInfo
+
+B = None                     # модуль бота, задается в setup()
+
+PB_MIN_PAYOUT = 300          # минимальная сумма вывода, ₽
+PB_MAX_MARKUP = 25           # наценка партнера, % сверху нашей цены
+PB_DEFAULT_MARKUP = 5
+PB_MAX_PER_OWNER = 3         # ботов на одного человека
+TOKEN_RX = re.compile(r"^\d{6,12}:[A-Za-z0-9_-]{30,50}$")
+
+router = Router()
+pdp = Dispatcher(storage=MemoryStorage())
+pdp.include_router(router)
+
+
+class PbStates(StatesGroup):
+    markup = State()
+    channel = State()
+    name = State()
+    welcome = State()
+    payout = State()
+
+
+# ---------------------------------------------------------------- токены
+
+def _key() -> bytes:
+    k = os.getenv("PARTNER_KEY", "")
+    if len(k) >= 32:
+        return hashlib.sha256(k.encode()).digest()
+    logging.warning("partners: PARTNER_KEY не задан — ключ шифрования токенов берется из BOT_TOKEN")
+    return hashlib.sha256(("pb:" + B.BOT_TOKEN).encode()).digest()
+
+def enc(token: str) -> str:
+    from Cryptodome.Cipher import AES
+    nonce = secrets.token_bytes(12)
+    c = AES.new(_key(), AES.MODE_GCM, nonce=nonce)
+    ct, tag = c.encrypt_and_digest(token.encode())
+    return base64.b64encode(nonce + tag + ct).decode()
+
+def dec(blob: str) -> str:
+    from Cryptodome.Cipher import AES
+    raw = base64.b64decode(blob)
+    c = AES.new(_key(), AES.MODE_GCM, nonce=raw[:12])
+    return c.decrypt_and_verify(raw[28:], raw[12:28]).decode()
+
+def token_of(bid: int) -> str | None:
+    r = B.db_query("SELECT token_enc FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    try:
+        return dec(r[0]) if r else None
+    except Exception:
+        logging.error(f"partners: не удалось расшифровать токен бота {bid}")
+        return None
+
+
+# ---------------------------------------------------------------- боты и вебхуки
+
+def _base_url() -> str:
+    return (os.getenv("WEBAPP_URL") or "https://grace.richvpn.fun").rstrip("/")
+
+def app_url(bid: int, page: str = "") -> str:
+    return f"{_base_url()}/?pb={bid}" + (f"&page={page}" if page else "")
+
+def make_bot(token: str) -> Bot:
+    return Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+
+async def activate(bid: int) -> str | None:
+    """запустить бота: экземпляр в памяти, вебхук, кнопка меню, команды. None — ок, иначе ошибка"""
+    row = B.db_query("SELECT secret FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    tok = token_of(bid)
+    if not row or not tok:
+        return "бот не найден"
+    pbot = B._pb_bots.get(bid) or make_bot(tok)
+    try:
+        await pbot.set_webhook(f"{_base_url()}/tg/{bid}/{row[0]}", secret_token=row[0], allowed_updates=["message", "callback_query"], drop_pending_updates=False)
+        await pbot.set_chat_menu_button(menu_button=types.MenuButtonWebApp(text="купить", web_app=WebAppInfo(url=app_url(bid))))
+        await pbot.set_my_commands([types.BotCommand(command="start", description="меню")])   # всё остальное — кнопками (владелец)
+    except Exception as e:
+        logging.warning(f"partners: бот {bid} не запустился: {e}")
+        if "Unauthorized" in str(e) or "Not Found" in str(e):
+            B.db_query("UPDATE partner_bots SET status = 'off' WHERE id = ?", (bid,), commit=True)
+            B._pb_bots.pop(bid, None)
+        return str(e)[:150]
+    B._pb_bots[bid] = pbot
+    return None
+
+async def start_all():
+    for (bid,) in B.db_query("SELECT id FROM partner_bots WHERE status = 'active'", fetchall=True) or []:
+        await activate(bid)
+        await asyncio.sleep(0.2)
+    logging.info(f"partners: запущено ботов {len(B._pb_bots)}")
+
+async def register(owner_id: int, token: str) -> tuple[bool, str]:
+    """подключить бота партнера по токену из @BotFather"""
+    token = (token or "").strip()
+    if not TOKEN_RX.match(token):
+        return False, "это не похоже на токен. скопируйте его из @BotFather целиком: 123456789:AAE…"
+    try:
+        tmp = make_bot(token)
+        me = await tmp.get_me()
+        await tmp.session.close()
+    except Exception:
+        return False, "telegram не принял токен — проверьте, что скопировали его полностью и не отозвали"
+    if me.id == B._main_bot.id:
+        return False, "это токен самого grace"
+    row = B.db_query("SELECT owner_id FROM partner_bots WHERE id = ?", (me.id,), fetchone=True)
+    if row and row[0] != owner_id:
+        return False, "этот бот уже подключен другим человеком"
+    if not row:
+        n = B.db_query("SELECT COUNT(*) FROM partner_bots WHERE owner_id = ? AND status = 'active'", (owner_id,), fetchone=True)[0]
+        if n >= PB_MAX_PER_OWNER:
+            return False, f"у вас уже {n} бота — больше подключить нельзя"
+        B.db_query("INSERT INTO partner_bots (id, owner_id, username, name, token_enc, secret, markup, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                   (me.id, owner_id, me.username, me.first_name[:32], enc(token), secrets.token_hex(16), PB_DEFAULT_MARKUP, int(time.time())), commit=True)
+    else:   # тот же владелец прислал новый токен (перевыпустил в @BotFather)
+        B.db_query("UPDATE partner_bots SET token_enc = ?, username = ?, status = 'active' WHERE id = ?", (enc(token), me.username, me.id), commit=True)
+        old = B._pb_bots.pop(me.id, None)
+        if old:
+            try: await old.session.close()
+            except Exception: pass
+    e = await activate(me.id)
+    if e:
+        return False, f"бот подключен, но не запустился: {html.escape(e)}"
+    await B.log_to_group(f"🤝 новый партнерский бот @{me.username} ({html.escape(me.first_name)}) — владелец {owner_id}, наценка {PB_DEFAULT_MARKUP}%", B.TOPIC_MAIN)
+    return True, me.username
+
+async def handle_update(bid: int, path_secret: str, hdr_secret: str, data: dict) -> bool:
+    """вебхук: проверка секрета и передача обновления в диспетчер партнерских ботов"""
+    row = B.db_query("SELECT secret, status FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    if not row or row[1] != "active" or not hmac.compare_digest(row[0], path_secret) or not hmac.compare_digest(row[0], hdr_secret or ""):
+        return False
+    pbot = B._pb_bots.get(bid)
+    if pbot is None:
+        return False
+    upd = types.Update.model_validate(data, context={"bot": pbot})
+    asyncio.create_task(_feed(pbot, upd))
+    return True
+
+async def _feed(pbot, upd):
+    try:
+        await pdp.feed_update(pbot, upd)
+    except Exception:
+        logging.exception("partners: ошибка обработки обновления")
+
+
+# ---------------------------------------------------------------- деньги
+
+def balance(bid: int) -> dict:
+    earn = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE bot_id = ? AND kind = 'earn'", (bid,), fetchone=True)[0] or 0
+    paid = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'paid'", (bid,), fetchone=True)[0] or 0
+    pend = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'pending'", (bid,), fetchone=True)[0] or 0
+    return {"earn": round(earn, 2), "paid": round(paid, 2), "pending": round(pend, 2), "avail": round(max(0.0, earn - paid - pend), 2)}
+
+def credit(bid: int, uid: int, amount: float, ref: str, meta: str = ""):
+    """начисление партнеру его наценки с выданного заказа (один раз на ref)"""
+    if not bid or amount <= 0:
+        return
+    B.db_query("INSERT OR IGNORE INTO partner_ledger (bot_id, kind, amount, ref, user_id, ts, meta) VALUES (?, 'earn', ?, ?, ?, ?, ?)",
+               (bid, round(amount, 2), ref, uid, int(time.time()), meta), commit=True)
+
+def cut_of(price: float, bid: int | None = None) -> float:
+    """доля партнера в цене (цена уже с его наценкой)"""
+    m = B.pb_mult(bid)
+    return round(price - price / m, 2) if m > 1 else 0.0
+
+def reconcile():
+    """выданные заказы из партнерских ботов → начисления партнерам (оплата картой/СБП; с баланса начисляет сам мини-апп)"""
+    for oid, bid, uid, cut in B.db_query("SELECT id, pb_id, user_id, COALESCE(pb_cut, 0) FROM orders WHERE pb_id IS NOT NULL AND COALESCE(pb_credited, 0) = 0 "
+                                         "AND status = 'paid' AND delivery_status = 'ok'", fetchall=True) or []:
+        credit(bid, uid, cut, f"o{oid}", f"заказ #{oid}")
+        B.db_query("UPDATE orders SET pb_credited = 1 WHERE id = ?", (oid,), commit=True)
+
+async def scheduler():
+    while True:
+        await asyncio.sleep(30)
+        try:
+            reconcile()
+        except Exception as e:
+            logging.error(f"partners scheduler: {e}")
+
+def touch_user(uid: int, bid: int):
+    now = int(time.time())
+    B.db_query("INSERT INTO user_bots (user_id, bot_id, first_at, last_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, bot_id) DO UPDATE SET last_at = excluded.last_at",
+               (uid, bid, now, now), commit=True)
+
+def stats(bid: int) -> dict:
+    users = B.db_query("SELECT COUNT(*) FROM user_bots WHERE bot_id = ?", (bid,), fetchone=True)[0]
+    o = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub + COALESCE(balance_part, 0)), 0) FROM orders WHERE pb_id = ? AND status = 'paid' AND delivery_status = 'ok'", (bid,), fetchone=True)
+    j = B.db_query("SELECT COUNT(*) FROM partner_ledger WHERE bot_id = ? AND kind = 'earn' AND ref LIKE 'j%'", (bid,), fetchone=True)[0]
+    return {"users": users, "orders": (o[0] or 0) + j, "turnover": round(o[1] or 0, 2)}
+
+
+# ---------------------------------------------------------------- оболочка партнерского бота
+
+class PbContext(BaseMiddleware):
+    """все обработчики партнерского бота работают в его контексте (B.CUR_PB): цены, подписка, адресат сообщений"""
+    async def __call__(self, handler, event, data):
+        pbot = data["bot"]
+        u = getattr(event, "from_user", None)
+        if u and B.block_reason(u.id) is not None:
+            return
+        tok = B.CUR_PB.set(pbot.id)
+        try:
+            if u:
+                touch_user(u.id, pbot.id)
+                B.sync_username(u.id, u.username, u.first_name)
+            return await handler(event, data)
+        finally:
+            B.CUR_PB.reset(tok)
+
+router.message.outer_middleware(PbContext())
+router.callback_query.outer_middleware(PbContext())
+
+def _row(bot) -> dict:
+    return B.pb_row(bot.id) or {}
+
+def _home_kb(bid: int, owner: bool, channel: str | None) -> KM:
+    rows = [[KB(text="⭐ купить звёзды", web_app=WebAppInfo(url=app_url(bid)))],
+            [KB(text="🎰 рулетка", web_app=WebAppInfo(url=app_url(bid, "roulette"))), KB(text="👤 профиль", web_app=WebAppInfo(url=app_url(bid, "profile")))],
+            [KB(text="🤝 рефералы", web_app=WebAppInfo(url=app_url(bid, "referrals")))]]
+    if channel:
+        rows.append([KB(text="📣 наш канал", url=f"https://t.me/{channel.lstrip('@')}")])
+    if owner:
+        rows.append([KB(text="⚙️ панель партнера", callback_data="pb_panel")])
+    return KM(inline_keyboard=rows)
+
+async def _home_text(r: dict) -> str:
+    unit = await B.get_unit_price() * B.pb_mult(r["id"])
+    welcome = html.escape(r.get("welcome") or "") or "звёзды telegram быстро и дешевле, чем в приложении. выдача за несколько секунд после оплаты."
+    return (f"<b>{html.escape(r.get('name') or 'магазин звёзд')}</b>\n\n{welcome}\n\n"
+            f"⭐ цена: от <b>{unit:.2f} ₽</b> за звезду · 50 ⭐ ≈ {unit * 50:.0f} ₽\n"
+            f"💳 оплата по СБП и картой РФ")
+
+async def show_home(target, bot):
+    r = _row(bot)
+    uid = target.from_user.id
+    text = await _home_text(r)
+    kb = _home_kb(bot.id, uid == r.get("owner_id"), r.get("channel"))
+    if isinstance(target, types.CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=kb)
+        except Exception:
+            await bot.send_message(uid, text, reply_markup=kb)
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=kb)
+
+@router.message(CommandStart())
+async def pb_start(message: types.Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    r = _row(bot)
+    uid = message.from_user.id
+    args = (message.text or "").split()
+    ref = None
+    if len(args) > 1 and args[1].startswith("ref_"):
+        try:
+            ref = int(args[1][4:])
+        except ValueError:
+            ref = None
+        if ref == uid:
+            ref = None
+    name = f"@{message.from_user.username}" if message.from_user.username else html.escape(message.from_user.first_name or "")
+    is_new, ref_db = B.register_user(uid, name, ref)
+    src = f"партнер @{r.get('username')}" + (" · реферал" if ref_db else "")
+    B.track(uid, "start", src)
+    if is_new:
+        B.db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, uid), commit=True)
+        if ref_db:
+            try:
+                await bot.send_message(ref_db, f"🤝 по вашей ссылке пришёл новый пользователь: {html.escape(name)}")
+            except Exception:
+                pass
+    await show_home(message, bot)
+
+@router.callback_query(F.data == "pb_panel")
+async def pb_panel_cb(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    await state.clear()
+    await show_panel(callback, bot)
+
+@router.message(Command("panel"))
+async def pb_panel_cmd(message: types.Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    await show_panel(message, bot)
+
+def _panel_kb() -> KM:
+    return KM(inline_keyboard=[
+        [KB(text="💸 вывести", callback_data="pb_payout")],
+        [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
+        [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
+        [KB(text="‹ в меню", callback_data="start_menu")]])
+
+async def show_panel(target, bot: Bot):
+    r = _row(bot)
+    uid = target.from_user.id
+    if uid != r.get("owner_id"):
+        if isinstance(target, types.CallbackQuery):
+            return await target.answer("панель — только для владельца бота", show_alert=True)
+        return await show_home(target, bot)
+    b, st = balance(bot.id), stats(bot.id)
+    text = (f"<b>панель партнера · @{html.escape(r['username'] or '')}</b>\n\n"
+            f"наценка: <b>{r['markup']:g}%</b> сверху цены grace — это ваш заработок с каждой покупки\n"
+            f"канал для подписки: {html.escape(r['channel']) if r['channel'] else 'не задан (подписка не нужна)'}\n\n"
+            f"пользователей: <b>{st['users']}</b> · покупок: <b>{st['orders']}</b>\n"
+            f"заработано всего: <b>{b['earn']:.2f} ₽</b>\n"
+            f"выплачено: {b['paid']:.2f} ₽" + (f" · в обработке: {b['pending']:.2f} ₽" if b["pending"] else "") + "\n"
+            f"доступно к выводу: <b>{b['avail']:.2f} ₽</b> (от {PB_MIN_PAYOUT} ₽, по СБП)\n\n"
+            f"звёзды выдаёт grace, оплата — через нашу кассу. вы приводите людей и зарабатываете на наценке.")
+    if isinstance(target, types.CallbackQuery):
+        try:
+            await target.message.edit_text(text, reply_markup=_panel_kb())
+        except Exception:
+            await bot.send_message(uid, text, reply_markup=_panel_kb())
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=_panel_kb())
+
+def _owner(callback_or_msg, bot) -> bool:
+    return callback_or_msg.from_user.id == (_row(bot).get("owner_id"))
+
+_PROMPTS = {
+    "pb_set_markup": (PbStates.markup, f"пришлите наценку в процентах от 0 до {PB_MAX_MARKUP} (например 7). она добавляется к цене grace — это ваш заработок."),
+    "pb_set_channel": (PbStates.channel, "пришлите @username вашего канала — без подписки на него рулетка и покупки будут закрыты.\n"
+                                          "сначала добавьте этого бота в канал администратором. «-» — убрать проверку подписки."),
+    "pb_set_name": (PbStates.name, "пришлите название магазина (2–32 символа) — его увидят в боте и мини-аппе."),
+    "pb_set_welcome": (PbStates.welcome, "пришлите текст приветствия (до 500 символов). «-» — вернуть стандартный."),
+}
+
+@router.callback_query(F.data.in_(set(_PROMPTS)))
+async def pb_ask(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца", show_alert=True)
+    st, text = _PROMPTS[callback.data]
+    await state.set_state(st)
+    await callback.message.answer(text, reply_markup=KM(inline_keyboard=[[KB(text="отмена", callback_data="pb_panel")]]))
+    await callback.answer()
+
+@router.message(PbStates.markup)
+async def pb_markup(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    try:
+        v = float((message.text or "").replace(",", ".").replace("%", "").strip())
+    except ValueError:
+        return await message.answer(f"нужно число от 0 до {PB_MAX_MARKUP}")
+    if not 0 <= v <= PB_MAX_MARKUP:
+        return await message.answer(f"нужно число от 0 до {PB_MAX_MARKUP}")
+    B.db_query("UPDATE partner_bots SET markup = ? WHERE id = ?", (round(v, 1), bot.id), commit=True)
+    await state.clear()
+    await message.answer(f"готово: наценка {v:g}%")
+    await show_panel(message, bot)
+
+@router.message(PbStates.channel)
+async def pb_channel(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").strip()
+    if t == "-":
+        B.db_query("UPDATE partner_bots SET channel = NULL WHERE id = ?", (bot.id,), commit=True)
+        await state.clear()
+        await message.answer("проверка подписки выключена")
+        return await show_panel(message, bot)
+    m = re.match(r"^(?:https?://t\.me/|@)?([A-Za-z][A-Za-z0-9_]{4,31})$", t)
+    if not m:
+        return await message.answer("пришлите @username канала, например @my_channel")
+    ch = "@" + m.group(1)
+    try:
+        me = await bot.get_chat_member(chat_id=ch, user_id=bot.id)
+        if me.status not in ("administrator", "creator"):
+            raise ValueError("not admin")
+    except Exception:
+        return await message.answer(f"бот не администратор в {html.escape(ch)} — добавьте его в канал администратором и пришлите снова")
+    B.db_query("UPDATE partner_bots SET channel = ? WHERE id = ?", (ch, bot.id), commit=True)
+    await state.clear()
+    await message.answer(f"готово: подписка на {html.escape(ch)}")
+    await show_panel(message, bot)
+
+@router.message(PbStates.name)
+async def pb_name(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").strip()
+    if not 2 <= len(t) <= 32:
+        return await message.answer("от 2 до 32 символов")
+    B.db_query("UPDATE partner_bots SET name = ? WHERE id = ?", (t, bot.id), commit=True)
+    await state.clear()
+    await message.answer("готово")
+    await show_panel(message, bot)
+
+@router.message(PbStates.welcome)
+async def pb_welcome(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").strip()
+    if t != "-" and not 1 <= len(t) <= 500:
+        return await message.answer("до 500 символов")
+    B.db_query("UPDATE partner_bots SET welcome = ? WHERE id = ?", (None if t == "-" else t, bot.id), commit=True)
+    await state.clear()
+    await message.answer("готово")
+    await show_panel(message, bot)
+
+@router.callback_query(F.data == "pb_payout")
+async def pb_payout(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца", show_alert=True)
+    b = balance(bot.id)
+    if b["avail"] < PB_MIN_PAYOUT:
+        return await callback.answer(f"доступно {b['avail']:.2f} ₽ — вывод от {PB_MIN_PAYOUT} ₽", show_alert=True)
+    await state.set_state(PbStates.payout)
+    await callback.message.answer(f"выведем <b>{b['avail']:.2f} ₽</b> по СБП.\nпришлите номер телефона и банк, например: <code>+79991234567 т-банк</code>",
+                                  reply_markup=KM(inline_keyboard=[[KB(text="отмена", callback_data="pb_panel")]]))
+    await callback.answer()
+
+@router.message(PbStates.payout)
+async def pb_payout_details(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").strip()
+    if not re.search(r"(\+7|8)\s*\(?\d{3}", t) or len(t) > 120:
+        return await message.answer("пришлите номер телефона (+7…) и банк одной строкой")
+    b = balance(bot.id)
+    if b["avail"] < PB_MIN_PAYOUT:
+        await state.clear()
+        return await message.answer(f"доступно {b['avail']:.2f} ₽ — вывод от {PB_MIN_PAYOUT} ₽")
+    r = _row(bot)
+    pid = B.db_insert("INSERT INTO partner_payouts (bot_id, owner_id, amount, details, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+                      (bot.id, message.from_user.id, b["avail"], t, int(time.time())))
+    await state.clear()
+    await message.answer(f"заявка #{pid} на {b['avail']:.2f} ₽ принята — переведём в течение 1–2 дней и напишем сюда.")
+    kb = KM(inline_keyboard=[[KB(text="✅ выплачено", callback_data=f"pbp_ok_{pid}"), KB(text="✖️ отклонить", callback_data=f"pbp_no_{pid}")]])
+    text = B.with_usernames(f"💸 <b>заявка на вывод партнеру #{pid}</b>\n\nбот: @{html.escape(r.get('username') or '')}\nвладелец: {message.from_user.id}\n"
+                            f"сумма: <b>{b['avail']:.2f} ₽</b>\nреквизиты: <code>{html.escape(t)}</code>\n\n@cakewatch переведите по СБП и нажмите «выплачено»")
+    try:
+        await B._main_bot.send_message(B.LOG_GROUP_ID, text, message_thread_id=B.TOPIC_MAIN, reply_markup=kb)
+    except Exception as e:
+        logging.error(f"partners: заявка на вывод не ушла в инфо: {e}")
+
+@router.callback_query()
+async def pb_any_cb(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    await state.clear()
+    await show_home(callback, bot)
+
+@router.message()
+async def pb_any_msg(message: types.Message, state: FSMContext, bot: Bot):
+    await show_home(message, bot)
+
+
+# ---------------------------------------------------------------- решение по выплате (кнопки в инфо, основной бот)
+
+async def payout_decide(callback: types.CallbackQuery):
+    if callback.from_user.id not in B.ADMIN_IDS:
+        return await callback.answer("только владелец", show_alert=True)
+    _, act, pid = callback.data.split("_")
+    row = B.db_query("SELECT id, bot_id, owner_id, amount, status FROM partner_payouts WHERE id = ?", (int(pid),), fetchone=True)
+    if not row or row[4] != "pending":
+        return await callback.answer("заявка уже обработана", show_alert=True)
+    st = "paid" if act == "ok" else "rejected"
+    B.db_query("UPDATE partner_payouts SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?", (st, int(time.time()), callback.from_user.id, row[0]), commit=True)
+    try:
+        await callback.message.edit_text((callback.message.html_text or "") + ("\n\n✅ выплачено" if st == "paid" else "\n\n✖️ отклонено, сумма вернулась партнеру"))
+    except Exception:
+        pass
+    pbot = B._pb_bots.get(row[1])
+    if pbot:
+        try:
+            await pbot.send_message(row[2], f"✅ выплата по заявке #{row[0]} — {row[3]:.2f} ₽ отправлена по СБП" if st == "paid"
+                                    else f"заявка #{row[0]} отклонена — {row[3]:.2f} ₽ снова доступны к выводу. если есть вопросы — напишите в поддержку grace")
+        except Exception:
+            pass
+    await callback.answer("готово")
+
+
+def setup(bot_module):
+    global B
+    B = bot_module

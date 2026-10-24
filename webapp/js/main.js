@@ -91,7 +91,7 @@ const TabBar = {
     Spring.onFrame = x => { if (this.drag && this.drag.moved) this.mark(this.near(x)); };
   },
   build(group, force) {
-    const set = TABSETS[group].filter(t => (t[3] !== 'admin' || (G.me && G.me.is_admin)) && (group !== 'admin' || ((!t[4] || can(t[4])) && (t[5] !== 'nostats' || !can('stats')))));
+    const set = TABSETS[group].filter(t => !(G.pb && t[0] === 'Plus') && (t[3] !== 'admin' || (G.me && G.me.is_admin)) && (group !== 'admin' || ((!t[4] || can(t[4])) && (t[5] !== 'nostats' || !can('stats')))));
     if (!force && this.group === group && this.items.length === set.length) return;
     this.group = group; this.items = set;
     // только иконки: ширина вкладки зависит от их числа и ширины экрана (отступы 16 px по краям, рамка 8 px)
@@ -491,12 +491,15 @@ const App = {
       await applyThemeCss();
       const meP = api('/me').then(m => {
         G.me = m;
+        if (m && m.brand) { G.brand = m.brand.name; try { document.title = m.brand.name; } catch (e) { } }
         if (m && m.theme && m.theme !== G.theme) setTheme(m.theme);   // тема поменялась на другом устройстве или кончился grace plus
       }).catch(() => { G.me = null; });
       // кнопки бота открывают мини-апп сразу на нужной странице: ?page=roulette|profile|referrals (или start_param)
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
-      const pg = new URLSearchParams(location.search).get('page') || sp;
+      let pg = new URLSearchParams(location.search).get('page') || sp;
+      if (G.pb && pg === 'plus') pg = '';
       const first = { roulette: 'Roulette', plus: 'Plus', profile: 'Profile', referrals: 'Referrals', support: 'Support', puzzle: 'Puzzle', ttt: 'Ttt' }[pg] || 'Main';
+      if (G.pb) await meP;   // партнерский бот: название бренда нужно до разбора шаблонов (статичный текст приводится при загрузке)
       const firstP = this.go(first, {});
       if (first === 'Roulette' || first === 'Puzzle' || first === 'Ttt') { this.stack = [{ name: 'Main', params: {} }, { name: first, params: {} }]; this.syncBack(); }   // рулетка — не вкладка: сверху кнопка «назад» на главную
       await meP;
@@ -546,6 +549,7 @@ function siteOfferDecline() {
   try { if (TG && TG.CloudStorage && TG.isVersionAtLeast && TG.isVersionAtLeast('6.9')) TG.CloudStorage.setItem(SITE_OFFER_KEY, now); } catch (e) { }
 }
 async function offerSite(page) {
+  if (G.pb) return;   // партнерский бот: сайт grace не предлагаем
   const site = G.me && G.me.site_url;
   if (!IN_TG || !site || !TG || DESKTOP_PF.indexOf(TG.platform) < 0) return;
   if (page === 'puzzle' || page === 'ttt') return;   // событие идет здесь и сейчас — не уводим на сайт (там игр нет)

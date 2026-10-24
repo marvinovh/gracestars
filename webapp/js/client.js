@@ -33,7 +33,8 @@ class MainScreen extends Screen {
     const packs = d.packs.map((pk, i) => {
       const n = pk.n, on = !prem && !useCustom && st.sel === n;
       const hasOld = !!pk.old;   // на пакет действует скидка (в т.ч. «от 300 ★»): сверху цена со скидкой, под ней зачёркнутая без скидки
-      return { label: F.money(n), price: F.money(pk.price), hasOld, noOld: !hasOld, old: hasOld ? F.money(pk.old) : '', stars: sizes[n] || [18], hit: n === (d.hit || 500), delay: (-i * 0.7) + 's',
+      return {
+      label: F.money(n), price: F.money(pk.price), hasOld, noOld: !hasOld, old: hasOld ? F.money(pk.old) : '', stars: sizes[n] || [18], hit: n === (d.hit || 500), delay: (-i * 0.7) + 's',
         border: on ? SEL.border : 'rgba(255,255,255,0.07)', bg: on ? SEL.bg : '#141217', shadow: on ? SEL.shadow : 'none',
         priceColor: on ? '#FFC46B' : '#9A949E', pick() { UI.haptic('select'); self.setState({ sel: n, custom: '', prem: null }); } };
     });
@@ -49,6 +50,7 @@ class MainScreen extends Screen {
     const u = st.username.replace(/^@/, '');
     const total = prem ? (PP[prem] || 0) : priceOf(stars);
     return {
+      isPb: !!G.pb, noPb: !G.pb, brandName: G.brand || '',
       g1: '#FF8C27', g2: '#FCB825', isAdmin: G.me && G.me.is_admin,
       rangeText: 'от ' + F.int(d.min) + ' до ' + F.int(d.max),
       packs, custom: st.custom,
@@ -492,8 +494,9 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
+      showPartner: !d.pb, toPartner() { UI.haptic('medium'); UI.open('https://t.me/' + ((G.me && G.me.bot_username) || 'gracestars_bot') + '?start=partner'); },
       plusBoost: !!d.plus_boost, plusTeaser: !d.plus && (d.plus_first > d.base_first || d.plus_next > d.base_next), baseFirst: F.num(d.base_first), baseNext: F.num(d.base_next), plusFirst: F.num(d.plus_first), plusNext: F.num(d.plus_next),
-      plus: !!d.plus, noPlus: !d.plus, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
+      plus: !!d.plus, noPlus: !d.plus && !d.pb, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
       slugOpenText: d.slug ? 'Изменить имя в ссылке' : 'Своё имя в ссылке',
       openSlug() { self.setState({ edit: true }); self.later(60, () => { const el = document.querySelector('[data-slug-input]'); if (el) { el.value = d.slug || ''; el.focus(); } }); },
       closeSlug() { self.setState({ edit: false }); }, slugPrefix: d.slug_prefix, slugPh: d.slug || 'ваше_имя', slugExample: d.slug_prefix + 'vasya',

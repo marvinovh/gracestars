@@ -31,6 +31,10 @@ if (IN_TG && !TG) {   // скрипт telegram не загрузился — м�
     openLink: u => window.open(u, '_blank'), openTelegramLink: u => window.open(u, '_blank'), onEvent: noop };
 }
 const G = { me: null, session: null, cache: {} };
+/* партнерский бот: мини-апп открыт из бота партнера (?pb=<id бота>) — запросы с X-Pb, его название вместо grace, без grace plus */
+G.pb = (() => { try { const v = new URLSearchParams(location.search).get('pb'); return v && /^\d{5,15}$/.test(v) ? v : null; } catch (e) { return null; } })();
+G.brand = null;
+function brandText(s) { return G.brand && typeof s === 'string' ? s.replace(/grace(?!\s*plus)(\s+stars)?/gi, G.brand) : s; }
 
 /* темы мини-аппа (grace plus): фирменные оранжевые цвета подменяются в тексте шаблонов, в подставленных стилях и в style.css.
    без css-фильтров: hue-rotate на всём приложении ломает «стекло» меню (backdrop-filter) и тормозит на слабых телефонах */
@@ -143,7 +147,7 @@ function lcTok(t) {
   if (core !== 'ID' && /^[A-Z][A-Z0-9_-]+$/.test(core)) return t;
   return t.toLowerCase();
 }
-function lc(s) { return s && /[A-ZА-ЯЁ]/.test(s) ? String(s).replace(/\S+/g, lcTok) : s; }
+function lc(s) { s = brandText(s); return s && /[A-ZА-ЯЁ]/.test(s) ? String(s).replace(/\S+/g, lcTok) : s; }
 function lcStatic(s) { return s.indexOf('{{') < 0 ? lc(s) : s.split(/(\{\{[^}]*\}\})/).map((p, i) => i % 2 ? p : lc(p)).join(''); }
 const LC_ATTRS = ['placeholder', 'aria-label', 'title', 'alt'];
 function lcTree(node) {
@@ -163,6 +167,7 @@ async function api(path, opts) {
     headers['X-Init-Data'] = INIT_DATA;
     const pf = TG && TG.platform;   // ios / android / tdesktop / macos / weba… — сервер считает устройства (статистика в воронке)
     if (pf) headers['X-Tg-Platform'] = pf;
+    if (G.pb) headers['X-Pb'] = G.pb;
   } else if (G.session) headers['X-Session'] = G.session;
   let res;
   try {
