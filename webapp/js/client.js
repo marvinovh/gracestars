@@ -50,7 +50,7 @@ class MainScreen extends Screen {
     const u = st.username.replace(/^@/, '');
     const total = prem ? (PP[prem] || 0) : priceOf(stars);
     return {
-      isPb: !!G.pb, noPb: !G.pb, brandName: G.brand || '',
+      isPb: !!G.pb, noPb: !G.pb, brandName: G.brand || '', showRoulette: d.roulette !== false,
       g1: '#FF8C27', g2: '#FCB825', isAdmin: G.me && G.me.is_admin,
       rangeText: 'от ' + F.int(d.min) + ' до ' + F.int(d.max),
       packs, custom: st.custom,
@@ -441,6 +441,7 @@ class ProfileScreen extends Screen {
       }),
       achDone: (d.achievements || []).filter(a => a.claimed).length + ' / ' + (d.achievements || []).length,
       stars: F.int(d.stars), spent: F.money0(d.spent), balance: F.money(d.balance),
+      noPb: !G.pb,
       isPlus: !!(d.plus && d.plus.active), plusUntil: d.plus && d.plus.active ? 'до ' + F.date(d.plus.until) : '',
       hasSaved: !!(d.saved && d.saved.total >= 1), savedTotal: d.saved ? F.money0(d.saved.total) : '', savedDisc: d.saved && d.saved.disc >= 1 ? F.money0(d.saved.disc) : '', savedMarket: d.saved && d.saved.market >= 1 ? F.money0(d.saved.market) : '',
       streakText: streak + ' ' + F.plural(streak, 'день', 'дня', 'дней') + ' подряд', bars,

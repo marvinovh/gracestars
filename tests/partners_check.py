@@ -137,6 +137,51 @@ async def main():
         headers = {"X-Init-Data": init}
     check("initData партнера не пускает в основной мини-апп", webapp_api.auth(Req2())[0] is None)
 
+async def main2():
+    print("=== уведомления без контекста — через «домашний» бот")
+    B.set_pb_home(777001, PB)
+    SENT.clear()
+    await B.bot.send_message(777001, "рулетка снова доступна! крутите в grace")
+    check("планировщик → партнерский бот", SENT and SENT[-1][0] == PB, SENT[-1:] )
+    check("«grace» в тексте заменено названием", SENT and "grace" not in (SENT[-1][3] or "").lower())
+    B.set_pb_home(777001, None)
+    await B.bot.send_message(777001, "x")
+    check("после действий в grace — снова основной", SENT[-1][0] == B._main_bot.id)
+
+    print("=== продажа в партнерском боте помечается")
+    tok = B.CUR_PB.set(PB)
+    B.db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient) VALUES (?, ?, ?, ?, ?)", (777001, 70.0, 50, int(time.time()), "@pb_tester"), commit=True)
+    B.CUR_PB.reset(tok)
+    B.db_query("INSERT INTO transactions (user_id, amount_rub, stars, created_at, recipient) VALUES (?, ?, ?, ?, ?)", (777001, 69.0, 50, int(time.time()), "@pb_tester"), commit=True)
+    r = B.db_query("SELECT pb_id FROM transactions WHERE user_id = 777001 ORDER BY id", fetchall=True)
+    check("в контексте партнера — pb_id, вне — пусто", [x[0] for x in r][-2:] == [PB, None], r)
+
+    print("=== копилка недели партнера")
+    check("выключена по умолчанию", B.team_status(777001, PB) is None)
+    B.db_query("UPDATE partner_bots SET team_on = 1, team_goal = 40 WHERE id = ?", (PB,), commit=True)
+    t = B.team_status(777001, PB)
+    check("своя цель и прогресс только его покупок", t and t["target"] == 40 and t["progress"] >= 50 and t["mine"] == 50, t)
+    tg = B.team_status(777001)
+    check("в grace — без покупок партнера", tg["mine"] == 69 // 69 * 50 if tg else False, tg)
+
+    print("=== отдельный кошелек партнерского бота")
+    g0 = B.get_user(OWNER)[2]
+    tok = B.CUR_PB.set(PB)
+    check("в боте партнера баланс grace не виден", B.get_user(OWNER)[2] == 0)
+    B.balance_change(OWNER, 25, "admin", "тест")
+    pbv = B.get_user(OWNER)[2]
+    B.CUR_PB.reset(tok)
+    check("начисление в боте партнера — в его кошелек", pbv == 25 and B.pb_balance(OWNER, PB) == 25)
+    check("баланс grace не изменился", B.get_user(OWNER)[2] == g0)
+    check("сверка журнала grace не сломалась", OWNER not in B.balance_drift())
+
+    print("=== админка")
+    info = partners.admin_info(OWNER)
+    mine = [b for b in info if b["id"] == PB]
+    check("бот в карточке владельца", mine and mine[0]["orders"] >= 1, mine)
+    check("владелец в фильтре партнеров", OWNER in partners.owners())
+
 asyncio.run(main())
+asyncio.run(main2())
 print(f"\n=== ИТОГО партнеры: провалов {fails}")
 sys.exit(1 if fails else 0)

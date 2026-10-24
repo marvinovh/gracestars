@@ -136,6 +136,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 </div>
 <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
 <button type="button" style="grid-column: 1 / -1; min-height: 44px; padding: 6px 12px; border-radius: 14px; border: 0; background: {{insBg}}; color: {{insFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showIns}}">{{insText}}</button>
+<template data-if="hasPb"><button type="button" style="grid-column: 1 / -1; min-height: 44px; padding: 6px 12px; border-radius: 14px; border: 0; background: rgba(255,140,39,0.16); color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showPb}}">{{pbText}}</button></template>
 <button type="button" style="grid-column: 1 / -1; min-height: 44px; padding: 6px 12px; border-radius: 14px; border: 0; background: {{riskBg}}; color: {{riskFg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showRisk}}">{{riskText}}</button>
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showOrders}}">Заказы</button>
 <button type="button" style="height: 44px; border-radius: 14px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer" onClick="{{showRefs}}">Рефералы</button>

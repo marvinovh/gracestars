@@ -271,7 +271,7 @@ class DeskClients extends Screen {
       roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
       ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · заработал ' + F.money0(u.refs_income) + ' ₽' : '0',
       refsBuy: (u.refs_buyers || 0) + ' · оборот ' + F.money0(u.refs_rev) + ' ₽', earned30: F.money0(u.refs_earned30) + ' ₽' } : {};
-    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда']];
+    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
     return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
       headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),

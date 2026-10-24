@@ -48,7 +48,8 @@ const THEMES = {
   ice: ['#1E90FF', '#4FE3E8', '#45ACFF', '#9AD9FF', '#6CC6FF', '#3399FF', '#BDEFFF', '#00131F',
     '30,144,255', '69,172,255', '180,230,255', '140,205,255', '190,232,255', '60,160,255', '225,245,255', '100,190,255', '170,222,255', '160,215,255', '165,218,255', '80,175,255', '0,19,31'],
 };
-G.theme = (() => { try { const t = localStorage.getItem('grace_theme'); return THEMES[t] ? t : 'classic'; } catch (e) { return 'classic'; } })();
+const THEME_KEY = 'grace_theme' + (/[?&]pb=(\d+)/.exec(location.search) ? '_' + /[?&]pb=(\d+)/.exec(location.search)[1] : '');   // у партнерского бота своя тема
+G.theme = (() => { try { const t = localStorage.getItem(THEME_KEY); return THEMES[t] ? t : 'classic'; } catch (e) { return 'classic'; } })();
 const THEME_RX = new RegExp('(' + THEME_KEYS.filter(k => k[0] === '#').join('|') + ')\\b|rgba\\(\\s*(' + THEME_KEYS.filter(k => k[0] !== '#').map(k => k.split(',').join('\\s*,\\s*')).join('|') + ')\\s*,', 'gi');
 function themed(txt) {
   const pal = THEMES[G.theme];
@@ -60,7 +61,7 @@ function themed(txt) {
 }
 function setTheme(t) {   // запомнить и перезагрузить: шаблоны уже разобраны со старыми цветами
   t = THEMES[t] ? t : 'classic';
-  try { localStorage.setItem('grace_theme', t); if (localStorage.getItem('grace_theme') !== t) return; } catch (e) { return; }   // не сохранилось — без перезагрузки (иначе по кругу)
+  try { localStorage.setItem(THEME_KEY, t); if (localStorage.getItem(THEME_KEY) !== t) return; } catch (e) { return; }   // не сохранилось — без перезагрузки (иначе по кругу)
   location.reload();
 }
 async function applyThemeCss() {   // style.css тоже перекрашиваем: меню, шторки, ползунки

@@ -309,7 +309,7 @@ class AdminClients extends Screen {
   }
   renderVals() {
     const self = this, st = this.state, d = this.d, isRefs = st.f === 'refs';
-    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда']];
+    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
     return Object.assign({
       totalText: F.int(d.total) + ' всего' + (String(st.q).trim() || st.f !== 'all' ? ' · найдено ' + F.int(d.found) : ''),
       chips: F_.map(([k, l]) => {
@@ -436,6 +436,33 @@ function showUserInsights(u) {
   h += g.free.map(x => row('Начислено на баланс · ' + F.esc(x.name), '+' + F.money(x.sum) + ' ₽ (' + x.n + ')', '#4CE06A')).join('');
   UI.sheet({ title: 'Аналитика · ' + u.name, html: h + '</div>' });
 }
+/* партнерские боты клиента: оборот, заработок партнера, наш доход, настройки */
+function showUserPartners(u) {
+  const list = u.partner_bots || []; if (!list.length) return;
+  const row = (a, b, c) => `<div style="display:flex;align-items:baseline;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0;color:#9A949E">${a}</span><b style="text-align:right;color:${c || '#FFFFFF'}">${b}</b></div>`;
+  let h = '';
+  for (const b of list) {
+    h += `<div style="font-size:16px;font-weight:700;margin:14px 0 4px"><a href="https://t.me/${F.esc(b.username)}" style="color:#FFC46B">@${F.esc(b.username)}</a> <span style="font-size:13px;color:${b.status === 'active' ? '#4CE06A' : '#FF8A84'}">${b.status === 'active' ? 'работает' : b.status === 'blocked' ? 'заблокирован' : 'выключен (токен отозван)'}</span></div>`;
+    h += row('Название', F.esc(b.name || '—')) + row('Подключён', F.date(b.created)) + row('Наценка партнёра', F.num(b.markup) + '%');
+    h += row('Пользователей', F.int(b.users) + ' · новых через бота ' + F.int(b.regs)) + row('Покупателей', F.int(b.buyers));
+    h += row('Покупок · оборот', F.int(b.orders) + ' · ' + F.money0(b.turnover) + ' ₽') + row('За 30 дней', F.int(b.orders30) + ' · ' + F.money0(b.turnover30) + ' ₽');
+    h += row('Заработал партнёр', F.money(b.partner_earn) + ' ₽', '#FFC46B') + row('Выплачено · в заявках', F.money(b.paid) + ' · ' + F.money(b.pending) + ' ₽') + row('Доступно к выводу', F.money(b.avail) + ' ₽');
+    h += row('Наш доход с бота', (b.our_profit >= 0 ? '+' : '') + F.money(b.our_profit) + ' ₽', b.our_profit >= 0 ? '#4CE06A' : '#FF8A84');
+    h += row('Рулетка · копилка', (b.roulette ? 'вкл' : 'выкл') + ' · ' + (b.team ? 'вкл' : 'выкл')) + row('Канал', b.channel ? F.esc(b.channel) : 'не задан');
+    if (can('danger')) h += `<button type="button" data-pbblock="${b.id}" data-on="${b.status === 'blocked' ? 0 : 1}" style="margin-top:10px;width:100%;height:44px;border:0;border-radius:14px;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;background:${b.status === 'blocked' ? 'rgba(50,215,75,0.14)' : 'rgba(255,105,97,0.14)'};color:${b.status === 'blocked' ? '#4CE06A' : '#FF8A84'}">${b.status === 'blocked' ? 'Разблокировать бота' : 'Заблокировать бота'}</button>`;
+  }
+  h += '<div style="font-size:12px;color:#6F6A73;margin-top:10px;line-height:1.4">наш доход = оборот − себестоимость звёзд − заработок партнёра (без рефбонусов и комиссии платёжки, как в карточке заказа)</div>';
+  UI.sheet({ title: 'Партнёрские боты · ' + u.name, html: h });
+  setTimeout(() => document.querySelectorAll('[data-pbblock]').forEach(btn => btn.onclick = async () => {
+    const on = btn.dataset.on === '1';
+    if (!(await UI.confirm(on ? 'заблокировать бота? он перестанет отвечать и продавать' : 'разблокировать бота?'))) return;
+    if (await userAction(u.id, 'pb_block', { bot: btn.dataset.pbblock, on }, on ? 'бот заблокирован' : 'бот разблокирован')) {
+      const b = (u.partner_bots || []).find(x => String(x.id) === btn.dataset.pbblock); if (b) b.status = on ? 'blocked' : 'active';
+      btn.dataset.on = on ? '0' : '1'; btn.textContent = on ? 'разблокировать бота' : 'заблокировать бота';
+      btn.style.background = on ? 'rgba(50,215,75,0.14)' : 'rgba(255,105,97,0.14)'; btn.style.color = on ? '#4CE06A' : '#FF8A84';
+    }
+  }), 60);
+}
 function userCardActions(self, u, reload) {
   const rk = u.risk || { level: 'none', score: 0, holds: [], reasons: [] };
   return {
@@ -444,6 +471,9 @@ function userCardActions(self, u, reload) {
     riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
     showRisk() { showUserRisk(u, reload); },
     showIns() { showUserInsights(u); },
+    hasPb: !!(u.partner_bots && u.partner_bots.length), showPb() { showUserPartners(u); },
+    pbText: (() => { const l = u.partner_bots || []; if (!l.length) return ''; const e = l.reduce((a, b) => a + b.partner_earn, 0), t = l.reduce((a, b) => a + b.turnover, 0);
+      return 'Партнёрские боты (' + l.length + ') · оборот ' + F.money0(t) + ' ₽ · партнёру ' + F.money0(e) + ' ₽'; })(),
     plusBtn: 'Grace Plus: ' + (u.plus && u.plus.active ? 'до ' + F.date(u.plus.until) + (u.plus.auto ? ' · автопродление' : '') : 'нет'),
     async grantPlus() {
       const v = await UI.sheet({ title: 'Grace Plus для ' + u.name, text: (u.plus && u.plus.active ? 'Сейчас активен до ' + F.date(u.plus.until) + '. ' : 'Сейчас не активен. ') + 'Сколько дней подарить (добавится к текущему сроку)? 0 — снять подписку.', fields: [{ label: 'Дней', numeric: true, ph: 'например, 30' }], action: 'Применить' });

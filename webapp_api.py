@@ -280,11 +280,14 @@ def need_user(handler):
             name = f"@{u['username']}" if u.get("username") else html.escape(u.get("first_name") or "")
             B.register_user(int(u["id"]), name, None)
             src = f"партнер @{(B.pb_row(pb) or {}).get('username')}" if pb else "мини-апп"
-            B.db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, int(u["id"])), commit=True)
+            B.db_query("UPDATE users SET source = ?, reg_pb = ? WHERE user_id = ?", (src, pb, int(u["id"])), commit=True)
             B.track(int(u["id"]), "start", src, via="miniapp")
         if not pb:
+            if B._pb_bots and request.headers.get("X-Init-Data"):
+                B.set_pb_home(int(u["id"]), None)   # открыл мини-апп grace
             return await handler(request)
         partners.touch_user(int(u["id"]), pb)
+        B.set_pb_home(int(u["id"]), pb)
         tok = B.CUR_PB.set(pb)   # партнерский бот: цена с его наценкой, подписка на его канал, сообщения — от его бота
         try:
             return await handler(request)
@@ -523,7 +526,7 @@ async def stars_price(uid: int, amount: int):
 
 def _brand(request):
     r = B.pb_row(request.get("pb")) if request.get("pb") else None
-    return {"pb": r["id"], "name": r["name"] or r["username"], "bot": r["username"]} if r else None
+    return {"pb": r["id"], "name": r["name"] or r["username"], "bot": r["username"], "roulette": bool(r["roulette_on"])} if r else None
 
 async def me(request):
     u, adm = request["user"], request["admin"]
@@ -531,7 +534,7 @@ async def me(request):
     role = B.role_of(uid_of(request)) if adm else None
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
               perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME,
-              site_url=SITE_URL, theme=B.user_theme(uid_of(request)) if not request.get("pb") else "classic", plus=B.is_plus(uid_of(request)),
+              site_url=SITE_URL, theme=B.user_theme(uid_of(request)) if not request.get("pb") else ((B.pb_row(request["pb"]) or {}).get("theme") or "classic"), plus=B.is_plus(uid_of(request)),
               brand=_brand(request))
 
 _hit_cache = {"ts": 0.0, "n": 500}
@@ -630,7 +633,7 @@ async def shop(request):
     ppct, psrc = B.personal_discount_info(uid)
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
-    return ok(plus=B.is_plus(uid), best_time=B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    return ok(roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -1241,10 +1244,21 @@ async def profile(request):
     uid = uid_of(request)
     u = request["user"]
     row = q1("SELECT stars_bought, total_spent, balance FROM users WHERE user_id = ?", (uid,))
-    spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ?", (uid,))
+    pb = request.get("pb")
+    if pb and row:   # баланс — кошелек этого партнерского бота
+        row = (row[0], row[1], B.pb_balance(uid, pb))
+    if pb:   # профиль в партнерском боте — только его покупки (владелец, 24.10.2026)
+        spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ? AND pb_id = ?", (uid, pb))
+        ok_o = {r[0] for r in qa("SELECT id FROM orders WHERE user_id = ? AND pb_id = ?", (uid, pb))}
+        ok_t = {r[0] for r in qa("SELECT id FROM transactions WHERE user_id = ? AND pb_id = ?", (uid, pb))}
+    else:
+        spent = q1("SELECT COALESCE(SUM(amount_rub), 0), COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ?", (uid,))
     own = f"@{u['username']}".lower() if u.get("username") else None
     items = []
-    for it in B.build_order_history(uid)[:20]:
+    hist = B.build_order_history(uid)
+    if pb:
+        hist = [it for it in hist if it["kind"] not in ("plus", "topup") and ((it.get("id") and it["id"] in ok_o) or (it.get("tid") and it["tid"] in ok_t))]
+    for it in hist[:20]:
         if it["kind"] == "topup":
             if it["status"].startswith("оплачено"):
                 items.append({"title": f"+{it['amount']:.0f} ₽ на баланс", "id": f"#{it['id']}", "sum": it["amount"], "when": _when(it["ts"]), "st": "done", "kind": "topup"})
@@ -1271,7 +1285,7 @@ async def profile(request):
     streak = B.current_streak(uid)
     ub = B.get_user(uid)
     al = B.get_price_alert(uid)
-    return ok(team=B.team_status(uid), plus={"active": B.is_plus(uid), "until": B.plus_until(uid)}, saved=await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
+    return ok(team=B.team_status(uid, pb), plus={"active": B.is_plus(uid) and not pb, "until": B.plus_until(uid)}, saved=None if pb else await saved_with_grace(uid), fast_buy=bool(ub and len(ub) > 11 and ub[11]), alert=al[0] if al else None, price_now=round(await B.effective_user_price(uid), 2),
               min_topup=B.MIN_TOPUP, max_topup=B.MAX_TOPUP, first_name=u.get("first_name") or "", username=u.get("username"), stars=int(spent[1] or 0), spent=float(spent[0] or 0),
               achievements=achievements_for(uid), balance=round(row[2], 2) if row else 0, streak=streak, spin_days=B.STREAK_SPIN_DAYS, disc_days=B.STREAK_DISCOUNT_DAYS,
               disc_pct=B.STREAK_DISCOUNT_PCT, orders=items, offer_url=B.OFFER_URL, policy_url=B.POLICY_URL)
@@ -1324,6 +1338,8 @@ async def topup(request):
         return err("не удалось создать счет — попробуйте позже")
     qc("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id, pay_method, via) VALUES (?, ?, ?, 0, '', 'topup', 'pending', ?, 0, ?, 0, 'bank_card', 'miniapp')",
        (payment.id, uid, amount, int(time.time()), uid))
+    if request.get("pb"):   # пополнение в партнерском боте — в его кошелек (зачисление идет в контексте бота заказа), доли партнера нет
+        qc("UPDATE orders SET pb_id = ?, pb_cut = 0 WHERE payment_id = ?", (request["pb"], payment.id))
     return ok(pay_url=payment.confirmation.confirmation_url, amount=amount)
 
 # ---------------------------------------------------------------- grace plus
@@ -1395,6 +1411,11 @@ async def referrals(request):
     one = await B.ref_star_cost(1000)   # цена звезды по себестоимости (на 1000 — чтобы комиссия сети почти не влияла)
     pbr = B.pb_row(request.get("pb")) if request.get("pb") else None
     if pbr:   # партнерский бот: своя ссылка на его бота, grace plus и своих имен в ссылке нет
+        pb = pbr["id"]   # рефералы — только те, кто пришел через этот бот
+        refs = qa("SELECT user_id, username, orders_count, stars_bought FROM users WHERE referrer_id = ? AND reg_pb = ? ORDER BY created_at DESC LIMIT 30", (uid, pb))
+        total = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ? AND reg_pb = ?", (uid, pb))[0]
+        buyers = q1("SELECT COUNT(*) FROM users WHERE referrer_id = ? AND reg_pb = ? AND orders_count > 0", (uid, pb))[0] or 0
+        earned = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ? AND referee_id IN (SELECT user_id FROM users WHERE reg_pb = ?)", (uid, pb))[0] or 0
         return ok(link=f"https://t.me/{pbr['username']}?start=ref_{uid}", slug=None, plus=False, slug_prefix="", pb=True,
                   wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
                   has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
@@ -1466,8 +1487,14 @@ async def roulette(request):
 
 _spinning: set = set()   # кто крутит прямо сейчас: параллельный запрос бонусного спина проскакивал мимо блока «пока действует скидка»
 
+def _roulette_off(request) -> bool:
+    r = B.pb_row(request.get("pb")) if request.get("pb") else None
+    return bool(r and not r["roulette_on"])
+
 async def roulette_spin(request):
     uid = uid_of(request)
+    if _roulette_off(request):
+        return err("рулетка в этом боте выключена")
     if uid in _spinning:
         return err("рулетка уже крутится — подождите пару секунд")
     _spinning.add(uid)
@@ -2176,6 +2203,7 @@ async def admin_clients(request):
         extra = dict(refs_n=len(full), refs_referred=sum(r["refs"] for r in full), refs_earned=sum(r["earned"] for r in full))
     else:
         rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
+        pown = partners.owners() if f == "partners" else set()
         out = []
         for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
             name = uname_of(un, uid)
@@ -2184,6 +2212,8 @@ async def admin_clients(request):
             if f == "top" and (oc or 0) < 1:
                 continue
             if f == "staff" and B.role_of(uid) is None:
+                continue
+            if f == "partners" and uid not in pown:
                 continue
             if qtext and qtext not in (name + str(uid)).lower():
                 continue
@@ -2371,7 +2401,8 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid))
+              plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid),
+              partner_bots=partners.admin_info(uid) if B.can(uid_of(request), "stats") else [])
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
@@ -2384,10 +2415,10 @@ async def admin_user_orders(request):
     return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
 
 USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage",
-                     "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles"}
+                     "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles", "pb_block": "danger"}
 USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка",
                       "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
-                      "delete": "удаление аккаунта", "role": "роль в сервисе"}
+                      "delete": "удаление аккаунта", "role": "роль в сервисе", "pb_block": "блокировка партнерского бота"}
 
 async def admin_user_action(request):
     uid = int(request.match_info["uid"]); action = request.match_info["action"]
@@ -2399,6 +2430,11 @@ async def admin_user_action(request):
     # сотрудников и владельцев защищаем: блокировать и удалять их может только тот, кто выдает роли; владельцев — никто
     if action in ("block", "delete") and B.role_of(uid) is not None and (uid in B.ADMIN_IDS or not B.can(admin, "roles")):
         return err("аккаунт сотрудника или владельца блокировать и удалять нельзя", 403)
+    if action == "pb_block":   # заблокировать / разблокировать партнерского бота этого клиента
+        try: bid = int(d.get("bot"))
+        except (TypeError, ValueError): return err("не указан бот")
+        e = await partners.set_blocked(bid, uid, bool(d.get("on")), admin)
+        return err(e) if e else ok(done=True)
     if action == "role":
         role = d.get("role") or None
         if uid in B.ADMIN_IDS or uid == admin:

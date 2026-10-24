@@ -136,6 +136,7 @@ CUR_PB: contextvars.ContextVar = contextvars.ContextVar("CUR_PB", default=None)
 _pb_bots: dict = {}   # id бота -> aiogram.Bot (заполняет partners.py)
 
 _TG_EMOJI_RX = re.compile(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", re.S)
+_BRAND_RX = re.compile(r"\bgrace(?!\s*plus)(?:\s+stars)?\b", re.I)
 
 def plain_emoji(text):
     """кастомные эмодзи — только у основного бота (у партнерских ботов их нет): оставляем обычный символ-заглушку"""
@@ -150,6 +151,8 @@ def _pb_markup(kb, pb: int):
         r2 = []
         for b in row:
             upd = {"icon_custom_emoji_id": None, "style": None}
+            if b.url and f"t.me/{BOT_USERNAME}" in b.url:
+                upd["url"] = b.url.replace(f"t.me/{BOT_USERNAME}", f"t.me/{(pb_row(pb) or {}).get('username') or BOT_USERNAME}")
             if b.web_app and b.web_app.url:
                 u = b.web_app.url
                 upd["web_app"] = WebAppInfo(url=u + ("&" if "?" in u else "?") + f"pb={pb}")
@@ -169,11 +172,14 @@ async def _pb_send(pbot, pb: int, name: str, a: tuple, kw: dict):
     elif name == "edit_message_caption":
         name = "edit_message_text"
         kw["text"] = kw.pop("caption", "") or "…"
+    r = pb_row(pb) or {}
+    brand = r.get("name") or r.get("username") or "магазин"
+    fix = lambda t: _BRAND_RX.sub(brand, plain_emoji(t)) if isinstance(t, str) else t   # «grace» в текстах — название партнера
     for k in ("text", "caption"):
         if k in kw:
-            kw[k] = plain_emoji(kw[k])
+            kw[k] = fix(kw[k])
     if name == "send_message" and len(a) > 1:
-        a[1] = plain_emoji(a[1])
+        a[1] = fix(a[1])
     if "reply_markup" in kw:
         kw["reply_markup"] = _pb_markup(kw["reply_markup"], pb)
     return await getattr(pbot, name)(*a, **kw)
@@ -182,17 +188,21 @@ class _RoutedBot:
     """общий `bot`: в контексте партнерского бота сообщения людям уходят от него, остальное — от основного"""
     def __getattr__(self, name):
         attr = getattr(_main_bot, name)
-        pb = CUR_PB.get()
-        if pb and asyncio.iscoroutinefunction(attr):
-            pbot = _pb_bots.get(pb)
-            if pbot is not None:
-                async def call(*a, **kw):
-                    cid = kw.get("chat_id", a[0] if a else None)
-                    if isinstance(cid, int) and cid > 0:
+        if not asyncio.iscoroutinefunction(attr) or not (CUR_PB.get() or _pb_bots):
+            return attr
+        async def call(*a, **kw):
+            cid = kw.get("chat_id", a[0] if a else None)
+            if isinstance(cid, int) and cid > 0:
+                pb = CUR_PB.get() or pb_home_of(cid)   # контекст партнера, иначе — бот, через который человек ходит
+                pbot = _pb_bots.get(pb) if pb else None
+                if pbot is not None:
+                    tok = CUR_PB.set(pb)
+                    try:
                         return await _pb_send(pbot, pb, name, a, kw)
-                    return await attr(*a, **kw)
-                return call
-        return attr
+                    finally:
+                        CUR_PB.reset(tok)
+            return await attr(*a, **kw)
+        return call
     def __setattr__(self, k, v):
         setattr(_main_bot, k, v)
     async def __call__(self, method, request_timeout=None):
@@ -205,8 +215,29 @@ def pb_row(pb: int | None = None):
     pb = pb if pb is not None else CUR_PB.get()
     if not pb:
         return None
-    r = db_query("SELECT id, owner_id, username, name, markup, channel, welcome, status FROM partner_bots WHERE id = ?", (pb,), fetchone=True)
-    return dict(zip(("id", "owner_id", "username", "name", "markup", "channel", "welcome", "status"), r)) if r else None
+    r = db_query("SELECT id, owner_id, username, name, markup, channel, welcome, status, COALESCE(theme, 'classic'), COALESCE(roulette_on, 1), "
+                 "COALESCE(team_on, 0), COALESCE(team_goal, 1000) FROM partner_bots WHERE id = ?", (pb,), fetchone=True)
+    return dict(zip(("id", "owner_id", "username", "name", "markup", "channel", "welcome", "status", "theme", "roulette_on", "team_on", "team_goal"), r)) if r else None
+
+# «домашний» бот человека: через какой бот он сейчас ходит. уведомления без контекста (планировщики: рулетка доступна, напоминания,
+# события, «скидка сгорит») уходят через него — человек из партнерского бота мог не запускать grace. ставится при действиях в
+# партнерском боте/его мини-аппе, сбрасывается при действиях в grace
+_pb_home: dict = {}
+
+def pb_home_of(uid: int):
+    if uid not in _pb_home:
+        r = db_query("SELECT pb_home FROM users WHERE user_id = ?", (uid,), fetchone=True)
+        _pb_home[uid] = (r[0] if r else None) or 0
+        if len(_pb_home) > 50000:
+            _pb_home.clear()
+    return _pb_home.get(uid) or None
+
+def set_pb_home(uid: int, pb):
+    pb = pb or 0
+    if pb_home_of(uid) == (pb or None):
+        return
+    db_query("UPDATE users SET pb_home = ? WHERE user_id = ?", (pb or None, uid), commit=True)
+    _pb_home[uid] = pb
 
 def pb_mult(pb: int | None = None) -> float:
     """множитель цены партнерского бота: его наценка сверху нашей цены (наша маржа не меняется)"""
@@ -300,6 +331,8 @@ class SecurityMiddleware(BaseMiddleware):
         user = getattr(event, "from_user", None)
         if user and not user.is_bot:
             sync_username(user.id, user.username, user.first_name)
+            if _pb_bots:
+                set_pb_home(user.id, None)   # пишет в grace — значит, ходит через grace
         raw_state_ctx = data.get("raw_state") or ""
         cb_data = (event.data or "") if isinstance(event, types.CallbackQuery) else ""
         state_name = raw_state_ctx.split(":", 1)[1] if raw_state_ctx.startswith(("AdminStates:", "PromoCreate:")) else ""
@@ -715,6 +748,15 @@ def init_db():
     for col in ("pb_id INTEGER", "pb_cut REAL", "pb_credited INTEGER DEFAULT 0"):
         try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
         except Exception: pass
+    for tbl, col in (("transactions", "pb_id INTEGER"), ("users", "pb_home INTEGER"), ("users", "reg_pb INTEGER"),
+                     ("partner_bots", "theme TEXT DEFAULT 'classic'"), ("partner_bots", "roulette_on INTEGER DEFAULT 1"),
+                     ("partner_bots", "team_on INTEGER DEFAULT 0"), ("partner_bots", "team_goal INTEGER DEFAULT 1000")):
+        try: cursor.execute(f"ALTER TABLE {tbl} ADD COLUMN {col}")
+        except Exception: pass
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_tx_pb ON transactions (pb_id, created_at)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS pb_balances (user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, balance REAL DEFAULT 0, PRIMARY KEY (user_id, bot_id))")
+    try: cursor.execute("ALTER TABLE balance_log ADD COLUMN pb_id INTEGER")
+    except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_events (id INTEGER PRIMARY KEY AUTOINCREMENT, starts_at INTEGER, ends_at INTEGER, pct REAL, test_uid INTEGER, notified INTEGER DEFAULT 0, created_by INTEGER, closed INTEGER DEFAULT 0)")
@@ -787,6 +829,8 @@ def db_query(query: str, args=(), fetchone=False, fetchall=False, commit=False):
     conn = sqlite3.connect("data/database.db")
     cursor = conn.cursor()
     cursor.execute(query, args)
+    if commit and query.lstrip().startswith("INSERT INTO transactions") and CUR_PB.get():   # продажа в партнерском боте — помечаем бот
+        cursor.execute("UPDATE transactions SET pb_id = ? WHERE id = ?", (CUR_PB.get(), cursor.lastrowid))
     result = None
     if fetchone: result = cursor.fetchone()
     elif fetchall: result = cursor.fetchall()
@@ -816,6 +860,8 @@ def get_user(user_id: int):
         if exp and exp < time.time():  # скидка не использована вовремя — сгорает
             db_query("UPDATE users SET discount = 0, discount_expires = NULL WHERE user_id = ?", (user_id,), commit=True)
             row = db_query("SELECT * FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    if row and CUR_PB.get():   # в партнерском боте баланс — его отдельный кошелек
+        row = tuple(row[:2]) + (pb_balance(user_id, CUR_PB.get()),) + tuple(row[3:])
     return row
 
 def discount_expires_at(user_id: int):
@@ -4953,7 +4999,9 @@ def ref_bonus_available(uid: int) -> float:
     вывод) тратит сначала её; пополнения, возвраты, промокоды и прочее в копилку не идут. до журнала (строка open) — реф. бонусы до этого
     момента, но не больше остатка"""
     pool = 0.0
-    for delta, reason, ts in db_query("SELECT delta, reason, ts FROM balance_log WHERE user_id = ? ORDER BY id", (uid,), fetchall=True) or []:
+    pbc = CUR_PB.get()   # в партнерском боте — его кошелек и его журнал
+    for delta, reason, ts in db_query("SELECT delta, reason, ts FROM balance_log WHERE user_id = ? AND " + ("pb_id = ?" if pbc else "pb_id IS NULL") + " ORDER BY id",
+                                      (uid, pbc) if pbc else (uid,), fetchall=True) or []:
         delta = float(delta or 0)
         if reason == "open":
             before = db_query("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referrer_id = ? AND created_at <= ?", (uid, ts), fetchone=True)[0] or 0
@@ -6764,9 +6812,22 @@ BAL_REASONS = {"ref": "реферальный бонус", "ref_release": "пр�
                "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)", "cashback": "кэшбэк grace plus",
                "ref_stars": "реф. бонус выведен звездами"}
 
+def pb_balance(user_id: int, pb: int) -> float:
+    r = db_query("SELECT balance FROM pb_balances WHERE user_id = ? AND bot_id = ?", (user_id, pb), fetchone=True)
+    return float(r[0] or 0) if r else 0.0
+
 def balance_change(user_id: int, delta: float, reason: str, meta: str = "", actor: int | None = None) -> float:
-    """единственный способ менять баланс: обновляет users.balance и пишет строку в журнал. возвращает новый баланс"""
+    """единственный способ менять баланс: обновляет users.balance и пишет строку в журнал. возвращает новый баланс.
+    в контексте партнерского бота (CUR_PB) — его отдельный кошелек pb_balances (владелец, 24.10.2026: баланс grace там не виден и не тратится)"""
     delta = float(delta)
+    pb = CUR_PB.get()
+    if pb:
+        db_query("INSERT INTO pb_balances (user_id, bot_id, balance) VALUES (?, ?, ?) ON CONFLICT(user_id, bot_id) DO UPDATE SET balance = balance + excluded.balance",
+                 (user_id, pb, delta), commit=True)
+        after = pb_balance(user_id, pb)
+        db_query("INSERT INTO balance_log (user_id, delta, balance_after, reason, meta, actor, ts, pb_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (user_id, round(delta, 2), round(after, 2), reason, str(meta or "")[:200], actor, int(time.time()), pb), commit=True)
+        return after
     db_query("UPDATE users SET balance = balance + ? WHERE user_id = ?", (delta, user_id), commit=True)
     row = db_query("SELECT balance FROM users WHERE user_id = ?", (user_id,), fetchone=True)
     after = float(row[0] or 0) if row else 0.0
@@ -6784,12 +6845,12 @@ def balance_log_start():
     _set_setting("balance_log_started", "1")
 
 def balance_history(user_id: int, limit: int = 15) -> list[dict]:
-    rows = db_query("SELECT delta, balance_after, reason, meta, actor, ts FROM balance_log WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit), fetchall=True)
+    rows = db_query("SELECT delta, balance_after, reason, meta, actor, ts FROM balance_log WHERE user_id = ? AND pb_id IS NULL ORDER BY id DESC LIMIT ?", (user_id, limit), fetchall=True)
     return [{"delta": r[0], "after": r[1], "reason": BAL_REASONS.get(r[2], r[2]), "meta": r[3] or "", "actor": r[4], "ts": r[5]} for r in rows]
 
 def balance_drift() -> dict:
     """пользователи, у которых баланс не сходится с журналом (изменен мимо бота): {uid: (баланс, по журналу)}"""
-    last = dict(db_query("SELECT user_id, balance_after FROM balance_log WHERE id IN (SELECT MAX(id) FROM balance_log GROUP BY user_id)", fetchall=True))
+    last = dict(db_query("SELECT user_id, balance_after FROM balance_log WHERE id IN (SELECT MAX(id) FROM balance_log WHERE pb_id IS NULL GROUP BY user_id)", fetchall=True))
     out = {}
     for uid, bal in db_query("SELECT user_id, COALESCE(balance, 0) FROM users", fetchall=True):
         exp = last.get(uid, 0.0)
@@ -8951,39 +9012,74 @@ def team_week_bounds(ts: float | None = None) -> tuple[int, int, str]:
     start = (d - datetime.timedelta(days=d.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
     return int(start.timestamp()), int((start + datetime.timedelta(days=7)).timestamp()), start.date().isoformat()
 
-def team_progress(ts: float | None = None) -> int:
+def team_progress(ts: float | None = None, pb: int | None = None) -> int:
+    """звезды недели: в grace — покупки в grace (без партнерских ботов), в партнерском боте — только его покупки"""
     a, b, _ = team_week_bounds(ts)
-    return int(db_query("SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND user_id NOT IN " + NOT_ADMIN, (a, b), fetchone=True)[0] or 0)
+    cond = "pb_id = ?" if pb else "pb_id IS NULL"
+    args = (a, b, pb) if pb else (a, b)
+    return int(db_query(f"SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {cond} AND user_id NOT IN " + NOT_ADMIN, args, fetchone=True)[0] or 0)
 
-def team_status(uid: int | None = None) -> dict:
+def team_conf(pb: int | None = None):
+    """(цель в звездах, скидка %, дней) или None, если копилка выключена. у партнерского бота — своя цель и выключатель в его панели"""
+    if pb:
+        r = pb_row(pb)
+        return (int(r["team_goal"] or 1000), TEAM_GOAL_PCT, TEAM_GOAL_TTL_DAYS) if r and r["team_on"] else None
+    return TEAM_GOAL_STARS, TEAM_GOAL_PCT, TEAM_GOAL_TTL_DAYS
+
+def team_status(uid: int | None = None, pb: int | None = None) -> dict | None:
+    conf = team_conf(pb)
+    if not conf:
+        return None
+    target, pct, ttl = conf
     a, b, week = team_week_bounds()
-    prog = team_progress()
-    out = {"target": TEAM_GOAL_STARS, "progress": prog, "pct": TEAM_GOAL_PCT, "ends": b, "reached": prog >= TEAM_GOAL_STARS, "ttl_days": TEAM_GOAL_TTL_DAYS}
+    prog = team_progress(pb=pb)
+    out = {"target": target, "progress": prog, "pct": pct, "ends": b, "reached": prog >= target, "ttl_days": ttl}
     out["week_from"], out["week_to"] = a, b - 1   # календарная неделя пн–вс по мск (не «последние 7 дней» из админки)
     if uid:
-        mine = db_query("SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ? AND created_at >= ? AND created_at < ? AND stars > 0", (uid, a, b), fetchone=True)[0] or 0
+        cond = "pb_id = ?" if pb else "pb_id IS NULL"
+        mine = db_query(f"SELECT COALESCE(SUM(stars), 0) FROM transactions WHERE user_id = ? AND created_at >= ? AND created_at < ? AND stars > 0 AND {cond}",
+                        (uid, a, b, pb) if pb else (uid, a, b), fetchone=True)[0] or 0
         out["mine"] = int(mine)
         out["joined"] = mine > 0
-        out["rewarded"] = bool(db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week, uid), fetchone=True))
+        out["rewarded"] = bool(db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week + (f":pb{pb}" if pb else ""), uid), fetchone=True))
     return out
 
 async def team_reward_pass():
-    """цель недели достигнута — каждому, кто покупал звезды на этой неделе, скидка TEAM_GOAL_PCT% (один раз за неделю; кто купит позже в ту же неделю — тоже получит)"""
-    a, b, week = team_week_bounds()
-    prog = team_progress()
-    if prog < TEAM_GOAL_STARS:
+    """цель недели достигнута — каждому, кто покупал звезды на этой неделе, скидка (один раз за неделю; кто купит позже в ту же неделю — тоже получит).
+    отдельно копилка grace и копилки партнерских ботов (у кого включена)"""
+    await _team_reward(None)
+    for (pb,) in db_query("SELECT id FROM partner_bots WHERE status = 'active' AND COALESCE(team_on, 0) = 1", fetchall=True) or []:
+        if pb in _pb_bots:
+            tok = CUR_PB.set(pb)   # сообщения — от партнерского бота
+            try:
+                await _team_reward(pb)
+            finally:
+                CUR_PB.reset(tok)
+
+async def _team_reward(pb: int | None):
+    conf = team_conf(pb)
+    if not conf:
         return
-    if not _setting("team_reached_" + week):
-        _set_setting("team_reached_" + week, str(int(time.time())))
-        await log_to_group(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>цель сообщества недели достигнута</b>: {prog:,} ⭐ из {TEAM_GOAL_STARS:,}".replace(",", " "), TOPIC_EVENTS)
-    people = [u for (u,) in db_query("SELECT DISTINCT user_id FROM transactions WHERE created_at >= ? AND created_at < ? AND stars > 0 AND user_id NOT IN " + NOT_ADMIN, (a, b), fetchall=True) or []]
+    target, pct, ttl = conf
+    a, b, week = team_week_bounds()
+    wk = week + (f":pb{pb}" if pb else "")
+    prog = team_progress(pb=pb)
+    if prog < target:
+        return
+    if not _setting("team_reached_" + wk):
+        _set_setting("team_reached_" + wk, str(int(time.time())))
+        where = f" в партнерском боте @{(pb_row(pb) or {}).get('username')}" if pb else ""
+        await log_to_group(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> <b>цель недели достигнута{where}</b>: {prog:,} ⭐ из {target:,}".replace(",", " "), TOPIC_EVENTS)
+    cond = "pb_id = ?" if pb else "pb_id IS NULL"
+    people = [u for (u,) in db_query(f"SELECT DISTINCT user_id FROM transactions WHERE created_at >= ? AND created_at < ? AND stars > 0 AND {cond} AND user_id NOT IN " + NOT_ADMIN,
+                                     (a, b, pb) if pb else (a, b), fetchall=True) or []]
     for uid in people:
-        if db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (week, uid), fetchone=True):
+        if db_query("SELECT 1 FROM team_rewards WHERE week = ? AND user_id = ?", (wk, uid), fetchone=True):
             continue
-        db_query("INSERT OR IGNORE INTO team_rewards (week, user_id, at) VALUES (?, ?, ?)", (week, uid, int(time.time())), commit=True)
-        final, new = grant_discount(uid, TEAM_GOAL_PCT, "цель сообщества", ttl=TEAM_GOAL_TTL_DAYS * 86400)
-        text = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>цель недели выполнена!</b>\n\nвместе мы купили {TEAM_GOAL_STARS:,} ⭐, и вы в этом участвовали. ".replace(",", " ")
-                + (f"дарим скидку <b>{TEAM_GOAL_PCT:g}%</b> на {'сутки' if TEAM_GOAL_TTL_DAYS == 1 else f'{TEAM_GOAL_TTL_DAYS} дн.'} — применится к следующей покупке автоматически." if new
+        db_query("INSERT OR IGNORE INTO team_rewards (week, user_id, at) VALUES (?, ?, ?)", (wk, uid, int(time.time())), commit=True)
+        final, new = grant_discount(uid, pct, "цель сообщества", ttl=ttl * 86400)
+        text = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>цель недели выполнена!</b>\n\nвместе мы купили {target:,} ⭐, и вы в этом участвовали. ".replace(",", " ")
+                + (f"дарим скидку <b>{pct:g}%</b> на {'сутки' if ttl == 1 else f'{ttl} дн.'} — применится к следующей покупке автоматически." if new
                    else f"у вас уже действует скидка {final:g}% — она больше, оставляем её."))
         try:
             await bot.send_message(uid, text)

@@ -44,6 +44,7 @@ pdp.include_router(router)
 
 
 class PbStates(StatesGroup):
+    team_goal = State()
     markup = State()
     channel = State()
     name = State()
@@ -132,9 +133,11 @@ async def register(owner_id: int, token: str) -> tuple[bool, str]:
         return False, "telegram не принял токен — проверьте, что скопировали его полностью и не отозвали"
     if me.id == B._main_bot.id:
         return False, "это токен самого grace"
-    row = B.db_query("SELECT owner_id FROM partner_bots WHERE id = ?", (me.id,), fetchone=True)
+    row = B.db_query("SELECT owner_id, status FROM partner_bots WHERE id = ?", (me.id,), fetchone=True)
     if row and row[0] != owner_id:
         return False, "этот бот уже подключен другим человеком"
+    if row and row[1] == "blocked":
+        return False, "этот бот заблокирован администрацией grace"
     if not row:
         n = B.db_query("SELECT COUNT(*) FROM partner_bots WHERE owner_id = ? AND status = 'active'", (owner_id,), fetchone=True)[0]
         if n >= PB_MAX_PER_OWNER:
@@ -142,7 +145,7 @@ async def register(owner_id: int, token: str) -> tuple[bool, str]:
         B.db_query("INSERT INTO partner_bots (id, owner_id, username, name, token_enc, secret, markup, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)",
                    (me.id, owner_id, me.username, me.first_name[:32], enc(token), secrets.token_hex(16), PB_DEFAULT_MARKUP, int(time.time())), commit=True)
     else:   # тот же владелец прислал новый токен (перевыпустил в @BotFather)
-        B.db_query("UPDATE partner_bots SET token_enc = ?, username = ?, status = 'active' WHERE id = ?", (enc(token), me.username, me.id), commit=True)
+        B.db_query("UPDATE partner_bots SET token_enc = ?, username = ? , status = 'active' WHERE id = ?", (enc(token), me.username, me.id), commit=True)
         old = B._pb_bots.pop(me.id, None)
         if old:
             try: await old.session.close()
@@ -219,6 +222,60 @@ def stats(bid: int) -> dict:
     return {"users": users, "orders": (o[0] or 0) + j, "turnover": round(o[1] or 0, 2)}
 
 
+def admin_info(owner_id: int) -> list:
+    """для карточки клиента в админке grace: его партнерские боты, оборот, заработок партнера и наш доход с них"""
+    out = []
+    for bid, un, name, markup, status, created, theme, rl, tm, ch in B.db_query(
+            "SELECT id, username, name, markup, status, created_at, COALESCE(theme, 'classic'), COALESCE(roulette_on, 1), COALESCE(team_on, 0), channel "
+            "FROM partner_bots WHERE owner_id = ? ORDER BY created_at", (owner_id,), fetchall=True) or []:
+        txs = B.db_query("SELECT amount_rub, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), created_at FROM transactions WHERE pb_id = ?", (bid,), fetchall=True) or []
+        turnover = sum(t[0] or 0 for t in txs)
+        cost = sum((B.tx_real_cost(t[1], t[2], t[3], t[4]) or 0) for t in txs)
+        b = balance(bid)
+        users = B.db_query("SELECT COUNT(*) FROM user_bots WHERE bot_id = ?", (bid,), fetchone=True)[0]
+        regs = B.db_query("SELECT COUNT(*) FROM users WHERE reg_pb = ?", (bid,), fetchone=True)[0]
+        buyers = B.db_query("SELECT COUNT(DISTINCT user_id) FROM transactions WHERE pb_id = ?", (bid,), fetchone=True)[0]
+        d30 = int(time.time()) - 30 * 86400
+        t30 = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id = ? AND created_at >= ?", (bid, d30), fetchone=True)
+        out.append({"id": bid, "username": un, "name": name, "markup": markup, "status": status, "created": created, "theme": theme,
+                    "roulette": bool(rl), "team": bool(tm), "channel": ch, "users": users, "regs": regs, "buyers": buyers,
+                    "orders": len(txs), "turnover": round(turnover, 2), "orders30": t30[0], "turnover30": round(t30[1] or 0, 2),
+                    "partner_earn": b["earn"], "paid": b["paid"], "pending": b["pending"], "avail": b["avail"],
+                    "our_profit": round(turnover - cost - b["earn"], 2)})   # без рефбонусов и комиссии, как карточка заказа
+    return out
+
+async def set_blocked(bid: int, owner_id: int, on: bool, admin: int) -> str | None:
+    """блокировка партнерского бота владельцем grace: вебхук снимается, бот не отвечает, мини-апп с его меткой не пускает.
+    уже оплаченные заказы выдаются как обычно (сообщения о них — от grace). разблокировка — бот снова работает"""
+    r = B.db_query("SELECT owner_id, username, status FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    if not r or r[0] != owner_id:
+        return "бот не найден"
+    if on:
+        B.db_query("UPDATE partner_bots SET status = 'blocked' WHERE id = ?", (bid,), commit=True)
+        pbot = B._pb_bots.pop(bid, None)
+        if pbot:
+            try:
+                await pbot.send_message(owner_id, "ваш бот заблокирован администрацией grace — продажи в нём остановлены. вопросы — в поддержку grace.")
+            except Exception:
+                pass
+            try:
+                await pbot.delete_webhook()
+                await pbot.session.close()
+            except Exception:
+                pass
+        await B.log_to_group(f"⛔ партнерский бот @{r[1]} заблокирован (админ {admin}, владелец {owner_id})", B.TOPIC_MAIN)
+        return None
+    B.db_query("UPDATE partner_bots SET status = 'active' WHERE id = ?", (bid,), commit=True)
+    e = await activate(bid)
+    if e:
+        return f"разблокирован, но не запустился: {e}"
+    await B.log_to_group(f"✅ партнерский бот @{r[1]} разблокирован (админ {admin})", B.TOPIC_MAIN)
+    return None
+
+def owners() -> set:
+    return {r[0] for r in B.db_query("SELECT DISTINCT owner_id FROM partner_bots", fetchall=True) or []}
+
+
 # ---------------------------------------------------------------- оболочка партнерского бота
 
 class PbContext(BaseMiddleware):
@@ -232,6 +289,7 @@ class PbContext(BaseMiddleware):
         try:
             if u:
                 touch_user(u.id, pbot.id)
+                B.set_pb_home(u.id, pbot.id)
                 B.sync_username(u.id, u.username, u.first_name)
             return await handler(event, data)
         finally:
@@ -244,9 +302,13 @@ def _row(bot) -> dict:
     return B.pb_row(bot.id) or {}
 
 def _home_kb(bid: int, owner: bool, channel: str | None) -> KM:
-    rows = [[KB(text="⭐ купить звёзды", web_app=WebAppInfo(url=app_url(bid)))],
-            [KB(text="🎰 рулетка", web_app=WebAppInfo(url=app_url(bid, "roulette"))), KB(text="👤 профиль", web_app=WebAppInfo(url=app_url(bid, "profile")))],
-            [KB(text="🤝 рефералы", web_app=WebAppInfo(url=app_url(bid, "referrals")))]]
+    r = B.pb_row(bid) or {}
+    rows = [[KB(text="⭐ купить звёзды", web_app=WebAppInfo(url=app_url(bid)))]]
+    if r.get("roulette_on", 1):
+        rows.append([KB(text="🎰 рулетка", web_app=WebAppInfo(url=app_url(bid, "roulette"))), KB(text="👤 профиль", web_app=WebAppInfo(url=app_url(bid, "profile")))])
+    else:
+        rows.append([KB(text="👤 профиль", web_app=WebAppInfo(url=app_url(bid, "profile")))])
+    rows.append([KB(text="🤝 рефералы", web_app=WebAppInfo(url=app_url(bid, "referrals")))])
     if channel:
         rows.append([KB(text="📣 наш канал", url=f"https://t.me/{channel.lstrip('@')}")])
     if owner:
@@ -293,7 +355,7 @@ async def pb_start(message: types.Message, state: FSMContext, bot: Bot):
     src = f"партнер @{r.get('username')}" + (" · реферал" if ref_db else "")
     B.track(uid, "start", src)
     if is_new:
-        B.db_query("UPDATE users SET source = ? WHERE user_id = ?", (src, uid), commit=True)
+        B.db_query("UPDATE users SET source = ?, reg_pb = ? WHERE user_id = ?", (src, bot.id, uid), commit=True)
         if ref_db:
             try:
                 await bot.send_message(ref_db, f"🤝 по вашей ссылке пришёл новый пользователь: {html.escape(name)}")
@@ -311,11 +373,17 @@ async def pb_panel_cmd(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     await show_panel(message, bot)
 
-def _panel_kb() -> KM:
+THEME_NAMES = {"classic": "оранжевая", "gold": "золото", "neon": "неон", "ice": "лёд"}
+
+def _panel_kb(r: dict) -> KM:
     return KM(inline_keyboard=[
         [KB(text="💸 вывести", callback_data="pb_payout")],
         [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
         [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
+        [KB(text=f"🎨 цвет: {THEME_NAMES.get(r.get('theme'), 'оранжевая')}", callback_data="pb_theme")],
+        [KB(text=f"🎰 рулетка: {'вкл' if r.get('roulette_on') else 'выкл'}", callback_data="pb_toggle_roulette"),
+         KB(text=f"🏆 копилка недели: {'вкл' if r.get('team_on') else 'выкл'}", callback_data="pb_toggle_team")],
+        *([[KB(text=f"🎯 цель копилки: {r.get('team_goal')} ⭐", callback_data="pb_set_team_goal")]] if r.get("team_on") else []),
         [KB(text="‹ в меню", callback_data="start_menu")]])
 
 async def show_panel(target, bot: Bot):
@@ -328,20 +396,22 @@ async def show_panel(target, bot: Bot):
     b, st = balance(bot.id), stats(bot.id)
     text = (f"<b>панель партнера · @{html.escape(r['username'] or '')}</b>\n\n"
             f"наценка: <b>{r['markup']:g}%</b> сверху цены grace — это ваш заработок с каждой покупки\n"
-            f"канал для подписки: {html.escape(r['channel']) if r['channel'] else 'не задан (подписка не нужна)'}\n\n"
+            f"канал для подписки: {html.escape(r['channel']) if r['channel'] else 'не задан (подписка не нужна)'}\n"
+            f"рулетка: {'включена' if r['roulette_on'] else 'выключена'} · копилка недели: {'цель ' + str(r['team_goal']) + ' ⭐' if r['team_on'] else 'выключена'}\n\n"
             f"пользователей: <b>{st['users']}</b> · покупок: <b>{st['orders']}</b>\n"
             f"заработано всего: <b>{b['earn']:.2f} ₽</b>\n"
             f"выплачено: {b['paid']:.2f} ₽" + (f" · в обработке: {b['pending']:.2f} ₽" if b["pending"] else "") + "\n"
             f"доступно к выводу: <b>{b['avail']:.2f} ₽</b> (от {PB_MIN_PAYOUT} ₽, по СБП)\n\n"
             f"звёзды выдаёт grace, оплата — через нашу кассу. вы приводите людей и зарабатываете на наценке.")
+    kb = _panel_kb(r)
     if isinstance(target, types.CallbackQuery):
         try:
-            await target.message.edit_text(text, reply_markup=_panel_kb())
+            await target.message.edit_text(text, reply_markup=kb)
         except Exception:
-            await bot.send_message(uid, text, reply_markup=_panel_kb())
+            await bot.send_message(uid, text, reply_markup=kb)
         await target.answer()
     else:
-        await target.answer(text, reply_markup=_panel_kb())
+        await target.answer(text, reply_markup=kb)
 
 def _owner(callback_or_msg, bot) -> bool:
     return callback_or_msg.from_user.id == (_row(bot).get("owner_id"))
@@ -352,7 +422,50 @@ _PROMPTS = {
                                           "сначала добавьте этого бота в канал администратором. «-» — убрать проверку подписки."),
     "pb_set_name": (PbStates.name, "пришлите название магазина (2–32 символа) — его увидят в боте и мини-аппе."),
     "pb_set_welcome": (PbStates.welcome, "пришлите текст приветствия (до 500 символов). «-» — вернуть стандартный."),
+    "pb_set_team_goal": (PbStates.team_goal, "цель копилки недели в звёздах (сколько все покупатели вашего бота должны купить за неделю). "
+                                              "набрали — всем, кто покупал на этой неделе, скидка на сутки."),
 }
+
+@router.callback_query(F.data == "pb_theme")
+async def pb_theme(callback: types.CallbackQuery, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца", show_alert=True)
+    rows = [[KB(text=("✓ " if _row(bot).get("theme") == k else "") + v, callback_data=f"pb_theme_{k}")] for k, v in THEME_NAMES.items()]
+    rows.append([KB(text="‹ назад", callback_data="pb_panel")])
+    await callback.message.edit_text("цвет мини-аппа вашего бота — кнопки, акценты и свечения:", reply_markup=KM(inline_keyboard=rows))
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("pb_theme_"))
+async def pb_theme_set(callback: types.CallbackQuery, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца", show_alert=True)
+    t = callback.data[len("pb_theme_"):]
+    if t not in THEME_NAMES:
+        return await callback.answer()
+    B.db_query("UPDATE partner_bots SET theme = ? WHERE id = ?", (t, bot.id), commit=True)
+    await callback.answer(f"цвет: {THEME_NAMES[t]} — откройте мини-апп заново")
+    await show_panel(callback, bot)
+
+@router.callback_query(F.data.in_({"pb_toggle_roulette", "pb_toggle_team"}))
+async def pb_toggle(callback: types.CallbackQuery, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца", show_alert=True)
+    col = "roulette_on" if callback.data == "pb_toggle_roulette" else "team_on"
+    default = 1 if col == "roulette_on" else 0
+    B.db_query(f"UPDATE partner_bots SET {col} = 1 - COALESCE({col}, {default}) WHERE id = ?", (bot.id,), commit=True)
+    await show_panel(callback, bot)
+
+@router.message(PbStates.team_goal)
+async def pb_team_goal(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").replace(" ", "")
+    if not t.isdigit() or not 100 <= int(t) <= 1000000:
+        return await message.answer("число звёзд от 100 до 1 000 000")
+    B.db_query("UPDATE partner_bots SET team_goal = ? WHERE id = ?", (int(t), bot.id), commit=True)
+    await state.clear()
+    await message.answer("готово")
+    await show_panel(message, bot)
 
 @router.callback_query(F.data.in_(set(_PROMPTS)))
 async def pb_ask(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
