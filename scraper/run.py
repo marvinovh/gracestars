@@ -22,7 +22,11 @@ def parse_colt(t):   # «СБП 2» → antilopay: «Общая сумма 722,2
         if re.search(pat, t):
             return last_num(pat, t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
-def parse_fish(t):   # кнопка «Pay 749.45 RUB»
+def parse_fish(t):   # с 25.10.2026 «Proceed to payment» ничего не создаёт (кнопки «Pay N RUB» нет) — цена из карточки заказа после выбора количества:
+    # «Payment method: RUB (SBP) #2 · Quantity: 500 (~749.77₽)»; последняя карточка в чате — самая свежая. запасной вариант — старая кнопка «Pay 749.45 RUB»
+    pat = rf"Quantity:\s*{AMOUNT}\D{{0,6}}\(~\s*([\d\s.,]+?)\s*₽\)"
+    if re.search(pat, t):
+        return last_num(pat, t)
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
 def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
     return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
@@ -43,7 +47,7 @@ BOTS = {
     "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\)", "url:Pay"], parse_starsov),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе"], parse_lame),
-    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$", "I have read", "Proceed"], parse_fish),
+    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$"], parse_fish),   # цена — из карточки заказа (см. parse_fish)
 }
 
 def load():
