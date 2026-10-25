@@ -993,10 +993,17 @@ def grant_discount(user_id: int, pct: float, src: str = "рулетка", ttl: i
     """выдает скидку на DISCOUNT_TTL_DAYS дней, но не затирает уже действующую большую; возвращает (итоговая скидка, выдана ли новая)"""
     user = get_user(user_id)  # заодно сжигает просроченную
     cur = user[8] if user and len(user) > 8 and user[8] else 0
+    new_exp = int(time.time()) + (ttl or DISCOUNT_TTL_DAYS * 86400)
     if cur >= pct:
+        exp = discount_expires_at(user_id)
+        # 25.10.2026 (@Fluxxwave777): выиграл турнир за 18 с до того, как сгорела вчерашняя такая же скидка — новую не дали, старая сгорела, остался 0%.
+        # теперь: такая же скидка продлевается до нового срока; бо́льшая, которая сгорает меньше чем через час, заменяется новой
+        if exp and exp < new_exp and (cur == pct or exp - time.time() < 3600):
+            db_query("UPDATE users SET discount = ?, discount_expires = ?, discount_src = ? WHERE user_id = ?", (pct, new_exp, src, user_id), commit=True)
+            return pct, True
         return cur, False
     db_query("UPDATE users SET discount = ?, discount_expires = ?, discount_src = ? WHERE user_id = ?",
-             (pct, int(time.time()) + (ttl or DISCOUNT_TTL_DAYS * 86400), src, user_id), commit=True)
+             (pct, new_exp, src, user_id), commit=True)
     return pct, True
 
 # --- бонусные звезды из рулетки: доезжают вместе со следующей покупкой звезд, одним переводом ---
