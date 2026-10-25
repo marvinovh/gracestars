@@ -531,7 +531,7 @@ const App = {
    время отказа в CloudStorage telegram (общее для устройств клиента) и в localStorage (запасной) */
 const DESKTOP_PF = ['tdesktop', 'macos', 'unigram', 'weba', 'webk', 'web'];
 const SITE_OFFER_KEY = 'grace_site_offer_no_at', SITE_OFFER_PAUSE = 10 * 60 * 1000;
-const SITE_PAGE = { roulette: '#/roulette', plus: '#/plus', referrals: '#/refs', profile: '#/profile' };
+const SITE_PAGE = { roulette: 'roulette', plus: 'plus', referrals: 'refs', profile: 'profile' };   // адреса разделов сайта (без #)
 function siteOfferDeclinedAt() {
   let local = 0;
   try { local = Number(localStorage.getItem(SITE_OFFER_KEY)) || 0; } catch (e) { }

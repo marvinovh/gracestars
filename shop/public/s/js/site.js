@@ -670,13 +670,15 @@ async function init() {
   if (S.token) await loadMe();
   window.addEventListener('hashchange', route);
   window.addEventListener('popstate', route);
-  // ссылки на кабинет API — без перезагрузки страницы
+  // ссылки на разделы сайта — без перезагрузки страницы
   document.addEventListener('click', e => {
-    const a = e.target.closest && e.target.closest('a[href="' + API_PATH + '"]');
-    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    const a = e.target.closest && e.target.closest('a[href^="/"]');   // только явные пути сайта («#», tg://, внешние — не трогаем)
+    if (!a || a.target === '_blank' || a.getAttribute('href').startsWith('//') || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    const raw = a.getAttribute('href').split(/[?#]/)[0];
+    const v = BY_PATH[raw.replace(/\/+$/, '') || '/'];
+    if (!v) return;
     e.preventDefault();
-    if (location.pathname !== API_PATH || location.hash) history.pushState(null, '', API_PATH);
-    route();
+    go(v);
   });
   route();
   // вернулись со страницы оплаты или обновили страницу посреди заказа — показываем статус
@@ -684,9 +686,6 @@ async function init() {
     const last = JSON.parse(store.get('grace_order') || 'null');
     if (S.token && last && Date.now() - last.ts < 3600 * 1000) openOrder(last.ref, {});
   } catch (_) {}
-  const pg = location.search.match(/[?&]page=(\w+)/);   // ссылки вида ?page=roulette (как у мини-аппа)
-  if (location.search) history.replaceState(null, '', location.pathname + (pg ? '#/' + pg[1] : location.hash));
-  if (pg) route();
   // звезда — после всего остального, чтобы тяжелая библиотека не задерживала цены
   try {
     const m = await import('/s/js/star3d.js?v=4');
@@ -705,13 +704,25 @@ let viewTimer = 0;
 const left = sec => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.ceil((sec % 3600) / 60); return h ? `${h} ч ${m === 60 ? 59 : m} мин` : `${Math.max(1, m)} мин`; };
 const dm = ts => { const d = new Date((ts + 3 * 3600) * 1000); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0'); };
 
-const API_PATH = '/panel-api';   // кабинет API-партнёра — отдельный адрес, остальные разделы — /#/раздел
+// адреса разделов (25.10.2026): обычные пути вместо /#/раздел. старые ссылки (#/раздел, ?page=) переводятся на новые
+const PATHS = { buy: '/', roulette: '/roulette', plus: '/plus', profile: '/profile', refs: '/refs', api: '/panel-api' };
+const BY_PATH = Object.fromEntries(Object.entries(PATHS).map(([k, v]) => [v, k]));
+const PAGE_ALIAS = { referrals: 'refs', partner: 'refs' };
+function viewFromUrl() {
+  const m = (location.hash || '').match(/^#\/(\w*)/);
+  if (m) return VIEWS.includes(m[1]) ? m[1] : 'buy';
+  const pg = location.search.match(/[?&]page=(\w+)/);   // ссылки вида ?page=roulette (как у мини-аппа)
+  if (pg) { const k = PAGE_ALIAS[pg[1]] || pg[1]; return VIEWS.includes(k) ? k : 'buy'; }
+  return BY_PATH[location.pathname.replace(/\/+$/, '') || '/'] || 'buy';
+}
+function go(v) {
+  if (location.pathname !== PATHS[v] || location.hash || location.search) history.pushState(null, '', PATHS[v]);
+  route();
+}
 function route() {
   clearInterval(viewTimer);
-  const m = (location.hash || '').match(/^#\/(\w+)/);
-  const v = m && VIEWS.includes(m[1]) ? m[1] : location.pathname === API_PATH ? 'api' : 'buy';
-  if (v === 'api' && location.pathname !== API_PATH) history.replaceState(null, '', API_PATH);   // старая ссылка /#/api
-  else if (v !== 'api' && location.pathname === API_PATH) history.replaceState(null, '', '/' + (location.hash || ''));
+  const v = viewFromUrl();
+  if (location.pathname !== PATHS[v] || location.hash || location.search) history.replaceState(null, '', PATHS[v]);
   VIEWS.forEach(x => $('v-' + x).classList.toggle('hidden', x !== v));
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
   $('me').classList.toggle('on', v === 'profile');
@@ -876,7 +887,7 @@ async function viewRoulette() {
     reel.children[52].classList.add('win');
     const p = prize(win);
     const lcc = t => String(t || '').replace(/[А-ЯЁ]/g, c => c.toLowerCase());   // промокоды латиницей капсом не трогаем
-    $('r-res').innerHTML = `<div class="result c-${p.c}"><span class="ci">${ico(p.ic)}</span><div style="flex:1"><h3>${esc(lcc(r.title))}</h3><p>${esc(lcc(r.text))}</p></div>${r.link ? `<a class="btn2 acc" href="${esc(r.link)}" target="_blank" rel="noopener">${esc((r.link_text || 'открыть').toLowerCase())}</a>` : r.type !== 'none' && r.type !== 'spin' ? '<a class="btn2 acc" href="#/">к покупке</a>' : ''}</div>`;
+    $('r-res').innerHTML = `<div class="result c-${p.c}"><span class="ci">${ico(p.ic)}</span><div style="flex:1"><h3>${esc(lcc(r.title))}</h3><p>${esc(lcc(r.text))}</p></div>${r.link ? `<a class="btn2 acc" href="${esc(r.link)}" target="_blank" rel="noopener">${esc((r.link_text || 'открыть').toLowerCase())}</a>` : r.type !== 'none' && r.type !== 'spin' ? '<a class="btn2 acc" href="/">к покупке</a>' : ''}</div>`;
     state = { ...state, free: r.free, free_in: r.free_in, bonus: r.bonus, lock: r.lock, plus_left: state.plus_left != null ? Math.max(0, state.plus_left - (state.free ? 1 : 0)) : null };
     drawState();
     if (S.me) loadMe();
@@ -1059,7 +1070,7 @@ async function viewRefs() {
     <div class="ref-hero">
       <div>
         <h1>зовите друзей —<br><span class="grad-t">получайте ${d.first_pct}%</span></h1>
-        <p class="lead">с первой покупки друга и ${d.next_pct}% со всех следующих. бонус приходит на баланс — им можно платить за звёзды и premium.${d.plus_boost ? ` <span style="color:var(--acc2)">ставка повышена с grace plus — обычно ${d.base_first}% и ${d.base_next}%.</span>` : (d.plus_first > d.base_first || d.plus_next > d.base_next) ? ` <a href="#/plus" style="color:var(--acc2)">с grace plus — ${d.plus_first}% с первой покупки и ${d.plus_next}% со следующих →</a>` : ''}</p>
+        <p class="lead">с первой покупки друга и ${d.next_pct}% со всех следующих. бонус приходит на баланс — им можно платить за звёзды и premium.${d.plus_boost ? ` <span style="color:var(--acc2)">ставка повышена с grace plus — обычно ${d.base_first}% и ${d.base_next}%.</span>` : (d.plus_first > d.base_first || d.plus_next > d.base_next) ? ` <a href="/plus" style="color:var(--acc2)">с grace plus — ${d.plus_first}% с первой покупки и ${d.plus_next}% со следующих →</a>` : ''}</p>
         <div class="linkbox"><code id="rl">${esc(d.link)}</code><button class="btn2 acc" type="button" id="rl-c" aria-label="скопировать ссылку" title="скопировать" style="padding:0;width:44px;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></div>
         <div class="btns" style="margin-top:12px"><a class="btn2" target="_blank" rel="noopener" href="${share}"><svg width="16" height="16"><use href="#tgi"/></svg>отправить в Telegram</a></div>
       </div>
@@ -1079,7 +1090,7 @@ async function viewRefs() {
       <div class="card" style="margin:0"><h2>своя ссылка${d.plus ? ' <span class="pill ok">grace plus</span>' : ''}</h2>
         ${d.plus ? `<p class="mut" style="margin:0 0 10px">вместо цифр — ваше имя. 4–24 символа: латиница, цифры и «_». старая ссылка продолжит работать.</p>
         <label class="linkbox" style="cursor:text"><code class="mut2" style="flex:none">${esc(d.slug_prefix)}</code><input id="rs-i" maxlength="24" autocomplete="off" spellcheck="false" placeholder="${esc(d.slug || 'ваше_имя')}" style="flex:1;min-width:80px;background:transparent;border:0;outline:0;color:var(--acc2);font:inherit"><button class="btn2 acc" type="button" id="rs-b">${d.slug ? 'изменить' : 'сохранить'}</button></label>`
-        : `<p class="mut" style="margin:0 0 12px">ссылка с вашим именем вместо цифр, например ${esc(d.slug_prefix)}vasya — в grace plus.</p><a class="btn2" href="#/plus">подробнее о grace plus</a>`}
+        : `<p class="mut" style="margin:0 0 12px">ссылка с вашим именем вместо цифр, например ${esc(d.slug_prefix)}vasya — в grace plus.</p><a class="btn2" href="/plus">подробнее о grace plus</a>`}
       </div>
       <div class="card" style="margin:0"><h2>вывести бонус звёздами</h2>
         ${(d.has_username && !d.wd_busy && d.wd_unit && Math.floor(d.wd_avail / d.wd_unit) >= d.wd_min) ? `<p class="mut" style="margin:0 0 10px">по себестоимости, без нашей наценки: ${money(d.wd_unit)} ₽ за звезду. доступно <b class="grad-t">${money(d.wd_avail)} ₽</b>${d.username ? ` · придут на @${esc(d.username)}` : ''}.</p>` : `<p class="mut" style="margin:0 0 10px">доступно <b class="grad-t">${money(d.wd_avail)} ₽</b> бонуса с рефералов.</p>`}
