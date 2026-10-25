@@ -166,7 +166,7 @@ class DeskDashboard extends Screen {
       okPct: dl.attempts ? Math.round(dl.oks / dl.attempts * 100) + '%' : '—', f1: Math.max(0.01, pc(dl.fast)), f2: Math.max(0.01, pc(dl.mid)), f3: Math.max(0.01, pc(dl.slow)), p1: pc(dl.fast) + '%', p2: pc(dl.mid) + '%', p3: pc(dl.slow) + '%',
       probN: d.problems.length, probs: d.problems.slice(0, 4).map(p => ({ id: p.id, item: p.item, to: p.to, sum: F.money0(p.sum), reason: p.reason, ago: p.ago + ' назад' })), noProbs: !d.problems.length,
       showAudit: !!this.au, showRecent: !this.au,
-      showMargin: can('stats'), showEvents: can('marketing'), openMargin() { showMargin(self.state && self.state.p || 't'); }, openEvents() { showEvents(); },
+      showMargin: can('stats'), showEvents: can('marketing'), openMargin() { showMargin(self.state && self.state.p || 't'); }, openEvents() { showEvents(); }, showApip: can('settings'), openApip() { showApiPartners(); },
       auditRows: this.au ? this.au.rows.map(e => ({ when: F.time(e.ts), who: e.name, role: e.role_name || 'клиент', src: e.src, action: e.action, hasTarget: !!e.target, target: e.target,
         hasDetails: !!e.details, details: e.details, fg: AUDIT_FG(e.result), result: e.result === 'ok' ? 'ок' : e.result })) : [], auditEmpty: !!this.au && !this.au.rows.length,
       recent: d.recent.map(o => { const s = DESK_ST[o.st]; return { id: o.id, user: o.user, item: orderTitle(o), pay: o.pay, sum: F.money0(o.sum), status: s[0], color: s[1], tint: s[2] }; }),

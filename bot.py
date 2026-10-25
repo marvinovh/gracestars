@@ -3,6 +3,7 @@ import math
 import sys
 import webapp_api
 import partners
+import api_partners
 import gzip
 import shutil
 import logging
@@ -500,6 +501,7 @@ class PromoCreate(StatesGroup):
 
 def init_db():
     os.makedirs("data", exist_ok=True)
+    api_partners.init_tables()   # таблицы API для партнёров (api_partners.py)
     conn = sqlite3.connect("data/database.db")
     cursor = conn.cursor()
     cursor.execute("""
@@ -2979,7 +2981,7 @@ async def backfill_tx_hashes():
         wallet = await fetch_wallet_out_txs(100)
         if not wallet:
             return 0
-        used = {r[0] for r in db_query("SELECT tx_hash FROM transactions WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
+        used = used_tx_hashes()
         done = 0
         for tid, ts in rows:
             if time.time() - ts < 20:
@@ -3067,7 +3069,8 @@ def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, 
     rev = db_query(f"SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}", (since, until), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
     plus = plus_income(since, until)[1]   # подписки grace plus: чистая выручка, себестоимости нет
-    return rev + plus, cost, rev + plus - cost - sum(bonus_expense(since, until))
+    a_rev, a_cost, _ = api_partners.api_profit_rub(since, until)   # API-партнёры: списано с депозита − реально ушло TON (по курсу на момент выдачи)
+    return rev + plus + a_rev, cost + a_cost, rev + plus + a_rev - cost - a_cost - sum(bonus_expense(since, until))
 
 FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")
 # покупки владельцев (ADMIN_IDS) — не выручка: это их же деньги (решение владельца 22.10.2026). их себестоимость остается расходом (звезды реально
@@ -3315,6 +3318,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             log_fragment_attempt(True, "ok", time.time() - t_start)
             if ctx is not None:
                 ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_start, time.time(), _to_float(getattr(result, "cost_ton", None)))
+                ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))   # сколько TON реально ушло (API-партнеры считают по нему)
             asyncio.create_task(record_star_cost(clean_amount, result, free))
             
         return getattr(result, 'success', False)
@@ -3338,7 +3342,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                 if paid:
                     logging.warning(f"{amount} ⭐ для {username}: соединение оборвалось, но в кошельке есть отправка {paid[1]:.4f} TON — считаем выданным")
                     if ctx is not None:
-                        ctx["tx_hash"], ctx["from_wallet"] = paid[2], True
+                        ctx["tx_hash"], ctx["from_wallet"], ctx["cost_ton"] = paid[2], True, paid[1]
                     log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
                     asyncio.create_task(record_star_cost(int(amount), SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
                     return True
@@ -4055,7 +4059,8 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     prev_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts - 86400, start_ts))[0]
     ref_exp, free_exp = bonus_expense(start_ts, end_ts)
     plus_n, plus_sum = plus_income(start_ts, end_ts)
-    profit, prev_profit = rev + plus_sum - cost - ref_exp - free_exp, prev_rev + plus_income(start_ts - 86400, start_ts)[1] - prev_cost - sum(bonus_expense(start_ts - 86400, start_ts))
+    api_rev, api_cost, api_n = api_partners.api_profit_rub(start_ts, end_ts)
+    profit, prev_profit = rev + plus_sum - cost - ref_exp - free_exp + api_rev - api_cost, prev_rev + plus_income(start_ts - 86400, start_ts)[1] - prev_cost - sum(bonus_expense(start_ts - 86400, start_ts)) + (lambda r: r[0] - r[1])(api_partners.api_profit_rub(start_ts - 86400, start_ts))
     month_start = int(title_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     m_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (month_start, end_ts))[0]
     m_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (month_start, end_ts))[0]
@@ -4093,11 +4098,13 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
     if plus_n:
         L.append(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: <b>{plus_n}</b> оплат · {_rub(plus_sum)} (уже в прибыли)")
+    if api_n:
+        L.append(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> API-партнёры: <b>{api_n}</b> выдач · списано {_rub(api_rev)} · наш доход {_rub(api_rev - api_cost)} (уже в прибыли)")
     L.append(f"<tg-emoji emoji-id='5323662583876594792'>❤️</tg-emoji> заказов: <b>{n_tx}</b> · средний чек {_rub(avg_check)}")
     L.append(f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> продано звезд: <b>{stars}</b>")
     if prem_rows:
         L.append(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> premium: <b>{sum(n for _, n in prem_rows)}</b> (" + ", ".join(f"{m} мес. × {n}" for m, n in prem_rows) + ")")
-    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev + plus_income(month_start, end_ts)[1] - m_cost - sum(bonus_expense(month_start, end_ts)))}")
+    L.append(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> с начала месяца: выручка {_rub(m_rev)} · прибыль {_rub(m_rev + plus_income(month_start, end_ts)[1] - m_cost - sum(bonus_expense(month_start, end_ts)) + (lambda r: r[0] - r[1])(api_partners.api_profit_rub(month_start, end_ts)))}")
 
     L.append(f"\n<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>клиенты</b>")
     L.append(f"новых пользователей: <b>{users_new}</b> (было {users_total - users_new} → стало {users_total})")
@@ -4135,7 +4142,8 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     p_cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (pm_start, start_ts))[0]
     ref_exp, free_exp = bonus_expense(start_ts, end_ts)
     plus_n, plus_sum = plus_income(start_ts, end_ts)
-    profit, p_profit = rev + plus_sum - cost - ref_exp - free_exp, p_rev + plus_income(pm_start, start_ts)[1] - p_cost - sum(bonus_expense(pm_start, start_ts))
+    profit, p_profit = (rev + plus_sum - cost - ref_exp - free_exp + (lambda r: r[0] - r[1])(api_partners.api_profit_rub(start_ts, end_ts)),
+                        p_rev + plus_income(pm_start, start_ts)[1] - p_cost - sum(bonus_expense(pm_start, start_ts)) + (lambda r: r[0] - r[1])(api_partners.api_profit_rub(pm_start, start_ts)))
     days = db_query("SELECT strftime('%d.%m', created_at + 10800, 'unixepoch') AS d, SUM(amount_rub) AS s " + T
                     + " GROUP BY strftime('%Y-%m-%d', created_at + 10800, 'unixepoch') ORDER BY s DESC", args, fetchall=True)
 
@@ -6168,6 +6176,16 @@ async def find_premium_payment(months: int, t_from: float, wait: float = 0.0, **
 async def find_stars_payment(stars: int, t_from: float, wait: float = 0.0, **kw):
     return await find_wallet_payment(stars * get_star_cost_ton_db(), t_from, wait, **kw)
 
+def used_tx_hashes() -> set:
+    """хэши транзакций кошелька, уже привязанные к выдаче: продажи grace и выдачи API-партнеров (api_partners.py).
+    поиск оплаты по кошельку и проставление хэшей не должны «присвоить» чужую отправку"""
+    out = {r[0] for r in db_query("SELECT tx_hash FROM transactions WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
+    try:
+        out |= {r[0] for r in db_query("SELECT tx_hash FROM api_orders WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
+    except sqlite3.OperationalError:
+        pass   # таблицы еще нет (до первого запуска api_partners)
+    return out
+
 async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to: float | None = None, min_age: float = 0, limit: int = 30):
     """исходящая транзакция кошелька на сумму est TON (±8%) после t_from, которой еще нет ни в одной выдаче: (время, TON, hash) или None.
     wait — сколько секунд еще подождать, если транзакции пока не видно; t_to — не позже этого времени;
@@ -6176,7 +6194,7 @@ async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to
         return None
     deadline = time.time() + wait
     while True:
-        used = {r[0] for r in db_query("SELECT tx_hash FROM transactions WHERE tx_hash IS NOT NULL AND tx_hash != ''", fetchall=True)}
+        used = used_tx_hashes()
         newest = time.time() - min_age
         cands = [(ts, val / 1e9, h) for ts, val, h in await fetch_wallet_out_txs(limit)
                  if t_from - 5 <= ts <= min(newest, t_to if t_to is not None else newest) and h not in used and abs(val / 1e9 - est) / est <= 0.08]
@@ -6186,7 +6204,7 @@ async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to
             return None
         await asyncio.sleep(5)
 
-async def record_premium_cost(months: int, result=None):
+async def record_premium_cost(months: int, result=None, free: bool = False):
     try:
         est_ton = premium_ton(months)
         actual_ton = est_ton
@@ -6201,12 +6219,12 @@ async def record_premium_cost(months: int, result=None):
                     actual_ton = cand
                     break
         cost_rub = (actual_ton + await get_network_fee_ton()) * await get_ton_rub()
-        db_query("INSERT INTO star_costs (stars, cost_rub, created_at) VALUES (0, ?, ?)", (cost_rub, int(time.time())), commit=True)
+        db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (0, ?, ?, ?)", (cost_rub, int(time.time()), int(free)), commit=True)
         logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {cost_rub:.2f} руб.")
     except Exception as e:
         logging.error(f"record_premium_cost error: {e}")
 
-async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None, _try: int = 0):
+async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None, _try: int = 0, free: bool = False):
     global KYC_ACTIVE
     t_call = time.time()
     t_start = t_call
@@ -6233,14 +6251,15 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
             log_fragment_attempt(False, "заказ отклонен fragment", time.time() - t_start, str(err_msg))
             if fragment_transient(err_msg) == "busy" and _try < FRAG_RETRIES:
                 await asyncio.sleep(8)
-                return await issue_premium_via_fragment(username, months, ctx, _try + 1)
+                return await issue_premium_via_fragment(username, months, ctx, _try + 1, free)
             if ctx is not None:
                 ctx["err_text"] = str(err_msg)
             return False
         log_fragment_attempt(True, "ok", time.time() - t_start)
         if ctx is not None:
             ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_call, time.time(), _to_float(getattr(result, "cost_ton", None)))
-        asyncio.create_task(record_premium_cost(months, result))
+            ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))
+        asyncio.create_task(record_premium_cost(months, result, free))
         return True
     except Exception as e:
         logging.error(f"Критическая ошибка fragment api (premium): {e}")
@@ -6251,7 +6270,7 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                 f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>куки fragment (KYC) устарели</b>\n\n"
                 f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> покупки временно идут без KYC (комиссия 0.25%). обновите FRAGMENT_COOKIES в .env и перезапустите бота.\n"
                 f"причина: <code>{html.escape(str(e)[:200])}</code>", TOPIC_MAIN)
-            return await issue_premium_via_fragment(username, months, ctx)
+            return await issue_premium_via_fragment(username, months, ctx, _try, free)
         tk = fragment_transient(e)
         if tk and _try < FRAG_RETRIES:
             log_fragment_attempt(False, fragment_error_kind(e), time.time() - t_call, str(e))
@@ -6259,23 +6278,23 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                 paid = await find_premium_payment(months, t_call - 5, wait=90, t_to=t_call + 300)
                 if paid:
                     if ctx is not None:
-                        ctx["tx_hash"], ctx["from_wallet"] = paid[2], True
+                        ctx["tx_hash"], ctx["from_wallet"], ctx["cost_ton"] = paid[2], True, paid[1]
                     log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
-                    asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0)))
+                    asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
                     return True
             logging.warning(f"временная ошибка fragment premium ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
             await asyncio.sleep(8 if tk == "busy" else 3)
-            return await issue_premium_via_fragment(username, months, ctx, _try + 1)
+            return await issue_premium_via_fragment(username, months, ctx, _try + 1, free)
         if isinstance(e, (requests.exceptions.ReadTimeout, QueueTimeoutError)):
             # запрос ушел, а ответа нет (или прямой перевод отправлен, но не подтвердился): покупка могла пройти. сверяемся с кошельком, а не считаем сбоем
             paid = await find_premium_payment(months, t_start, wait=90)
             if paid:
                 logging.warning(f"premium {months} мес. для {username}: ответ fragment не пришел, но в кошельке есть оплата {paid[1]:.4f} TON ({paid[2][:12]}) — считаем выданным")
                 if ctx is not None:
-                    ctx["tx_hash"] = paid[2]
+                    ctx["tx_hash"], ctx["cost_ton"] = paid[2], paid[1]
                     ctx["from_wallet"] = True
                 log_fragment_attempt(True, "ok (подтверждено по кошельку после таймаута)", time.time() - t_start, str(e)[:120])
-                asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0)))
+                asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
                 return True
             if ctx is not None:
                 ctx["ambiguous"] = True
@@ -11972,6 +11991,9 @@ async def main():
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(problem_auto_check_scheduler())
     asyncio.create_task(recover_interrupted())
+    asyncio.create_task(api_partners.worker())
+    asyncio.create_task(api_partners.hooks_scheduler())
+    asyncio.create_task(api_partners.deposits_scheduler())
     asyncio.create_task(problem_auto_retry_scheduler())
     asyncio.create_task(gift_radar_scheduler())
     asyncio.create_task(gift_queue_scheduler())
@@ -12006,6 +12028,7 @@ async def main():
         if _http_session and not _http_session.closed:
             await _http_session.close()
 
+api_partners.setup(sys.modules[__name__])
 partners.setup(sys.modules[__name__])   # модуль партнерских ботов знает про бота сразу (тесты импортируют bot без main())
 
 if __name__ == "__main__":

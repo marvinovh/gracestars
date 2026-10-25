@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API для партнёров · Grace Stars</title>
+<meta name="description" content="API grace: выдача Telegram Stars и Premium для вашего бота по себестоимости + процент, депозит в TON, уведомления на ваш сервер.">
+<link rel="icon" href="/assets/icon-64.png">
+<style>
+@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Regular.woff2?v=3') format('woff2');font-weight:100 550;font-display:swap}
+@font-face{font-family:'Evolventa';src:url('/assets/fonts/Evolventa-Bold.woff2?v=3') format('woff2');font-weight:551 900;font-display:swap}
+:root{--bg:#08070A;--card:#141217;--card2:#1D1A21;--line:rgba(255,255,255,.08);--mut:#9A949E;--mut2:#6F6A73;--txt:#E7E2E9;--acc:#FF8C27;--acc2:#FCB825;--ok:#4CE06A;--bad:#FF8A84}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:'Evolventa',-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.6;font-size:16px}
+body:before{content:"";position:fixed;inset:-20% -10% auto auto;width:720px;height:720px;border-radius:50%;background:radial-gradient(circle,rgba(255,140,39,.16),rgba(255,140,39,0) 65%);pointer-events:none;z-index:0}
+a{color:#FFA53A;text-decoration:none}a:hover{color:#FFC46B}
+.wrap{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:28px 28px 80px;display:grid;grid-template-columns:240px minmax(0,1fr);gap:48px}
+nav{position:sticky;top:24px;align-self:start;display:flex;flex-direction:column;gap:2px;font-size:14px;max-height:calc(100vh - 48px);overflow:auto}
+nav b{font-size:12px;color:var(--mut2);margin:16px 0 4px;font-weight:700;letter-spacing:.04em}
+nav a{color:var(--mut);padding:5px 10px;border-radius:10px}nav a:hover{color:#fff;background:var(--card)}
+.logo{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:800;color:#fff;margin-bottom:6px}
+.logo i{width:30px;height:30px;border-radius:10px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:inline-flex;align-items:center;justify-content:center;font-style:normal;color:#1A0E00;font-size:18px}
+main{min-width:0}
+h1{font-size:46px;line-height:1.08;margin:6px 0 14px;letter-spacing:-.02em;color:#fff}
+h1 span,.grad{background:linear-gradient(135deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{font-size:28px;margin:56px 0 12px;color:#fff;letter-spacing:-.01em}
+h3{font-size:19px;margin:30px 0 8px;color:#fff}
+p{margin:10px 0}
+.lead{font-size:18px;color:var(--mut);max-width:760px}
+.kicker{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:14px;background:rgba(255,140,39,.14);color:#FFC46B;font-size:13px;font-weight:700}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0}
+.c{border-radius:18px;background:var(--card);border:.5px solid var(--line);padding:16px}
+.c b{display:block;font-size:13px;color:#FFC46B;margin-bottom:4px}.c span{font-size:14px;color:var(--mut)}
+.n{display:inline-flex;width:26px;height:26px;border-radius:13px;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#1A0E00;font-weight:800;font-size:14px;align-items:center;justify-content:center;margin-bottom:8px}
+pre{background:#0E0C10;border:.5px solid var(--line);border-radius:16px;padding:16px 18px;overflow-x:auto;font-size:13.5px;line-height:1.55;margin:12px 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+p code,li code,td code{background:var(--card2);border-radius:6px;padding:1px 6px;font-size:13.5px;color:#FFD9A8}
+pre .k{color:#FF9A2E}pre .s{color:#9FE3A9}pre .c{color:#6F6A73}
+.ep{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:34px 0 6px}
+.ep h3{margin:0}
+.m{font-family:ui-monospace,monospace;font-size:12px;font-weight:700;padding:3px 9px;border-radius:8px}
+.get{background:rgba(50,215,75,.14);color:var(--ok)}.post{background:rgba(255,140,39,.16);color:#FFC46B}
+.path{font-family:ui-monospace,monospace;font-size:15px;color:#fff}
+table{width:100%;border-collapse:collapse;font-size:14.5px;margin:12px 0}
+th{text-align:left;font-size:12px;color:var(--mut2);font-weight:700;padding:8px 10px;border-bottom:.5px solid var(--line)}
+td{padding:9px 10px;border-bottom:.5px solid rgba(255,255,255,.05);vertical-align:top}
+td:first-child{white-space:nowrap}
+.tw{overflow-x:auto}
+.note{border-radius:16px;padding:14px 16px;background:rgba(255,140,39,.08);border:.5px solid rgba(255,165,58,.3);font-size:15px;margin:14px 0}
+.note.ok{background:rgba(50,215,75,.07);border-color:rgba(50,215,75,.3)}
+.req{color:var(--bad);font-size:12px;font-weight:700}.opt{color:var(--mut2);font-size:12px}
+footer{margin-top:70px;font-size:13px;color:var(--mut2)}
+@media (max-width:980px){.wrap{grid-template-columns:minmax(0,1fr);gap:0;padding:20px 16px 60px}nav{position:static;max-height:none;flex-direction:row;flex-wrap:wrap;gap:4px;margin-bottom:20px}nav b{width:100%}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}h1{font-size:34px}}
+@media (max-width:520px){.cards{grid-template-columns:minmax(0,1fr)}h2{font-size:24px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="разделы">
+  <a class="logo" href="/"><i>g</i>grace api</a>
+  <b>начало</b>
+  <a href="#how">как это работает</a>
+  <a href="#start">быстрый старт</a>
+  <a href="#auth">авторизация</a>
+  <a href="#format">ответы и ошибки</a>
+  <b>методы</b>
+  <a href="#me">GET /me</a>
+  <a href="#balance">GET /balance</a>
+  <a href="#price">GET /price</a>
+  <a href="#recipient">GET /recipient</a>
+  <a href="#create">POST /orders</a>
+  <a href="#order">GET /orders/{id}</a>
+  <a href="#orders">GET /orders</a>
+  <a href="#deposit">POST /deposits</a>
+  <a href="#deposit-get">GET /deposits/{id}</a>
+  <b>уведомления</b>
+  <a href="#webhooks">webhook</a>
+  <a href="#signature">проверка подписи</a>
+  <a href="#ping">POST /webhook/test</a>
+  <b>ещё</b>
+  <a href="#statuses">статусы заказа</a>
+  <a href="#limits">лимиты и повторы</a>
+  <a href="#example">пример для бота</a>
+</nav>
+<main>
+<span class="kicker">API для партнёров</span>
+<h1>звёзды для вашего бота <span>по себестоимости</span></h1>
+<p class="lead">у вас свой бот и своя платёжка — вы продаёте звёзды и Telegram Premium своим клиентам по своей цене. grace только выдаёт их через fragment: быстро, с проверкой и с уведомлением на ваш сервер.</p>
+
+<h2 id="how">как это работает</h2>
+<div class="cards">
+  <div class="c"><div class="n">1</div><b>депозит в TON</b><span>пополняете баланс через @CryptoBot в кабинете или через API. от 1 TON</span></div>
+  <div class="c"><div class="n">2</div><b>заказ по API</b><span>клиент оплатил у вас — вы отправляете заказ: сколько звёзд и кому</span></div>
+  <div class="c"><div class="n">3</div><b>выдача</b><span>мы покупаем звёзды на fragment и отправляем получателю, обычно за 3–10 секунд</span></div>
+  <div class="c"><div class="n">4</div><b>уведомление</b><span>присылаем POST на ваш адрес: выдано или отказ (тогда деньги уже вернулись на депозит)</span></div>
+</div>
+<p><b>цена заказа</b> = себестоимость + ваш процент. себестоимость — это цена звёзд на fragment в TON плюс комиссия сети TON за перевод. процент указан в кабинете (обычно 5%). всё считается и списывается в TON, курс рубля на списания не влияет. в ответах есть <code>price_rub_estimate</code> — только для справки.</p>
+<p>депозит невозвратный: он расходуется только на выдачи для вашего бота. если выдача не удалась (например, получатель не найден), списанная сумма сразу возвращается на депозит.</p>
+<p>кабинет со статистикой, ключами и пополнением: <a href="/#/api">grace.eande.dev/#/api</a> (вход через Telegram, аккаунтом владельца).</p>
+
+<h2 id="start">быстрый старт</h2>
+<p><b>1.</b> в кабинете → «интеграция» создайте API-ключ. он показывается один раз — сохраните на сервере.</p>
+<p><b>2.</b> в кабинете → «пополнение» пополните депозит (или методом <a href="#deposit">POST /deposits</a>).</p>
+<p><b>3.</b> укажите адрес для уведомлений в кабинете → «интеграция» и сохраните секрет подписи.</p>
+<p><b>4.</b> создайте первый заказ:</p>
+<pre><code>curl -X POST https://grace.eande.dev/api/v1/orders \
+  -H "Authorization: Bearer gsk_ваш_ключ" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "stars", "quantity": 100, "username": "durov", "external_id": "order-1001", "sale_price_rub": 160}'</code></pre>
+<p>ответ придёт сразу со статусом <code>queued</code>, а когда звёзды дойдут — мы пришлём уведомление <code>order.done</code>. статус можно и спросить: <a href="#order">GET /orders/{id}</a>.</p>
+<div class="note">адрес API: <code>https://grace.eande.dev/api/v1</code>. все запросы — по HTTPS, тело и ответы — JSON в UTF-8.</div>
+
+<h2 id="auth">авторизация</h2>
+<p>в каждом запросе передавайте ключ в заголовке:</p>
+<pre><code>Authorization: Bearer gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</code></pre>
+<p>можно и заголовком <code>X-Api-Key: gsk_…</code>. ключей может быть до 5 — например, отдельный для тестового сервера. ненужный ключ отзывается в кабинете, после этого запросы с ним сразу получают <code>401</code>. храните ключ только на сервере: с ним можно тратить депозит.</p>
+
+<h2 id="format">ответы и ошибки</h2>
+<p>успешный ответ — <code>"ok": true</code> и данные. ошибка — <code>"ok": false</code>, http-статус и объект <code>error</code>:</p>
+<pre><code>{
+  "ok": false,
+  "error": {"code": "insufficient_balance", "message": "на депозите 0.5 TON, нужно 1.12 TON — пополните баланс"},
+  "balance_ton": "0.500000000",
+  "price_ton": "1.120000000"
+}</code></pre>
+<div class="tw"><table>
+<tr><th>http</th><th>code</th><th>что значит и что делать</th></tr>
+<tr><td>400</td><td><code>invalid_request</code></td><td>неверные параметры — текст в <code>message</code></td></tr>
+<tr><td>401</td><td><code>unauthorized</code></td><td>нет ключа, ключ неверный или отозван</td></tr>
+<tr><td>402</td><td><code>insufficient_balance</code></td><td>на депозите не хватает на заказ — пополните и повторите с тем же <code>external_id</code></td></tr>
+<tr><td>403</td><td><code>partner_blocked</code></td><td>доступ к API приостановлен — напишите в поддержку grace</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>заказ или пополнение не найдены</td></tr>
+<tr><td>409</td><td><code>conflict</code></td><td>заказ с таким <code>external_id</code> уже есть, но с другими параметрами</td></tr>
+<tr><td>409</td><td><code>price_changed</code></td><td>цена выше вашего <code>max_price_ton</code></td></tr>
+<tr><td>429</td><td><code>rate_limited</code></td><td>больше заказов в минуту, чем разрешено (см. кабинет). подождите и повторите</td></tr>
+<tr><td>502/503</td><td><code>service_paused</code>, <code>price_unavailable</code>, <code>deposit_unavailable</code>, <code>lookup_unavailable</code></td><td>временная проблема на стороне fragment или CryptoBot — повторите через минуту</td></tr>
+</table></div>
+<p>суммы в TON передаются строками с 9 знаками после точки (нанотоны) — чтобы не терять точность в float.</p>
+
+<h2>методы</h2>
+
+<div class="ep" id="me"><span class="m get">GET</span><span class="path">/api/v1/me</span></div>
+<p>данные партнёра: бот, процент, лимит, баланс, адрес уведомлений.</p>
+<pre><code>{"ok": true, "partner": {"id": 3, "bot": "@your_stars_bot", "fee_percent": 5.0, "rate_limit_per_minute": 10,
+  "balance_ton": "12.345678900", "webhook_url": "https://example.com/grace"}}</code></pre>
+
+<div class="ep" id="balance"><span class="m get">GET</span><span class="path">/api/v1/balance</span></div>
+<p>баланс депозита и сколько примерно звёзд на него можно выдать (по цене заказа на 500 ⭐).</p>
+<pre><code>{"ok": true, "balance_ton": "12.345678900", "stars_estimate": 1120, "ton_rub": 112.4}</code></pre>
+
+<div class="ep" id="price"><span class="m get">GET</span><span class="path">/api/v1/price</span></div>
+<p>сколько спишем за заказ прямо сейчас. параметры: <code>type</code> — <code>stars</code> (по умолчанию) или <code>premium</code>; <code>quantity</code> — звёзд, от 50 до 50 000; <code>months</code> — для premium: 3, 6 или 12.</p>
+<pre><code>GET /api/v1/price?type=stars&amp;quantity=500
+
+{"ok": true, "type": "stars", "quantity": 500,
+ "price_ton": "5.390212400", "cost_ton": "5.133535619", "fee_ton": "0.256676781", "fee_percent": 5.0,
+ "price_rub_estimate": 605.85, "ton_rub": 112.4, "enough_balance": true}</code></pre>
+<p>цена fragment меняется редко, но меняется. чтобы заказ не прошёл дороже ожидаемого, передайте в заказе <code>max_price_ton</code>.</p>
+
+<div class="ep" id="recipient"><span class="m get">GET</span><span class="path">/api/v1/recipient</span></div>
+<p>проверить получателя до заказа. параметры: <code>username</code>; <code>type=premium</code> — проверить, можно ли подарить ему Premium.</p>
+<pre><code>GET /api/v1/recipient?username=durov
+{"ok": true, "username": "@durov", "type": "stars", "found": true, "name": "Pavel Durov", "photo": "https://…"}
+
+GET /api/v1/recipient?username=durov&amp;type=premium
+{"ok": true, "username": "@durov", "type": "premium", "eligible": false, "reason": "already subscribed"}</code></pre>
+<p>метод ограничен 60 запросами в минуту. если проверка временно недоступна (<code>503 lookup_unavailable</code>) — можно создавать заказ без неё: при неверном получателе заказ получит отказ, и деньги вернутся.</p>
+
+<div class="ep" id="create"><span class="m post">POST</span><span class="path">/api/v1/orders</span></div>
+<p>создать заказ. деньги списываются с депозита сразу, выдача идёт в фоне.</p>
+<div class="tw"><table>
+<tr><th>поле</th><th></th><th>описание</th></tr>
+<tr><td><code>type</code></td><td class="opt">необяз.</td><td><code>stars</code> (по умолчанию) или <code>premium</code></td></tr>
+<tr><td><code>quantity</code></td><td class="req">для stars</td><td>сколько звёзд, от 50 до 50 000</td></tr>
+<tr><td><code>months</code></td><td class="req">для premium</td><td>3, 6 или 12</td></tr>
+<tr><td><code>username</code></td><td class="req">обязат.</td><td>юзернейм получателя, с @ или без</td></tr>
+<tr><td><code>external_id</code></td><td class="req">обязат.</td><td>ваш номер заказа, 1–64 символа: латиница, цифры, <code>_ - : .</code>. по нему повтор запроса не создаст второй заказ</td></tr>
+<tr><td><code>sale_price_rub</code></td><td class="opt">необяз.</td><td>за сколько вы продали этот заказ клиенту, ₽. нужно только для вашей статистики прибыли в кабинете</td></tr>
+<tr><td><code>max_price_ton</code></td><td class="opt">необяз.</td><td>не списывать больше этой суммы — иначе <code>409 price_changed</code></td></tr>
+</table></div>
+<pre><code>POST /api/v1/orders
+{"type": "stars", "quantity": 500, "username": "@durov", "external_id": "tg-77812-9", "sale_price_rub": 690}
+
+201 Created
+{"ok": true, "created": true, "order": {
+  "id": 1452, "external_id": "tg-77812-9", "type": "stars", "quantity": 500, "months": null,
+  "username": "@durov", "status": "queued", "price_ton": "5.390212400", "cost_ton": "5.133535619", "fee_ton": "0.256676781",
+  "refunded": false, "error": null, "tx_hash": null, "sale_price_rub": 690.0,
+  "created_at": 1793000000, "done_at": null, "delivery_seconds": null}}</code></pre>
+<div class="note ok"><b>повтор безопасен.</b> если запрос оборвался и вы не знаете, создался ли заказ, — отправьте его ещё раз с тем же <code>external_id</code>. вернётся уже созданный заказ с <code>"created": false</code> и статусом <code>200</code>, второй раз звёзды не выдадутся и деньги не спишутся.</div>
+
+<div class="ep" id="order"><span class="m get">GET</span><span class="path">/api/v1/orders/{id}</span></div>
+<p>заказ по нашему номеру <code>id</code> или по вашему <code>external_id</code>: <code>/api/v1/orders/1452</code> или <code>/api/v1/orders/tg-77812-9</code>. ответ — <code>{"ok": true, "order": {…}}</code>, поля как при создании. у выданного заказа есть <code>tx_hash</code> — перевод в сети TON, его видно на tonviewer.com.</p>
+
+<div class="ep" id="orders"><span class="m get">GET</span><span class="path">/api/v1/orders</span></div>
+<p>список заказов, новые первыми. параметры: <code>limit</code> (1–100, по умолчанию 50), <code>offset</code>, <code>status</code> (<code>queued</code>, <code>processing</code>, <code>done</code>, <code>failed</code>), <code>external_id</code>.</p>
+
+<div class="ep" id="deposit"><span class="m post">POST</span><span class="path">/api/v1/deposits</span></div>
+<p>создать счёт на пополнение депозита в @CryptoBot. тело: <code>{"amount_ton": 10}</code>, от 1 до 5000 TON. счёт действует час.</p>
+<pre><code>{"ok": true, "deposit": {"id": 37, "pay_url": "https://t.me/CryptoBot?start=IV…", "amount_ton": "10.0000"}}</code></pre>
+<p>после оплаты депозит пополняется сам в течение нескольких секунд, владельцу бота приходит сообщение. если CryptoBot удерживает комиссию, зачисляется сумма за её вычетом — это видно в истории пополнений.</p>
+
+<div class="ep" id="deposit-get"><span class="m get">GET</span><span class="path">/api/v1/deposits/{id}</span></div>
+<pre><code>{"ok": true, "deposit": {"id": 37, "amount_ton": "10.0000", "credited_ton": "10.000000000", "status": "paid",
+  "created_at": 1793000100, "paid_at": 1793000160, "pay_url": "https://t.me/CryptoBot?start=IV…"}}</code></pre>
+<p><code>status</code>: <code>pending</code> — ждёт оплаты, <code>paid</code> — зачислено, <code>expired</code> — истёк.</p>
+
+<h2 id="webhooks">уведомления (webhook)</h2>
+<p>укажите адрес в кабинете → «интеграция». требования: <code>https://</code>, домен (не ip-адрес), порт 443 или 8443. когда заказ выдан или получил отказ, мы отправим <code>POST</code> с JSON:</p>
+<pre><code>POST https://your-server.com/grace
+Content-Type: application/json
+X-Grace-Event: order.done
+X-Grace-Timestamp: 1793000007
+X-Grace-Signature: sha256=5c1f0e…
+
+{"event": "order.done", "ts": 1793000007, "order": {"id": 1452, "external_id": "tg-77812-9", "type": "stars", "quantity": 500,
+  "username": "@durov", "status": "done", "price_ton": "5.390212400", "refunded": false, "error": null,
+  "tx_hash": "46da6bd7…", "delivery_seconds": 4.2, …}}</code></pre>
+<div class="tw"><table>
+<tr><th>событие</th><th>когда</th></tr>
+<tr><td><code>order.done</code></td><td>звёзды или Premium выданы получателю</td></tr>
+<tr><td><code>order.failed</code></td><td>отказ, деньги уже на депозите (<code>refunded: true</code>), причина — в <code>error</code></td></tr>
+<tr><td><code>ping</code></td><td>проверка из кабинета или методом <a href="#ping">POST /webhook/test</a></td></tr>
+</table></div>
+<p>ответьте любым кодом <code>2xx</code> в течение 10 секунд. если ответа нет или код другой — повторим через 10 с, 1 мин, 5 мин, 30 мин и 2 ч (всего 6 попыток). одно и то же событие может прийти дважды — обрабатывайте по <code>order.id</code> идемпотентно. журнал последних отправок — в кабинете.</p>
+
+<h3 id="signature">проверка подписи</h3>
+<p>подпись = HMAC-SHA256 секретом из кабинета от строки <code>«{X-Grace-Timestamp}.{тело запроса как есть}»</code>, в hex. сравнивайте с заголовком <code>X-Grace-Signature</code> (без префикса <code>sha256=</code>) и отклоняйте запросы старше 5 минут.</p>
+<pre><code><span class="c"># python (aiohttp / fastapi / flask — тело нужно брать «сырым», до разбора json)</span>
+<span class="k">import</span> hmac, hashlib, time
+
+<span class="k">def</span> grace_ok(secret: str, ts: str, raw_body: bytes, signature: str) -> bool:
+    <span class="k">if</span> abs(time.time() - int(ts)) > 300:
+        <span class="k">return</span> False
+    mac = hmac.new(secret.encode(), ts.encode() + b<span class="s">"."</span> + raw_body, hashlib.sha256).hexdigest()
+    <span class="k">return</span> hmac.compare_digest(mac, signature.removeprefix(<span class="s">"sha256="</span>))</code></pre>
+<pre><code><span class="c">// node.js (express: app.use(express.raw({ type: 'application/json' })))</span>
+<span class="k">const</span> crypto = require(<span class="s">'crypto'</span>);
+<span class="k">function</span> graceOk(secret, ts, rawBody, signature) {
+  <span class="k">if</span> (Math.abs(Date.now() / 1000 - Number(ts)) > 300) <span class="k">return</span> false;
+  <span class="k">const</span> mac = crypto.createHmac(<span class="s">'sha256'</span>, secret).update(ts + <span class="s">'.'</span>).update(rawBody).digest(<span class="s">'hex'</span>);
+  <span class="k">const</span> got = String(signature).replace(<span class="s">'sha256='</span>, <span class="s">''</span>);
+  <span class="k">return</span> got.length === mac.length &amp;&amp; crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(got));
+}</code></pre>
+<pre><code><span class="c">// php</span>
+$raw = file_get_contents(<span class="s">'php://input'</span>);
+$ts  = $_SERVER[<span class="s">'HTTP_X_GRACE_TIMESTAMP'</span>];
+$mac = hash_hmac(<span class="s">'sha256'</span>, $ts . <span class="s">'.'</span> . $raw, $secret);
+$ok  = abs(time() - (int)$ts) &lt;= 300 &amp;&amp; hash_equals($mac, str_replace(<span class="s">'sha256='</span>, <span class="s">''</span>, $_SERVER[<span class="s">'HTTP_X_GRACE_SIGNATURE'</span>]));</code></pre>
+
+<div class="ep" id="ping"><span class="m post">POST</span><span class="path">/api/v1/webhook/test</span></div>
+<p>отправить на ваш адрес событие <code>ping</code> и вернуть результат: <code>{"ok": true, "status_code": 200, "error": null}</code>.</p>
+
+<h2 id="statuses">статусы заказа</h2>
+<div class="tw"><table>
+<tr><th>status</th><th>что происходит</th></tr>
+<tr><td><code>queued</code></td><td>заказ принят, деньги списаны, ждёт очереди на выдачу</td></tr>
+<tr><td><code>processing</code></td><td>покупаем на fragment и отправляем. если fragment не ответил вовремя, заказ остаётся в этом статусе, пока мы проверяем кошелёк (до 40 минут), — звёзды не выдадутся дважды</td></tr>
+<tr><td><code>done</code></td><td>выдано: есть <code>tx_hash</code> и <code>done_at</code></td></tr>
+<tr><td><code>failed</code></td><td>отказ, деньги вернулись на депозит. частые причины: получатель не найден, у получателя уже есть Premium</td></tr>
+</table></div>
+
+<h2 id="limits">лимиты и повторы</h2>
+<ul>
+<li><b>заказов в минуту</b> — по договорённости (видно в кабинете и в <code>GET /me</code>), лишние получают <code>429 rate_limited</code>.</li>
+<li><b>запросов к API</b> — до 600 в минуту с одного ip, проверка получателя — 60 в минуту.</li>
+<li><b>очередь.</b> выдачи идут по одной, обычная выдача — 3–10 секунд. при большом потоке заказ может подождать в <code>queued</code> — это нормально, деньги и заказ не теряются.</li>
+<li><b>сбой сети.</b> повторяйте <code>POST /orders</code> с тем же <code>external_id</code> — дубля не будет.</li>
+<li><b>пауза fragment.</b> если fragment недоступен, новые заказы получают <code>503 service_paused</code>, а уже принятые выдадутся, когда он заработает.</li>
+</ul>
+
+<h2 id="example">пример для бота</h2>
+<p>клиент оплатил у вас — создаём заказ и ждём уведомление (python, aiohttp):</p>
+<pre><code><span class="k">import</span> aiohttp
+
+GRACE = <span class="s">"https://grace.eande.dev/api/v1"</span>
+KEY = <span class="s">"gsk_..."</span>   <span class="c"># из переменных окружения, не в коде</span>
+
+<span class="k">async def</span> grace_order(order_id: int, username: str, stars: int, paid_rub: float) -> dict:
+    body = {<span class="s">"type"</span>: <span class="s">"stars"</span>, <span class="s">"quantity"</span>: stars, <span class="s">"username"</span>: username,
+            <span class="s">"external_id"</span>: f<span class="s">"bot-{order_id}"</span>, <span class="s">"sale_price_rub"</span>: paid_rub}
+    <span class="k">async with</span> aiohttp.ClientSession(headers={<span class="s">"Authorization"</span>: f<span class="s">"Bearer {KEY}"</span>}) <span class="k">as</span> s:
+        <span class="k">for</span> attempt <span class="k">in</span> range(3):   <span class="c"># повтор с тем же external_id безопасен</span>
+            <span class="k">try</span>:
+                <span class="k">async with</span> s.post(f<span class="s">"{GRACE}/orders"</span>, json=body, timeout=aiohttp.ClientTimeout(total=15)) <span class="k">as</span> r:
+                    d = <span class="k">await</span> r.json()
+                    <span class="k">if</span> r.status == 402:
+                        <span class="k">raise</span> RuntimeError(<span class="s">"пополните депозит grace"</span>)
+                    <span class="k">if not</span> d.get(<span class="s">"ok"</span>):
+                        <span class="k">raise</span> RuntimeError(d[<span class="s">"error"</span>][<span class="s">"message"</span>])
+                    <span class="k">return</span> d[<span class="s">"order"</span>]   <span class="c"># status: queued — дальше ждём webhook order.done / order.failed</span>
+            <span class="k">except</span> aiohttp.ClientError:
+                <span class="k">continue</span>
+    <span class="k">raise</span> RuntimeError(<span class="s">"grace недоступен"</span>)</code></pre>
+
+<footer>grace stars · вопросы по интеграции — в поддержку <a href="https://t.me/gracestars_bot">@gracestars_bot</a></footer>
+</main>
+</div>
+</body>
+</html>

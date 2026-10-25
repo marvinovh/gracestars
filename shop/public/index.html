@@ -12,7 +12,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/s/assets/icon-32.png">
 <link rel="apple-touch-icon" href="/s/assets/icon-180.png">
 <link rel="preload" href="/s/assets/fonts/Evolventa-Bold.woff2?v=3" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/s/css/site.css?v=19">
+<link rel="stylesheet" href="/s/css/site.css?v=22">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -32,7 +32,7 @@
 <header class="top" id="top">
   <a class="logo" href="/"><img src="/s/assets/logo.png" alt=""><span>grace stars</span></a>
   <nav class="nav" aria-label="разделы">
-    <a href="#/" data-v="buy">купить</a><a href="#/roulette" data-v="roulette">рулетка</a><a href="#/plus" data-v="plus">grace plus</a><a href="#/refs" data-v="refs">рефералы</a>
+    <a href="#/" data-v="buy">купить</a><a href="#/roulette" data-v="roulette">рулетка</a><a href="#/plus" data-v="plus">grace plus</a><a href="#/refs" data-v="refs">рефералы</a><a href="#/api" data-v="api" class="hidden" id="nav-api">API</a>
   </nav>
   <div class="top-r">
     <a class="ghost tg-open" id="tg-open" href="#" target="_blank" rel="noopener"><svg width="16" height="16"><use href="#tgi"/></svg><span>открыть в Telegram</span></a>
@@ -42,6 +42,7 @@
       <div class="me-menu hidden" id="me-menu">
         <div class="row" id="me-row"></div>
         <a href="#/profile" id="me-prof">профиль</a>
+        <a href="#/api" id="me-api" class="hidden">кабинет API</a>
         <a href="#" id="me-bot" target="_blank" rel="noopener">открыть бота</a>
         <button type="button" id="logout">выйти</button>
       </div>
@@ -138,6 +139,7 @@
 <main class="view hidden" id="v-plus"></main>
 <main class="view hidden" id="v-profile"></main>
 <main class="view hidden" id="v-refs"></main>
+<main class="view hidden" id="v-api"></main>
 
 <footer class="foot">
   <span>© grace stars</span>
@@ -151,6 +153,6 @@
 
 <div id="modal-root"></div>
 <script src="/s/vendor/qrcode.js"></script>
-<script type="module" src="/s/js/site.js?v=27"></script>
+<script type="module" src="/s/js/site.js?v=30"></script>
 </body>
 </html>

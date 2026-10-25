@@ -16,11 +16,11 @@ jobs:
         with:
           python-version: "3.11"
       - name: синтаксис
-        run: python -m py_compile bot.py tg_login.py scraper/*.py
+        run: python -m py_compile bot.py webapp_api.py partners.py api_partners.py tg_login.py scraper/*.py
       - name: ruff — только критичные ошибки (неизвестные имена, синтаксис)
         run: |
           pip install -q ruff
-          ruff check --select E9,F63,F7,F82 --output-format github bot.py tg_login.py scraper
+          ruff check --select E9,F63,F7,F82 --output-format github bot.py webapp_api.py partners.py api_partners.py tg_login.py scraper
 
   build:
     name: сборка образа и импорт бота

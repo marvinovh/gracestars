@@ -346,7 +346,27 @@ const ACH_ICON = {"bag": "<path d=\"M6 8h12l1 12H5z\"/><path d=\"M9 8V6a3 3 0 0 
 const GRAD_BG = 'linear-gradient(135deg, #FF8C27, #FCB825)';
 class ProfileScreen extends Screen {
   constructor(p) { super(p); this.state = { allOrders: false }; }
-  async load() { this.d = await api('/profile'); }
+  async load() {
+    this.d = await api('/profile');
+    if (G.me && G.me.apip && !G.pb) { try { this.ap = await api('/apip/brief'); } catch (e) { this.ap = null; } }
+  }
+  /* API-партнёр: пополнить депозит в TON через cryptobot (счёт открывается в @CryptoBot) */
+  async apDeposit() {
+    const a = this.ap; if (!a) return;
+    const v = await UI.sheet({ title: 'Пополнить депозит API', text: 'в TON через @CryptoBot, от ' + F.num(a.min_deposit) + ' TON. 1 TON ≈ ' + F.int(a.stars_per_ton) + ' ⭐ при заказах по 500 ⭐. депозит невозвратный — идёт только на выдачи вашего бота.',
+      fields: [{ label: 'сумма, TON', ph: '10', numeric: true }], action: 'Создать счёт' });
+    if (!v || !v[0]) return;
+    try {
+      const r = await api('/apip/deposit', { body: { amount: String(v[0]).replace(',', '.') } });
+      UI.open(r.pay_url); UI.toast('после оплаты депозит пополнится сам');
+      const b0 = a.balance_ton, t0 = Date.now();
+      clearInterval(this._apT);
+      this._apT = setInterval(async () => {
+        if (!this.alive || Date.now() - t0 > 600000) return clearInterval(this._apT);
+        try { const x = await api('/apip/brief'); if (x.balance_ton > b0) { clearInterval(this._apT); this.ap = x; UI.haptic('success'); UI.toast('депозит пополнен'); App.schedule(); } } catch (e) { }
+      }, 5000);
+    } catch (e) { UI.err(e); }
+  }
   /* подробности достижения: прогресс, приз, кнопка «забрать» когда выполнено */
   async showAch(a) {
     const pct = Math.min(100, a.cur / a.goal * 100), st = a.claimed ? 'claimed' : a.done ? 'ready' : 'locked';
@@ -403,8 +423,10 @@ class ProfileScreen extends Screen {
     } catch (e) { UI.err(e); }
   }
   renderVals() {
-    const self = this, d = this.d;
+    const self = this, d = this.d, ap = this.ap;
     const name = d.first_name || (d.username ? '@' + d.username : 'вы');
+    const apv = ap ? { hasAp: true, apBot: '@' + ap.bot, apTon: F.num(ap.balance_ton, 4), apRub: F.money0(ap.balance_rub), apStars: F.int(ap.stars_est),
+      apOff: ap.status !== 'active', apDep() { self.apDeposit(); }, apSite() { UI.open(ap.site); } } : { hasAp: false };
     const streak = d.streak || 0;
     const bars = []; for (let i = 0; i < d.disc_days; i++) bars.push({ bg: i < streak ? 'linear-gradient(90deg, #FF8C27, #FCB825)' : '#221F26' });
     const rw = (days, text) => {
@@ -424,6 +446,7 @@ class ProfileScreen extends Screen {
         iconFill: red ? '#FF6961' : 'url(#gsg)', delay: red };
     });
     return {
+      ...apv,
       moreOrders: d.orders.length > ORD_SHORT, moreText: allOrders ? 'Свернуть' : 'Показать все (' + d.orders.length + ')', toggleOrders() { UI.haptic('select'); self.setState({ allOrders: !allOrders }); },
       fastOn: d.fast_buy ? 'true' : 'false', fastBg: d.fast_buy ? GRAD_BG : '#3A3540', fastKnob: d.fast_buy ? '22px' : '2px', toggleFast() { self.toggleFast(); },
       alertSub: d.alert ? 'Напишу, когда цена за 1 ⭐ станет ≤ ' + F.num(d.alert, 2) + ' ₽ (сейчас ' + F.num(d.price_now, 2) + ' ₽)' : 'Выключено — нажмите, чтобы указать цену', alertFg: d.alert ? '#4CE06A' : '#9A949E', openAlert() { self.openAlert(); },

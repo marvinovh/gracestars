@@ -136,6 +136,11 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span style="font-size: 13px; font-weight: 700; line-height: 1.2">Календарь событий</span>
 <span style="font-size: 12px; color: #9A949E">план на сегодня</span>
 </button></template>
+<template data-if="showApip"><button type="button" onClick="{{openApip}}" style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px; display: flex; flex-direction: column; gap: 8px; color: #FFFFFF; text-align: left; cursor: pointer; font-family: inherit">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="url(#gsg)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>
+<span style="font-size: 13px; font-weight: 700; line-height: 1.2">API-партнёры</span>
+<span style="font-size: 12px; color: #9A949E">депозиты и выдачи</span>
+</button></template>
 </div>
 <div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: none">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">звёзды для подарков</span><span style="font-size: 12px; font-weight: 700; color: {{giftFg}}; display: flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{giftDot}}"></span>{{giftStatus}}</span></div>

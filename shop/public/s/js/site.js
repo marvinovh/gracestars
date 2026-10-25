@@ -222,6 +222,9 @@ function renderMe() {
     $('me-bal').textContent = S.pshop ? `· ${money(S.pshop.balance)} ₽` : '';
     $('me-row').textContent = `баланс: ${money(S.pshop ? S.pshop.balance : S.me.balance || 0)} ₽`;
   }
+  const ap = !!(logged && S.me.apip);
+  $('nav-api').classList.toggle('hidden', !ap);
+  $('me-api').classList.toggle('hidden', !ap);
 }
 
 function renderReviews() {
@@ -688,7 +691,7 @@ async function init() {
 
 // ------------------------------------------------------------ разделы: рулетка, grace plus, профиль, рефералы
 
-const VIEWS = ['buy', 'roulette', 'plus', 'profile', 'refs'];
+const VIEWS = ['buy', 'roulette', 'plus', 'profile', 'refs', 'api'];
 let viewTimer = 0;
 const left = sec => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.ceil((sec % 3600) / 60); return h ? `${h} ч ${m === 60 ? 59 : m} мин` : `${Math.max(1, m)} мин`; };
 const dm = ts => { const d = new Date((ts + 3 * 3600) * 1000); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0'); };
@@ -701,18 +704,19 @@ function route() {
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
   $('me').classList.toggle('on', v === 'profile');
   $('me-menu').classList.add('hidden');
-  const titles = { buy: 'звёзды telegram за 5 секунд', roulette: 'рулетка', plus: 'grace plus', profile: 'профиль', refs: 'рефералы' };
+  const titles = { buy: 'звёзды telegram за 5 секунд', roulette: 'рулетка', plus: 'grace plus', profile: 'профиль', refs: 'рефералы', api: 'кабинет API' };
   document.title = 'grace stars — ' + titles[v];
   if (S.curView !== v) window.scrollTo(0, 0);
   S.curView = v;
   if (v === 'buy') return;
   if (!S.token) return gate(v);
-  ({ roulette: viewRoulette, plus: viewPlus, profile: viewProfile, refs: viewRefs })[v]();
+  ({ roulette: viewRoulette, plus: viewPlus, profile: viewProfile, refs: viewRefs, api: viewApi })[v]();
 }
 
 function gate(v) {
   const what = { roulette: ['рулетка', 'крутите бесплатно каждый день: скидки, звёзды, подарки и VPN.'], plus: ['grace plus', 'подписка с кэшбэком, двумя спинами в день и ценой без надбавок.'],
-    profile: ['профиль', 'история покупок, баланс, достижения и настройки.'], refs: ['рефералы', 'приглашайте друзей и получайте процент с их покупок на баланс.'] }[v];
+    profile: ['профиль', 'история покупок, баланс, достижения и настройки.'], refs: ['рефералы', 'приглашайте друзей и получайте процент с их покупок на баланс.'],
+    api: ['кабинет API', 'выдачи звёзд для вашего бота, депозит, ключи и уведомления.'] }[v];
   $('v-' + v).innerHTML = `<div class="pagew"><div class="gate"><svg width="64" height="64" fill="url(#gsg)" style="filter:drop-shadow(0 10px 26px rgba(255,140,39,.6))"><use href="#${v === 'plus' ? 'gem' : 'st'}"/></svg>
     <h1 style="margin:0;font-size:36px">${what[0]}</h1><p>${what[1]}<br>войдите через Telegram — это одна кнопка в боте.</p>
     <button class="pay center" type="button" id="g-in" style="max-width:320px"><span class="sh"></span><span class="t">войти через Telegram</span></button></div></div>`;
@@ -1116,3 +1120,153 @@ async function viewRefs() {
 }
 
 init();
+
+
+// ---- кабинет API-партнёра (#/api, 25.10.2026): обзор, операции, пополнение, интеграция
+const AP = { tab: 'overview', p: '30', f: '', q: '', page: 0, d: null };
+const tonf = (x, n = 4) => (Math.round(Number(x || 0) * 10 ** n) / 10 ** n).toLocaleString('ru-RU', { maximumFractionDigits: n });
+const dtm = ts => { if (!ts) return '—'; const d = new Date((ts + 3 * 3600) * 1000); return dm(ts) + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
+const OST = { done: ['ok', 'выдано'], failed: ['bad', 'отказ · возврат'], queued: ['wait', 'в очереди'], processing: ['wait', 'выдаётся'], checking: ['wait', 'проверяем кошелёк'] };
+
+async function viewApi() {
+  loading('api');
+  try { AP.d = await api('/api/apip/dash?p=' + AP.p); } catch (e) { return errView('api', e); }
+  renderApi();
+}
+
+function renderApi() {
+  const d = AP.d, st = d.stats;
+  const tabs = [['overview', 'обзор'], ['orders', 'операции'], ['deposit', 'пополнение'], ['dev', 'интеграция']];
+  const head = `<div class="ahead">
+      <div class="ahead-l"><span class="kicker">кабинет API</span><h1>@${esc(d.bot)}</h1>
+        <div class="ameta"><span class="pill ${d.status === 'active' ? 'ok' : 'bad'}">${d.status === 'active' ? 'работает' : 'приостановлен'}</span>
+          <span>себестоимость + ${String(d.fee_pct).replace('.', ',')}%</span><i></i><span>до ${d.rate_min} заказов в минуту</span></div></div>
+      <a class="btn2 acc" href="${esc(d.docs)}" target="_blank" rel="noopener">документация API</a></div>
+    <div class="g4">
+      <div class="kpi"><span>депозит</span><b class="grad-t">${tonf(d.balance_ton)} TON</b><small>≈ ${int(d.balance_rub)} ₽</small></div>
+      <div class="kpi"><span>хватит примерно на</span><b>${int(d.stars_est)} ★</b><small>1 TON ≈ ${int(d.stars_per_ton)} ★ при заказах по 500</small></div>
+      <div class="kpi"><span>в работе сейчас</span><b>${d.in_work.n}</b><small>${d.in_work.n ? 'удержано ' + tonf(d.in_work.ton) + ' TON' : 'очередь пуста'}</small></div>
+      <div class="kpi"><span>выдано за всё время</span><b>${int(d.all.stars)} ★</b><small>${int(d.all.orders)} заказов${d.all.premium ? ' · premium ' + d.all.premium : ''}</small></div>
+    </div>
+    <div class="atabs">${tabs.map(([k, n]) => `<button type="button" data-at="${k}" class="${AP.tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  let body = '';
+  if (AP.tab === 'overview') {
+    const per = d.periods.map(([k, n]) => `<button type="button" data-ap="${k}" class="${AP.p === k ? 'on' : ''}">${n}</button>`).join('');
+    const mx = Math.max(1, ...d.days.map(x => Math.max(x.spent, x.revenue)));
+    const bars = d.days.map(x => `<div class="b" title="${x.d}: ${x.orders} заказов · ${int(x.stars)} ★ · потрачено ${money(x.spent)} ₽${x.revenue ? ' · выручка ' + money(x.revenue) + ' ₽ · прибыль ' + money(x.profit) + ' ₽' : ''}">
+        <i style="height:${x.spent / mx * 100}%"></i>${x.profit > 0 ? `<em style="height:${x.profit / mx * 100}%"></em>` : ''}</div>`).join('');
+    const pr = d.price;
+    body = `<div class="pchips">${per}</div>
+      <div class="g4">
+        <div class="kpi"><span>выдач</span><b>${int(st.orders)}</b><small>${int(st.stars)} ★${st.premium ? ' · premium ' + st.premium : ''}${st.failed ? ' · отказов ' + st.failed : ''}</small></div>
+        <div class="kpi"><span>потрачено с депозита</span><b>${tonf(st.spent_ton, 3)} TON</b><small>≈ ${money(st.spent_rub)} ₽ по курсу на момент выдач</small></div>
+        <div class="kpi"><span>ваша выручка</span><b>${st.revenue_rub != null ? money(st.revenue_rub) + ' ₽' : '—'}</b><small>${st.revenue_rub != null ? 'по ' + st.with_price + ' заказам с ценой продажи' : 'передавайте sale_price_rub в заказе'}</small></div>
+        <div class="kpi"><span>ваша прибыль</span><b style="color:${(st.profit_rub || 0) >= 0 ? 'var(--ok)' : 'var(--bad)'}">${st.profit_rub != null ? money(st.profit_rub) + ' ₽' : '—'}</b><small>${st.margin_pct != null ? 'маржа ' + String(st.margin_pct).replace('.', ',') + '%' : 'выручка − списано с депозита'}</small></div>
+      </div>
+      <div class="g2">
+        <div class="card"><h2>по дням · 30 дней</h2><div class="abars">${bars}</div><div class="axl"><span>${d.days[0].d}</span><span>${d.days[14].d}</span><span>сегодня</span></div>
+          <p class="mut2" style="font-size:13px;margin:10px 0 0"><span style="color:#FF9A2E">■</span> потрачено с депозита, ₽ · <span style="color:var(--ok)">■</span> ваша прибыль (если передаёте цену продажи). наведите на столбик — подробности</p></div>
+        <div class="card"><h2>цена сейчас</h2>
+          ${[100, 500, 1000].map(n => `<div class="ln"><span>${int(n)} ★</span><span>${pr.stars[n] != null ? tonf(pr.stars[n]) + ' TON <span class="mut2">≈ ' + money(pr.stars[n] * d.ton_rub) + ' ₽</span>' : '—'}</span></div>`).join('')}
+          ${[3, 6, 12].map(m => `<div class="ln"><span>premium ${m} мес.</span><span>${pr.premium[m] != null ? tonf(pr.premium[m]) + ' TON <span class="mut2">≈ ' + money(pr.premium[m] * d.ton_rub) + ' ₽</span>' : '—'}</span></div>`).join('')}
+          <p class="mut2" style="font-size:13px;margin:12px 0 0;line-height:1.45">цена = себестоимость (цена fragment + комиссия сети TON) + ${String(d.fee_pct).replace('.', ',')}%. курс 1 TON ≈ ${money(d.ton_rub)} ₽ — только для справки, списываем в TON.</p></div>
+      </div>
+      <div class="g3"><div class="kpi"><span>средняя выдача</span><b>${st.avg_sec != null ? String(st.avg_sec).replace('.', ',') + ' с' : '—'}</b></div>
+        <div class="kpi"><span>пополнено за период</span><b>${tonf(st.deposits_ton, 3)} TON</b><small>${st.deposits_n} пополнений</small></div>
+        <div class="kpi"><span>отказов за период</span><b>${st.failed}</b><small>деньги за них вернулись на депозит</small></div></div>`;
+  } else if (AP.tab === 'orders') {
+    body = `<div class="card"><div class="rowx" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+        <div class="pchips">${[['', 'все'], ['done', 'выдано'], ['work', 'в работе'], ['failed', 'отказ']].map(([k, n]) => `<button type="button" data-of="${k}" class="${AP.f === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+        <input class="inp2" id="ao-q" style="max-width:320px" placeholder="поиск: external_id, @получатель, номер" value="${esc(AP.q)}"></div><div id="ao-list"><span class="spinner"></span></div></div>`;
+  } else if (AP.tab === 'deposit') {
+    const deps = d.deposits.length ? `<div class="tblw"><table class="tbl"><tr><th>когда</th><th class="r">сумма</th><th class="r">зачислено</th><th>статус</th></tr>${d.deposits.map(x => `<tr><td>${dtm(x.created)}</td><td class="r">${tonf(x.amount)} TON</td>
+        <td class="r">${x.credited != null ? tonf(x.credited) + ' TON' + (x.fee ? `<br><span class="mut2" style="font-size:12px">комиссия ${tonf(x.fee)}</span>` : '') : '—'}</td>
+        <td>${x.status === 'paid' ? '<span class="pill ok">зачислено</span>' : x.status === 'pending' ? `<a class="pill wait" href="${esc(x.url)}" target="_blank" rel="noopener">ждёт оплаты →</a>` : '<span class="pill bad">истёк</span>'}</td></tr>`).join('')}</table></div>` : '<p class="mut" style="margin:0">пополнений пока не было</p>';
+    body = `<div class="g2"><div class="card"><h2>история пополнений</h2>${deps}</div>
+      <div class="card"><h2>пополнить депозит</h2><p class="mut" style="margin:0 0 12px;font-size:14px;line-height:1.5">в TON через @CryptoBot, от ${d.min_deposit} TON. счёт откроется в Telegram, после оплаты депозит пополнится сам за несколько секунд. депозит невозвратный — он расходуется только на выдачи для вашего бота.</p>
+        <div class="rowx"><input class="inp2" id="ad-amt" inputmode="decimal" placeholder="сумма в TON, например 10"><button class="btn2 acc" type="button" id="ad-go">пополнить</button></div>
+        <p class="mut2" id="ad-est" style="font-size:13px;margin:10px 0 0">1 TON ≈ ${int(d.stars_per_ton)} ★ по текущей цене</p></div></div>`;
+  } else {
+    const keys = d.keys.length ? d.keys.map(k => `<div class="ord"><div class="w"><b class="mono">${esc(k.prefix)}…</b><span>${esc(k.name || 'без названия')} · создан ${dtm(k.created)} · ${k.last ? 'использован ' + dtm(k.last) : 'ещё не использовался'}</span></div>
+        ${k.revoked ? '<span class="pill bad">отозван</span>' : `<button class="btn2" type="button" data-kr="${k.id}">отозвать</button>`}</div>`).join('') : '<p class="mut" style="margin:0">ключей пока нет — создайте первый</p>';
+    const wh = d.webhook;
+    const hooks = d.hooks.length ? `<div class="tblw"><table class="tbl"><tr><th>когда</th><th>событие</th><th>результат</th><th class="r hm">время</th></tr>${d.hooks.map(h => `<tr><td>${dtm(h.ts)}</td><td>${esc(h.event)}${h.order ? ' #' + h.order : ''}</td>
+        <td>${h.error ? `<span class="pill bad">${esc(h.error).slice(0, 60)}</span>` : `<span class="pill ok">${h.code}</span>`}</td><td class="r hm">${h.ms} мс</td></tr>`).join('')}</table></div>` : '<p class="mut" style="margin:0;font-size:14px">уведомлений ещё не было</p>';
+    body = `<div class="g2"><div style="display:flex;flex-direction:column;gap:20px">
+        <div class="card"><h2>уведомления (webhook)</h2><p class="mut" style="margin:0 0 12px;font-size:14px;line-height:1.5">когда заказ выдан или получил отказ, мы отправим POST с JSON на ваш адрес — не нужно опрашивать статус. запрос подписан секретом (заголовок X-Grace-Signature), повторяем до 6 раз, пока не ответите 2xx.</p>
+          <div class="rowx"><input class="inp2" id="wh-url" placeholder="https://ваш-сервер/grace/webhook" value="${esc(wh.url || '')}"><button class="btn2 acc" type="button" id="wh-save">сохранить</button></div>
+          ${wh.url ? `<div class="keybox"><span class="mut2" style="font-size:12px">секрет для проверки подписи</span><div class="mono" id="wh-sec" style="margin-top:4px">${'•'.repeat(24)}</div></div>
+          <div class="rowx" style="flex-wrap:wrap;gap:8px"><button class="btn2" type="button" id="wh-show">показать секрет</button><button class="btn2" type="button" id="wh-copy">скопировать</button><button class="btn2" type="button" id="wh-rot">новый секрет</button><button class="btn2 acc" type="button" id="wh-test">проверить</button></div>` : ''}</div>
+        <div class="card"><h2>последние уведомления</h2>${hooks}</div></div>
+      <div class="card"><h2>API-ключи</h2><p class="mut" style="margin:0 0 12px;font-size:14px;line-height:1.5">ключ передаётся в заголовке <span class="mono" style="white-space:nowrap;word-break:normal">Authorization: Bearer gsk_…</span>. показываем его один раз — сохраните у себя. храните ключ только на сервере, не в коде бота на клиенте.</p>
+        ${keys}<div class="rowx" style="margin-top:14px"><input class="inp2" id="k-name" placeholder="название, например «основной сервер»"><button class="btn2 acc" type="button" id="k-new">создать ключ</button></div>
+        <p class="mut2" style="font-size:13px;margin:14px 0 0">адрес API: <span class="mono">${esc(location.origin)}/api/v1/</span> · <a href="${esc(d.docs)}" target="_blank" rel="noopener">документация</a></p></div></div>`;
+  }
+  $('v-api').innerHTML = `<div class="pagew">${head}${body}</div>`;
+  const V = $('v-api');
+  V.querySelectorAll('[data-at]').forEach(b => b.onclick = () => { AP.tab = b.dataset.at; renderApi(); });
+  V.querySelectorAll('[data-ap]').forEach(b => b.onclick = async () => { AP.p = b.dataset.ap; await viewApi(); });
+  if (AP.tab === 'orders') {
+    V.querySelectorAll('[data-of]').forEach(b => b.onclick = () => { AP.f = b.dataset.of; AP.page = 0; renderApi(); });
+    let t = 0;
+    $('ao-q').oninput = e => { clearTimeout(t); t = setTimeout(() => { AP.q = e.target.value.trim(); AP.page = 0; loadApiOrders(); }, 350); };
+    loadApiOrders();
+  }
+  if (AP.tab === 'deposit') {
+    $('ad-amt').oninput = e => { const v = Number(String(e.target.value).replace(',', '.')); $('ad-est').textContent = v > 0 ? `≈ ${int(v * d.stars_per_ton)} ★ · ≈ ${int(v * d.ton_rub)} ₽` : `1 TON ≈ ${int(d.stars_per_ton)} ★ по текущей цене`; };
+    $('ad-go').onclick = async () => {
+      const w = window.open('', '_blank');
+      try {
+        const r = await api('/api/apip/deposit', { method: 'POST', body: { amount: $('ad-amt').value.replace(',', '.') } });
+        if (w) w.location.href = r.pay_url; else window.open(r.pay_url, '_blank');
+        toast('счёт открыт в CryptoBot — после оплаты депозит пополнится сам');
+        const b0 = d.balance_ton, t0 = Date.now();
+        clearInterval(viewTimer);
+        viewTimer = setInterval(async () => { if (Date.now() - t0 > 900000) return clearInterval(viewTimer); try { const x = await api('/api/apip/brief'); if (x.balance_ton > b0) { clearInterval(viewTimer); toast('депозит пополнен'); viewApi(); } } catch (_) {} }, 5000);
+      } catch (e) { if (w) w.close(); toast(e.message); }
+    };
+  }
+  if (AP.tab === 'dev') {
+    $('wh-save').onclick = async () => {
+      try { const r = await api('/api/apip/webhook', { method: 'POST', body: { url: $('wh-url').value.trim() } }); toast(r.secret ? 'адрес сохранён' : 'уведомления выключены'); viewApi(); } catch (e) { toast(e.message); }
+    };
+    if ($('wh-show')) {
+      $('wh-show').onclick = () => { $('wh-sec').textContent = d.webhook.secret; };
+      $('wh-copy').onclick = async () => { try { await navigator.clipboard.writeText(d.webhook.secret); toast('секрет скопирован'); } catch (_) { $('wh-sec').textContent = d.webhook.secret; toast('выделите и скопируйте вручную'); } };
+      $('wh-rot').onclick = async () => { if (!confirm('сделать новый секрет? старый перестанет подходить к подписи сразу')) return; try { await api('/api/apip/webhook/secret', { method: 'POST' }); toast('новый секрет создан'); viewApi(); } catch (e) { toast(e.message); } };
+      $('wh-test').onclick = async () => { try { const r = await api('/api/apip/webhook/test', { method: 'POST' }); toast(r.error ? 'не дошло: ' + r.error : 'дошло, ваш сервер ответил ' + r.code); viewApi(); } catch (e) { toast(e.message); } };
+    }
+    $('k-new').onclick = async () => {
+      try {
+        const r = await api('/api/apip/keys', { method: 'POST', body: { name: $('k-name').value.trim() } });
+        openModal(`<h2 style="margin:0 0 8px">новый API-ключ</h2><p class="mut" style="margin:0;font-size:14px">скопируйте и сохраните — больше мы его не покажем.</p>
+          <div class="keybox mono" id="nk">${esc(r.key)}</div><div class="rowx" style="gap:8px"><button class="btn2 acc" type="button" id="nk-c">скопировать</button><button class="btn2" type="button" id="nk-x">готово</button></div>`, { onClose: viewApi });
+        $('nk-c').onclick = async () => { try { await navigator.clipboard.writeText(r.key); toast('ключ скопирован'); } catch (_) { toast('выделите ключ и скопируйте вручную'); } };
+        $('nk-x').onclick = () => closeModal();
+      } catch (e) { toast(e.message); }
+    };
+    V.querySelectorAll('[data-kr]').forEach(b => b.onclick = async () => {
+      if (!confirm('отозвать ключ? запросы с ним сразу перестанут работать')) return;
+      try { await api(`/api/apip/keys/${b.dataset.kr}/revoke`, { method: 'POST' }); toast('ключ отозван'); viewApi(); } catch (e) { toast(e.message); }
+    });
+  }
+}
+
+async function loadApiOrders() {
+  const box = $('ao-list'); if (!box) return;
+  let r;
+  try { r = await api(`/api/apip/orders?f=${AP.f}&q=${encodeURIComponent(AP.q)}&page=${AP.page}`); } catch (e) { box.innerHTML = `<p class="mut">${esc(e.message)}</p>`; return; }
+  if (!r.rows.length) { box.innerHTML = '<p class="mut" style="margin:0">заказов не найдено</p>'; return; }
+  box.innerHTML = `<div class="tblw"><table class="tbl"><tr><th>№</th><th>когда</th><th>что</th><th>кому</th><th class="r">списано</th><th class="r hm">продали</th><th class="r hm">прибыль</th><th>статус</th></tr>
+    ${r.rows.map(o => { const s = OST[o.internal] || ['wait', o.status];
+      return `<tr><td>#${o.id}<br><span class="mut2 mono" style="font-size:11px">${esc(o.external_id)}</span></td><td>${dtm(o.created_at)}</td>
+        <td>${o.type === 'stars' ? int(o.quantity) + ' ★' : 'premium ' + o.months + ' мес.'}</td><td>${esc(o.username)}</td>
+        <td class="r">${tonf(o.price_ton)} TON${o.spent_rub != null ? `<br><span class="mut2" style="font-size:12px">≈ ${money(o.spent_rub)} ₽</span>` : ''}</td>
+        <td class="r hm">${o.sale_price_rub != null ? money(o.sale_price_rub) + ' ₽' : '—'}</td>
+        <td class="r hm" style="color:${(o.profit_rub || 0) >= 0 ? 'var(--ok)' : 'var(--bad)'}">${o.profit_rub != null ? money(o.profit_rub) + ' ₽' : '—'}</td>
+        <td><span class="pill ${s[0]}" title="${esc(o.error || '')}">${s[1]}</span>${o.tx_hash ? `<br><a style="font-size:12px" href="https://tonviewer.com/transaction/${esc(o.tx_hash)}" target="_blank" rel="noopener">tonviewer</a>` : ''}${o.error && o.internal === 'failed' ? `<br><span class="mut2" style="font-size:12px">${esc(o.error)}</span>` : ''}</td></tr>`; }).join('')}</table></div>
+    <div class="apager"><span class="mut2" style="font-size:13px">${r.page * r.per + 1}–${Math.min(r.found, (r.page + 1) * r.per)} из ${r.found}</span>
+      <button class="btn2" type="button" id="ao-prev" ${r.page ? '' : 'disabled'}>‹</button><button class="btn2" type="button" id="ao-next" ${r.page + 1 < r.pages ? '' : 'disabled'}>›</button></div>`;
+  $('ao-prev').onclick = () => { AP.page--; loadApiOrders(); };
+  $('ao-next').onclick = () => { AP.page++; loadApiOrders(); };
+}

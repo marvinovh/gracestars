@@ -22,6 +22,7 @@ from aiohttp import web
 
 B = None                     # модуль бота, задается в start()
 import partners
+import api_partners as AP
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 PORT = int(os.getenv("WEBAPP_PORT", "8095"))
 WEBAPP_URL = os.getenv("WEBAPP_URL", "https://grace.richvpn.fun")
@@ -534,7 +535,17 @@ async def me(request):
     return ok(id=u["id"], first_name=u.get("first_name"), username=u.get("username"), is_admin=adm, role=role, role_name=B.ROLES[role][0] if role else None,
               perms=list(B.ROLES[role][2]) if role else [], balance=round(row[2], 2) if row else 0, bot_username=B.BOT_USERNAME,
               site_url=SITE_URL, theme=B.user_theme(uid_of(request)) if not request.get("pb") else ((B.pb_row(request["pb"]) or {}).get("theme") or "classic"), plus=B.is_plus(uid_of(request)),
-              brand=_brand(request))
+              brand=_brand(request), apip=_apip_brief(request))
+
+def _apip_brief(request):
+    """API-партнёр: баланс депозита и примерно сколько звёзд хватит (мини-апп показывает карточку в профиле, сайт — раздел «API»)"""
+    if request.get("pb"):
+        return None
+    b = AP.brief(uid_of(request))
+    if not b:
+        return None
+    b.pop("_p", None)
+    return b
 
 _hit_cache = {"ts": 0.0, "n": 500}
 
@@ -1715,7 +1726,8 @@ async def admin_summary(request):
         r, oc, sc = q1(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {B.OWN_OUT}", (a, b))
         c = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (a, b))[0]
         pr = B.plus_income(int(a), int(b))[1]   # подписки grace plus: в выручку и прибыль без себестоимости
-        rev.append(round(r + pr)); prof.append(round(r + pr - c - sum(B.bonus_expense(int(a), int(b))))); pords.append(oc); pstars.append(sc)
+        ar, ac, _ = AP.api_profit_rub(int(a), int(b))   # API-партнёры: в прибыль — наш доход с выдач
+        rev.append(round(r + pr)); prof.append(round(r + pr - c - sum(B.bonus_expense(int(a), int(b))) + ar - ac)); pords.append(oc); pstars.append(sc)
         da, db = datetime.datetime.fromtimestamp(a, B.MSK), datetime.datetime.fromtimestamp(min(b, now), B.MSK)
         pl.append(f"{da:%d.%m %H:%M}–{db:%H:%M}" if step < 86400 else f"{da:%d.%m.%Y}")
     _, _, p_profit = B.net_profit(int(st), en)
@@ -2246,7 +2258,8 @@ async def admin_margin(request):
               "AND ts >= ? AND ts < ? GROUP BY reason, meta ORDER BY SUM(delta) DESC", (*B.FREE_BALANCE_REASONS, st, en))
     gifts = q1("SELECT COALESCE(SUM(cost_rub), 0), COUNT(*) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (st, en)) if B.gifts_in_profit() else (0, 0)
     partner = q1("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM partner_ledger WHERE kind = 'earn' AND ts >= ? AND ts < ?", (st, en))
-    gross = revenue + plus_sum - cost
+    api_rev, api_cost, api_n = AP.api_profit_rub(st, en)
+    gross = revenue + plus_sum - cost + api_rev - api_cost
     names = {"reward": "награды за достижения", "promo": "промокоды на баланс", "admin": "начислено админом", "cashback": "кэшбэк grace plus"}
     items = [{"name": "рефбонусы", "sum": round(ref[0] or 0, 2), "n": ref[1]}]
     for reason, meta, sm, n in free:
@@ -2262,6 +2275,7 @@ async def admin_margin(request):
     disc_list = sorted(({"name": k, "sum": round(v[0], 2), "n": v[1]} for k, v in disc.items()), key=lambda x: -x["sum"])
     loss.sort(key=lambda x: x["margin"])
     return ok(p=p, revenue=round(revenue, 2), plus=round(plus_sum, 2), cost=round(cost, 2), gross=round(gross, 2), sales=len(txs),
+              api=round(api_rev - api_cost, 2), api_n=api_n,
               discounts=disc_list, disc_total=round(sum(d["sum"] for d in disc_list), 2), expenses=items, exp_total=round(sum(i["sum"] for i in items), 2),
               net=round(net, 2), loss=loss[:15], loss_n=len(loss))
 
@@ -2942,6 +2956,245 @@ async def admin_settings_save(request):
     return ok(errors=errors, changed=changed)
 
 
+# ---------------------------------------------------------------- API для партнёров (api_partners.py): публичный API по ключу
+
+def jresp(data, status=200):
+    """ответ публичного API: кириллица как есть (не \\uXXXX)"""
+    return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+def api_err(e: "AP.ApiError"):
+    return jresp({"ok": False, "error": {"code": e.code, "message": e.message}, **e.extra}, status=e.status)
+
+def need_key(handler):
+    """публичный API партнёра: ключ в заголовке Authorization: Bearer gsk_… (или X-Api-Key)"""
+    async def wrap(request):
+        h = request.headers.get("Authorization", "")
+        key = h[7:].strip() if h.lower().startswith("bearer ") else request.headers.get("X-Api-Key", "").strip()
+        p = AP.partner_by_key(key)
+        if not p:
+            return api_err(AP.ApiError("unauthorized", "неверный или отозванный API-ключ", 401))
+        if p["status"] != "active":
+            return api_err(AP.ApiError("partner_blocked", "доступ к API приостановлен — напишите в поддержку grace", 403))
+        request["apip"] = p
+        try:
+            return await handler(request)
+        except AP.ApiError as e:
+            return api_err(e)
+    return wrap
+
+def _qint(request, name, default=None):
+    v = request.query.get(name)
+    if v in (None, ""):
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        raise AP.ApiError("invalid_request", f"{name} — целое число")
+
+async def v1_me(request):
+    p = request["apip"]
+    return jresp({"ok": True, "partner": {"id": p["id"], "bot": "@" + p["bot_username"], "fee_percent": p["fee_pct"], "rate_limit_per_minute": p["rate_min"],
+                              "balance_ton": f"{AP.ton(p['balance']):.9f}", "webhook_url": p["webhook_url"]}})
+
+async def v1_balance(request):
+    p = AP.partner(request["apip"]["id"])
+    spt = await AP.stars_per_ton(p)
+    return jresp({"ok": True, "balance_ton": f"{AP.ton(p['balance']):.9f}", "stars_estimate": int(AP.ton(p["balance"]) * spt),
+                              "ton_rub": float(await B.get_ton_rub() or 0)})
+
+async def v1_price(request):
+    p = request["apip"]
+    kind = request.query.get("type", "stars")
+    if kind == "premium":
+        qty = _qint(request, "months")
+        if qty not in AP.PREMIUM_MONTHS:
+            raise AP.ApiError("invalid_request", "months — 3, 6 или 12")
+    elif kind == "stars":
+        qty = _qint(request, "quantity")
+        if qty is None or not AP.API_MIN_STARS <= qty <= AP.API_MAX_STARS:
+            raise AP.ApiError("invalid_request", f"quantity — от {AP.API_MIN_STARS} до {AP.API_MAX_STARS}")
+    else:
+        raise AP.ApiError("invalid_request", "type — stars или premium")
+    try:
+        q = await AP.quote(p, kind, qty)
+    except ValueError as e:
+        raise AP.ApiError("price_unavailable", str(e), 503)
+    rate = float(await B.get_ton_rub() or 0)
+    return jresp({"ok": True, "type": kind, **({"quantity": qty} if kind == "stars" else {"months": qty}),
+                              "price_ton": f"{AP.ton(q['charge']):.9f}", "cost_ton": f"{AP.ton(q['cost']):.9f}", "fee_ton": f"{AP.ton(q['fee']):.9f}",
+                              "fee_percent": p["fee_pct"], "price_rub_estimate": round(AP.ton(q["charge"]) * rate, 2), "ton_rub": rate,
+                              "enough_balance": AP.partner(p["id"])["balance"] >= q["charge"]})
+
+async def v1_recipient(request):
+    un = request.query.get("username", "").strip().lstrip("@")
+    if not AP.UN_RX.fullmatch(un):
+        raise AP.ApiError("invalid_request", "username — юзернейм Telegram")
+    if request.query.get("type") == "premium":
+        okk, why = await B.premium_eligible("@" + un)
+        return jresp({"ok": True, "username": "@" + un, "type": "premium", "eligible": bool(okk), "reason": why or None})
+    r = await B.recipient_lookup("@" + un)
+    if r is None:
+        raise AP.ApiError("lookup_unavailable", "проверка получателя сейчас недоступна — можно создать заказ без неё", 503)
+    if r.get("ok"):
+        return jresp({"ok": True, "username": "@" + un, "type": "stars", "found": True, "name": r.get("name"), "photo": r.get("photo")})
+    return jresp({"ok": True, "username": "@" + un, "type": "stars", "found": False, "reason": r.get("reason")})
+
+async def v1_order_create(request):
+    p = request["apip"]
+    try:
+        d = await request.json()
+    except Exception:
+        raise AP.ApiError("invalid_request", "тело запроса — JSON")
+    if not isinstance(d, dict):
+        raise AP.ApiError("invalid_request", "тело запроса — JSON-объект")
+    o, new = await AP.create_order(p, d)
+    return jresp({"ok": True, "created": new, "order": AP.order_json(o)}, status=201 if new else 200)
+
+async def v1_order_get(request):
+    p = request["apip"]
+    ref = request.match_info["ref"]
+    o = AP.order(p["id"], oid=int(ref)) if ref.isdigit() else None
+    if not o:
+        o = AP.order(p["id"], ext_id=ref)
+    if not o:
+        raise AP.ApiError("not_found", "заказ не найден", 404)
+    return jresp({"ok": True, "order": AP.order_json(o)})
+
+async def v1_orders(request):
+    p = request["apip"]
+    ext = request.query.get("external_id")
+    if ext:
+        o = AP.order(p["id"], ext_id=ext)
+        return jresp({"ok": True, "orders": [AP.order_json(o)] if o else []})
+    lim = max(1, min(100, _qint(request, "limit", 50)))
+    off = max(0, _qint(request, "offset", 0))
+    st = request.query.get("status", "")
+    rows = AP.qa(f"SELECT {', '.join(AP.O_COLS)} FROM api_orders WHERE partner_id = ?" + (" AND status = ?" if st in ("queued", "done", "failed") else
+                 " AND status IN ('processing', 'checking')" if st == "processing" else "") + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                 (p["id"], st, lim, off) if st in ("queued", "done", "failed") else (p["id"], lim, off))
+    return jresp({"ok": True, "orders": [AP.order_json(AP._o(r)) for r in rows], "limit": lim, "offset": off})
+
+async def v1_deposit(request):
+    p = request["apip"]
+    try:
+        d = await request.json()
+    except Exception:
+        d = {}
+    r = await AP.create_deposit(p, (d or {}).get("amount_ton"))
+    return jresp({"ok": True, "deposit": r})
+
+async def v1_deposit_get(request):
+    p = request["apip"]
+    x = AP.q1("SELECT id, amount, credited, fee, status, created_at, paid_at, pay_url FROM api_deposits WHERE id = ? AND partner_id = ?", (int(request.match_info["did"]), p["id"]))
+    if not x:
+        raise AP.ApiError("not_found", "пополнение не найдено", 404)
+    return jresp({"ok": True, "deposit": {"id": x[0], "amount_ton": f"{AP.ton(x[1]):.4f}", "credited_ton": f"{AP.ton(x[2]):.9f}" if x[2] is not None else None,
+                              "status": x[4], "created_at": x[5], "paid_at": x[6], "pay_url": x[7]}})
+
+async def v1_webhook_test(request):
+    p = AP.partner(request["apip"]["id"])
+    if not p["webhook_url"]:
+        raise AP.ApiError("invalid_request", "адрес уведомлений не задан — укажите его в кабинете")
+    code, e = await AP.send_hook(p, "ping", {"message": "проверка уведомлений grace"})
+    return jresp({"ok": e is None, "status_code": code, "error": e})
+
+
+# ---------------------------------------------------------------- кабинет API-партнёра (сайт) и карточка в профиле мини-аппа
+
+def need_apip(handler):
+    async def wrap(request):
+        if request.get("pb"):
+            return err("not found", 404)
+        p = AP.partner_of(uid_of(request))
+        if not p:
+            return err("вы не API-партнёр", 403)
+        request["apip"] = p
+        try:
+            return await handler(request)
+        except AP.ApiError as e:
+            return err(e.message, e.status)
+    return wrap
+
+async def apip_dash(request):
+    return ok(**await AP.dash(request["apip"], request.query.get("p", "30")))
+
+async def apip_brief(request):
+    p = request["apip"]
+    spt = await AP.stars_per_ton(p)
+    rate = float(await B.get_ton_rub() or 0)
+    return ok(bot=p["bot_username"], balance_ton=AP.ton(p["balance"]), balance_rub=round(AP.ton(p["balance"]) * rate, 2), stars_est=int(AP.ton(p["balance"]) * spt),
+              stars_per_ton=round(spt, 1), min_deposit=AP.API_MIN_DEPOSIT, status=p["status"], site=AP.site_url() + "#/api")
+
+async def apip_orders(request):
+    try:
+        page = int(request.query.get("page", 0))
+    except ValueError:
+        page = 0
+    return ok(**AP.orders_page(request["apip"]["id"], request.query.get("f", ""), request.query.get("q", "").strip()[:64], page))
+
+async def apip_deposit(request):
+    d = await body(request)
+    return ok(**await AP.create_deposit(request["apip"], d.get("amount"), uid_of(request)))
+
+async def apip_key_new(request):
+    p = request["apip"]
+    if AP.q1("SELECT COUNT(*) FROM api_keys WHERE partner_id = ? AND revoked_at IS NULL", (p["id"],))[0] >= 5:
+        return err("не больше 5 действующих ключей — отзовите ненужный")
+    d = await body(request)
+    return ok(key=AP.new_key(p["id"], str(d.get("name") or "")))
+
+async def apip_key_revoke(request):
+    if not AP.revoke_key(request["apip"]["id"], int(request.match_info["kid"])):
+        return err("ключ не найден")
+    return ok()
+
+async def apip_webhook(request):
+    d = await body(request)
+    sec, why = AP.set_webhook(request["apip"]["id"], d.get("url"))
+    if why:
+        return err(why)
+    return ok(secret=sec)
+
+async def apip_secret(request):
+    return ok(secret=AP.rotate_secret(request["apip"]["id"]))
+
+async def apip_test(request):
+    p = AP.partner(request["apip"]["id"])
+    if not p["webhook_url"]:
+        return err("сначала укажите адрес")
+    code, e = await AP.send_hook(p, "ping", {"message": "проверка уведомлений grace"})
+    return ok(code=code, error=e)
+
+
+# ---------------------------------------------------------------- админка: API-партнёры
+
+async def admin_apip(request):
+    return ok(rows=AP.admin_list(), fee=AP.API_DEFAULT_FEE, rate=AP.API_DEFAULT_RATE)
+
+async def admin_apip_create(request):
+    d = await body(request)
+    pid, why = AP.create_partner(d.get("owner"), d.get("bot"), d.get("fee", AP.API_DEFAULT_FEE), uid_of(request))
+    if why:
+        return err(why)
+    p = AP.partner(pid)
+    await B.log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>новый API-партнёр @{html.escape(p['bot_username'])}</b>\n\n"
+                         f"владелец: {B.user_tag(p['owner_id'])} · {p['fee_pct']:g}% сверху себестоимости · завёл {B.user_tag(uid_of(request))}", B.TOPIC_MAIN)
+    await AP._tell(p["owner_id"], f"🤝 вы подключены к API grace для бота @{p['bot_username']}.\n\n"
+                                  f"кабинет: {AP.site_url()}#/api (вход через Telegram) — там ключи API, пополнение депозита в TON и статистика.\n"
+                                  f"документация: {AP.site_url()}docs-api")
+    return ok(id=pid)
+
+async def admin_apip_update(request):
+    d = await body(request)
+    okk, why = AP.update_partner(int(request.match_info["pid"]), d, uid_of(request))
+    if not okk:
+        return err(why)
+    return ok()
+
+async def docs_api(request):
+    return web.FileResponse(os.path.join(WEB_DIR, "docs-api.html"), headers=NO_CACHE)
+
+
 # ---------------------------------------------------------------- сервер
 
 NO_CACHE = {"Cache-Control": "no-cache"}
@@ -3008,6 +3261,12 @@ def limit_group(request):
         return "refx", 20   # перебор занятых имен
     if p.startswith("/avatar/"):
         return "avatar", 600
+    if p == "/api/v1/recipient":
+        return "v1rcp", 60   # проверка получателя ходит на fragment той же сессией, что выдаёт звёзды
+    if p.startswith("/api/v1/"):
+        return "v1", 600
+    if p in ("/api/apip/deposit", "/api/apip/keys", "/api/apip/webhook", "/api/apip/webhook/test", "/api/apip/webhook/secret"):
+        return "apipw", 20
     if p.startswith("/api/"):
         return "api", 900
     return None
@@ -3136,6 +3395,31 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/team", A(admin_team, "roles"))
     r.add_get("/api/admin/settings", A(admin_settings, "settings"))
     r.add_post("/api/admin/settings", A(admin_settings_save, "settings", "изменены настройки"))
+    # API для партнёров: публичный по ключу, кабинет (сайт/мини-апп), админка, документация
+    K = need_key
+    r.add_get("/api/v1/me", K(v1_me))
+    r.add_get("/api/v1/balance", K(v1_balance))
+    r.add_get("/api/v1/price", K(v1_price))
+    r.add_get("/api/v1/recipient", K(v1_recipient))
+    r.add_post("/api/v1/orders", K(v1_order_create))
+    r.add_get("/api/v1/orders", K(v1_orders))
+    r.add_get("/api/v1/orders/{ref}", K(v1_order_get))
+    r.add_post("/api/v1/deposits", K(v1_deposit))
+    r.add_get("/api/v1/deposits/{did:\\d+}", K(v1_deposit_get))
+    r.add_post("/api/v1/webhook/test", K(v1_webhook_test))
+    r.add_get("/api/apip/dash", U(need_apip(apip_dash)))
+    r.add_get("/api/apip/brief", U(need_apip(apip_brief)))
+    r.add_get("/api/apip/orders", U(need_apip(apip_orders)))
+    r.add_post("/api/apip/deposit", U(need_apip(apip_deposit)))
+    r.add_post("/api/apip/keys", U(need_apip(apip_key_new)))
+    r.add_post("/api/apip/keys/{kid:\\d+}/revoke", U(need_apip(apip_key_revoke)))
+    r.add_post("/api/apip/webhook", U(need_apip(apip_webhook)))
+    r.add_post("/api/apip/webhook/secret", U(need_apip(apip_secret)))
+    r.add_post("/api/apip/webhook/test", U(need_apip(apip_test)))
+    r.add_get("/api/admin/apip", A(admin_apip, "settings"))
+    r.add_post("/api/admin/apip", A(admin_apip_create, "settings", lambda r, d: f"создан API-партнёр @{d.get('bot')}"))
+    r.add_post("/api/admin/apip/{pid:\\d+}", A(admin_apip_update, "settings", lambda r, d: f"API-партнёр #{r.match_info['pid']}: изменён"))
+    r.add_get("/docs-api", docs_api)
     for d in ("screens", "assets", "vendor", "js"):
         r.add_static(f"/{d}/", os.path.join(WEB_DIR, d))
     r.add_get("/style.css", lambda req: web.FileResponse(os.path.join(WEB_DIR, "style.css")))

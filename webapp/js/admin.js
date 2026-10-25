@@ -129,7 +129,7 @@ class AdminHome extends Screen {
         { label: 'Заказы', value: F.int(per.orders), sub: d.problems.length ? d.problems.length + ' ' + F.plural(d.problems.length, 'проблемный', 'проблемных', 'проблемных') : 'проблемных нет' },
         { label: 'Новые клиенты', value: F.int(per.new_users), sub: 'подписка ' + (per.sub_total ? Math.round(per.sub_passed / per.sub_total * 100) + '%' : '—') },
       ],
-      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'), showPlus: can('stats'), showMargin: can('stats'), showEvents: can('marketing'), openMargin() { showMargin('t'); }, openEvents() { showEvents(); },
+      showFunnel: can('stats'), showProblems: can('orders_view'), showSupport: can('support'), showAudit: can('audit') || can('roles'), showPlus: can('stats'), showMargin: can('stats'), showEvents: can('marketing'), openMargin() { showMargin('t'); }, openEvents() { showEvents(); }, showApip: can('settings'), openApip() { showApiPartners(); },
       supBg: openTk ? 'rgba(255,179,64,0.08)' : '#141217', supBorder: openTk ? 'rgba(255,179,64,0.35)' : 'rgba(255,255,255,0.06)', supIcon: openTk ? '#FFB340' : '#4CE06A', supFg: openTk ? '#FFB340' : '#9A949E',
       supSub: openTk ? openTk + ' ' + F.plural(openTk, 'открытое', 'открытых', 'открытых') : 'открытых нет',
       days7: days7.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽', w: (x.rev / mx7 * 100).toFixed(1), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })),
@@ -449,7 +449,8 @@ async function showMargin(p) {
   const pct = v => d.gross > 0 ? ' · ' + Math.round(v / d.gross * 100) + '%' : '';
   let h = `<div style="display:flex;gap:6px;flex-wrap:wrap">${MARGIN_P.map(([k, n]) => `<button type="button" data-mp="${k}" style="height:34px;padding:0 12px;border-radius:17px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${k === p ? 'linear-gradient(135deg,#FF8C27,#FCB825)' : '#221F26'};color:${k === p ? '#1A0E00' : '#C9C3CC'}">${n}</button>`).join('')}</div>`;
   h += sec('Наценка с продаж') + row('Выручка · ' + d.sales + ' продаж', F.money(d.revenue) + ' ₽') + (d.plus ? row('Grace Plus', '+' + F.money(d.plus) + ' ₽') : '')
-    + row('Себестоимость (TON)', '−' + F.money(d.cost) + ' ₽', '#FF8A84') + row('<b>Наценка</b>', F.money(d.gross) + ' ₽', '#FFC46B');
+    + row('Себестоимость (TON)', '−' + F.money(d.cost) + ' ₽', '#FF8A84')
+    + (d.api_n ? row('API-партнёры · ' + d.api_n + ' выдач', '+' + F.money(d.api) + ' ₽', null, 'наш процент сверху себестоимости') : '') + row('<b>Наценка</b>', F.money(d.gross) + ' ₽', '#FFC46B');
   h += sec('Расходы из наценки · ' + F.money(d.exp_total) + ' ₽' + pct(d.exp_total));
   h += d.expenses.length ? d.expenses.map(x => row(F.esc(x.name), '−' + F.money(x.sum) + ' ₽', '#FF8A84', x.n + ' шт.' + pct(x.sum))).join('') : '<div style="color:#9A949E;font-size:14px;padding:6px 2px">нет</div>';
   h += row('<b>Чистая прибыль</b>', (d.net >= 0 ? '+' : '−') + F.money(Math.abs(d.net)) + ' ₽', d.net >= 0 ? '#4CE06A' : '#FF8A84');
@@ -492,6 +493,56 @@ async function showEvents() {
       } else if (!(await UI.confirm(act === 'now' ? 'запустить сейчас?' : 'отменить на сегодня?'))) return;
       try { await api('/admin/events_plan', { body }); UI.toast('готово'); } catch (e) { return UI.err(e); }
       close(null); setTimeout(showEvents, 380);
+    });
+  } });
+}
+
+/* API-партнёры (25.10.2026): свой бот и платёжка у партнёра, мы выдаём звёзды по себестоимости + процент с его депозита в TON */
+async function showApiPartners() {
+  let d;
+  try { d = await api('/admin/apip'); } catch (e) { return UI.err(e); }
+  const row = (a, b, c) => `<div style="display:flex;align-items:baseline;gap:10px;padding:7px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0;color:#9A949E">${a}</span><b style="text-align:right;color:${c || '#FFFFFF'}">${b}</b></div>`;
+  const btn = (attrs, t, red) => `<button type="button" ${attrs} style="height:36px;padding:0 12px;border-radius:12px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${red ? 'rgba(255,105,97,0.14)' : '#221F26'};color:${red ? '#FF8A84' : '#FFFFFF'}">${t}</button>`;
+  let h = `<button type="button" data-apnew style="height:50px;border-radius:25px;border:0;background:linear-gradient(135deg,#FF8C27,#FCB825);color:#1A0E00;font-family:inherit;font-size:16px;font-weight:800;cursor:pointer">+ Новый API-партнёр</button>`;
+  if (!d.rows.length) h += '<div style="color:#9A949E;font-size:14px;padding:10px 2px">пока никого — создайте первого: владелец (@ник или id человека, который запускал grace), @бот партнёра и процент сверху себестоимости</div>';
+  for (const p of d.rows) {
+    h += `<div style="margin-top:14px;padding:12px;border-radius:16px;background:#141217;border:0.5px solid rgba(255,255,255,0.07)">
+      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap"><a href="https://t.me/${F.esc(p.bot)}" style="font-size:17px;font-weight:700;color:#FFC46B">@${F.esc(p.bot)}</a>
+      <span style="font-size:13px;color:${p.status === 'active' ? '#4CE06A' : '#FF8A84'}">${p.status === 'active' ? 'работает' : 'заблокирован'}</span></div>`;
+    h += row('Владелец', F.esc(p.owner)) + row('Депозит', F.num(p.balance, 4) + ' TON · ≈ ' + F.money0(p.balance_rub) + ' ₽', '#FFC46B')
+      + row('Процент · лимит', F.num(p.fee) + '% · ' + p.rate + ' заказов/мин') + row('Выдач · звёзд', F.int(p.orders) + ' · ' + F.int(p.stars) + ' ★' + (p.failed ? ' · отказов ' + p.failed : ''))
+      + row('Оборот (списано)', F.num(p.turnover_ton, 3) + ' TON · ≈ ' + F.money0(p.turnover_rub) + ' ₽') + row('За 30 дней', F.int(p.orders30) + ' · ≈ ' + F.money0(p.turnover30_rub) + ' ₽')
+      + row('Пополнено всего', F.num(p.deposits, 3) + ' TON') + row('Наш доход', (p.our_profit >= 0 ? '+' : '') + F.money(p.our_profit) + ' ₽', p.our_profit >= 0 ? '#4CE06A' : '#FF8A84')
+      + row('Ключей · уведомления', p.keys + ' · ' + (p.webhook ? 'адрес задан' : 'нет адреса')) + row('Последний заказ', p.last ? F.time(p.last) : '—');
+    h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${btn(`data-ap="${p.id}" data-k="fee" data-v="${p.fee}"`, 'процент')}${btn(`data-ap="${p.id}" data-k="rate" data-v="${p.rate}"`, 'лимит')}${btn(`data-ap="${p.id}" data-k="adjust"`, 'баланс ±')}${btn(`data-ap="${p.id}" data-k="bot" data-v="${F.esc(p.bot)}"`, 'бот')}${btn(`data-ap="${p.id}" data-k="status" data-v="${p.status === 'active' ? 'blocked' : 'active'}"`, p.status === 'active' ? 'заблокировать' : 'разблокировать', p.status === 'active')}</div></div>`;
+  }
+  h += '<div style="font-size:12px;color:#6F6A73;margin-top:12px;line-height:1.45">депозит в TON, пополнение через cryptobot (от 1 TON, невозвратный). заказ списывает себестоимость (цена fragment + сеть) + процент. наш доход = списано − реально ушло TON, по курсу на момент выдачи; он уже в чистой прибыли. кабинет партнёра — сайт #/api, документация — /docs-api</div>';
+  const reopen = close => { close(null); setTimeout(showApiPartners, 380); };
+  UI.sheet({ title: 'API-партнёры', html: h, onMount(bg, close) {
+    bg.querySelector('[data-apnew]').onclick = async () => {
+      close(null);
+      const v = await UI.sheet({ title: 'Новый API-партнёр', text: 'владелец должен был запускать grace — ему придёт сообщение со ссылкой на кабинет', fields: [
+        { label: 'владелец: @ник или id', ph: '@username' }, { label: 'бот партнёра', ph: '@his_stars_bot' }, { label: 'процент сверху себестоимости', ph: '5', value: String(d.fee), numeric: true }], action: 'создать' });
+      if (!v) return;
+      try { await api('/admin/apip', { body: { owner: v[0], bot: v[1], fee: v[2] } }); UI.toast('партнёр создан'); } catch (e) { UI.err(e); }
+      setTimeout(showApiPartners, 380);
+    };
+    bg.querySelectorAll('[data-ap]').forEach(b => b.onclick = async () => {
+      const id = b.dataset.ap, k = b.dataset.k, body = {};
+      if (k === 'status') {
+        if (!(await UI.confirm(b.dataset.v === 'blocked' ? 'заблокировать? его ключи перестанут работать, новые заказы — отказ' : 'разблокировать?'))) return;
+        body.status = b.dataset.v;
+      } else {
+        close(null);
+        const meta = { fee: ['Процент сверху себестоимости', '5', true], rate: ['Лимит заказов в минуту', '10', true], bot: ['Юзернейм бота', '@bot', false] }[k];
+        const v = k === 'adjust'
+          ? await UI.sheet({ title: 'Изменить депозит', text: 'в TON: плюс — начислить, минус — списать. пишется в журнал депозита партнёра', fields: [{ label: 'сумма, TON', ph: '+1.5 или -0.2', numeric: true }, { label: 'причина', ph: 'компенсация' }], action: 'применить' })
+          : await UI.sheet({ title: meta[0], fields: [{ label: meta[0].toLowerCase(), ph: meta[1], value: b.dataset.v || '', numeric: meta[2] }], action: 'сохранить' });
+        if (!v || !v[0]) return setTimeout(showApiPartners, 380);
+        if (k === 'adjust') { body.adjust = v[0].replace('+', ''); body.note = v[1]; } else body[k] = v[0];
+      }
+      try { await api('/admin/apip/' + id, { body }); UI.toast('сохранено'); } catch (e) { UI.err(e); }
+      if (k === 'status') reopen(close); else setTimeout(showApiPartners, 380);
     });
   } });
 }
