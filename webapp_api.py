@@ -3080,16 +3080,22 @@ async def v1_deposit(request):
         d = await request.json()
     except Exception:
         d = {}
-    r = await AP.create_deposit(p, (d or {}).get("amount_ton"))
+    d = d if isinstance(d, dict) else {}
+    if d.get("amount_usdt") not in (None, ""):
+        r = await AP.create_deposit(p, d.get("amount_usdt"), asset="USDT")
+    else:
+        r = await AP.create_deposit(p, d.get("amount_ton"), asset="TON")
     return jresp({"ok": True, "deposit": r})
 
 async def v1_deposit_get(request):
     p = request["apip"]
-    x = AP.q1("SELECT id, amount, credited, fee, status, created_at, paid_at, pay_url FROM api_deposits WHERE id = ? AND partner_id = ?", (int(request.match_info["did"]), p["id"]))
+    x = AP.q1("SELECT id, amount, credited, fee, status, created_at, paid_at, pay_url, COALESCE(asset, 'TON'), asset_amount, usd_rate FROM api_deposits WHERE id = ? AND partner_id = ?",
+              (int(request.match_info["did"]), p["id"]))
     if not x:
         raise AP.ApiError("not_found", "пополнение не найдено", 404)
-    return jresp({"ok": True, "deposit": {"id": x[0], "amount_ton": f"{AP.ton(x[1]):.4f}", "credited_ton": f"{AP.ton(x[2]):.9f}" if x[2] is not None else None,
-                              "status": x[4], "created_at": x[5], "paid_at": x[6], "pay_url": x[7]}})
+    return jresp({"ok": True, "deposit": {"id": x[0], "asset": x[8], "amount": f"{x[9]:.2f}" if x[8] == "USDT" and x[9] is not None else f"{AP.ton(x[1]):.4f}",
+                              "amount_ton": f"{AP.ton(x[1]):.4f}", "credited_ton": f"{AP.ton(x[2]):.9f}" if x[2] is not None else None,
+                              "ton_usd_rate": x[10], "status": x[4], "created_at": x[5], "paid_at": x[6], "pay_url": x[7]}})
 
 async def v1_webhook_test(request):
     p = AP.partner(request["apip"]["id"])
@@ -3123,7 +3129,8 @@ async def apip_brief(request):
     spt = await AP.stars_per_ton(p)
     rate = float(await B.get_ton_rub() or 0)
     return ok(bot=p["bot_username"], balance_ton=AP.ton(p["balance"]), balance_rub=round(AP.ton(p["balance"]) * rate, 2), stars_est=int(AP.ton(p["balance"]) * spt),
-              stars_per_ton=round(spt, 1), min_deposit=AP.API_MIN_DEPOSIT, status=p["status"], site=AP.site_url() + "panel-api")
+              stars_per_ton=round(spt, 1), min_deposit=AP.API_MIN_DEPOSIT, status=p["status"], site=AP.site_url() + "panel-api",
+              ton_usd=(usd := await AP.ton_usd()), min_usdt=AP.usdt_min(usd))
 
 async def apip_orders(request):
     try:
@@ -3134,7 +3141,7 @@ async def apip_orders(request):
 
 async def apip_deposit(request):
     d = await body(request)
-    return ok(**await AP.create_deposit(request["apip"], d.get("amount"), uid_of(request)))
+    return ok(**await AP.create_deposit(request["apip"], d.get("amount"), uid_of(request), d.get("asset") or "TON"))
 
 async def apip_key_new(request):
     p = request["apip"]

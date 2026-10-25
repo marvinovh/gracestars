@@ -74,9 +74,11 @@ async def main():
             async def __aenter__(s): return s
             async def __aexit__(s, *a): pass
             def post(s, url, json=None, headers=None, **k):
-                iid = str(1000 + len(INV)); INV[iid] = {"invoice_id": int(iid), "status": "active", "amount": json["amount"], "payload": json["payload"]}
+                iid = str(1000 + len(INV)); INV[iid] = {"invoice_id": int(iid), "status": "active", "amount": json["amount"], "asset": json["asset"], "payload": json["payload"]}
                 return FakeResp({"ok": True, "result": {"invoice_id": int(iid), "bot_invoice_url": "https://t.me/CryptoBot?start=IV" + iid}})
             def get(s, url, params=None, headers=None, **k):
+                if url.endswith("getExchangeRates"):
+                    return FakeResp({"ok": True, "result": [{"is_valid": True, "source": "TON", "target": "USD", "rate": "2.5"}]})
                 return FakeResp({"ok": True, "result": {"items": [INV[i] for i in params["invoice_ids"].split(",") if i in INV]}})
         real_cs = AP.aiohttp.ClientSession
         AP.aiohttp.ClientSession = FakeSess
@@ -91,6 +93,20 @@ async def main():
             ok("повторный опрос не зачисляет второй раз", abs(AP.ton(AP.partner(pid)["balance"]) - 3) < 1e-9)
             ok("лог пополнения в инфо", any("пополнил депозит" in t for _, t in logs))
             ok("владельцу пришло сообщение", any(u == owner and "пополнен" in t for u, t in told))
+            AP._usd.update(ts=0, v=0)
+            r = await c.post("/api/v1/deposits", json={"amount_usdt": 2}, headers=H); ok("USDT меньше 1 TON по курсу — 400", r.status == 400)
+            r = await c.post("/api/v1/deposits", json={"amount_usdt": 10}, headers=H); d = await r.json(); ok("счёт в USDT создан", d.get("ok") and d["deposit"]["asset"] == "USDT", d)
+            inv_u = [i for i in INV.values() if i["asset"] == "USDT"]; ok("в cryptobot ушёл счёт в USDT на 10.00", inv_u and inv_u[0]["amount"] == "10.00", inv_u)
+            b_before = AP.partner(pid)["balance"]
+            AP._usd.update(ts=time.time(), v=2.0)   # курс поменялся к моменту оплаты — зачисляем по новому
+            for i in INV.values(): i["status"] = "paid"
+            await AP.deposits_pass()
+            got = AP.partner(pid)["balance"] - b_before
+            ok("USDT зачислены в TON по курсу на момент оплаты (10 / 2.0 = 5 TON)", abs(got / AP.NANO - 5.0) < 1e-6, got)
+            r = await c.get(f"/api/v1/deposits/{d['deposit']['id']}", headers=H); dd = (await r.json())["deposit"]
+            ok("пополнение USDT: курс сохранён", dd["asset"] == "USDT" and dd["ton_usd_rate"] == 2.0 and dd["status"] == "paid", dd)
+            ok("лог пополнения USDT с курсом", any("USDT → 5.0000 TON" in t for _, t in logs))
+            AP.update_partner(pid, {"adjust": "-5", "note": "тест usdt"}, admin)
         finally:
             AP.aiohttp.ClientSession = real_cs
         # --- заказ

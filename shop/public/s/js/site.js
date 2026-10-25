@@ -1145,7 +1145,7 @@ async function viewRefs() {
 
 
 // ---- кабинет API-партнёра (/panel-api, 25.10.2026): обзор, операции, пополнение, интеграция
-const AP = { tab: 'overview', p: '30', f: '', q: '', page: 0, d: null };
+const AP = { tab: 'overview', p: '30', f: '', q: '', page: 0, d: null, cur: 'TON' };
 const tonf = (x, n = 4) => (Math.round(Number(x || 0) * 10 ** n) / 10 ** n).toLocaleString('ru-RU', { maximumFractionDigits: n });
 const dtm = ts => { if (!ts) return '—'; const d = new Date((ts + 3 * 3600) * 1000); return dm(ts) + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
 const OST = { done: ['ok', 'выдано'], failed: ['bad', 'отказ · возврат'], queued: ['wait', 'в очереди'], processing: ['wait', 'выдаётся'], checking: ['wait', 'проверяем кошелёк'] };
@@ -1201,13 +1201,15 @@ function renderApi() {
         <div class="pchips">${[['', 'все'], ['done', 'выдано'], ['work', 'в работе'], ['failed', 'отказ']].map(([k, n]) => `<button type="button" data-of="${k}" class="${AP.f === k ? 'on' : ''}">${n}</button>`).join('')}</div>
         <input class="inp2" id="ao-q" style="max-width:320px" placeholder="поиск: external_id, @получатель, номер" value="${esc(AP.q)}"></div><div id="ao-list"><span class="spinner"></span></div></div>`;
   } else if (AP.tab === 'deposit') {
-    const deps = d.deposits.length ? `<div class="tblw"><table class="tbl"><tr><th>когда</th><th class="r">сумма</th><th class="r">зачислено</th><th>статус</th></tr>${d.deposits.map(x => `<tr><td>${dtm(x.created)}</td><td class="r">${tonf(x.amount)} TON</td>
-        <td class="r">${x.credited != null ? tonf(x.credited) + ' TON' + (x.fee ? `<br><span class="mut2" style="font-size:12px">комиссия ${tonf(x.fee)}</span>` : '') : '—'}</td>
+    const deps = d.deposits.length ? `<div class="tblw"><table class="tbl"><tr><th>когда</th><th class="r">сумма</th><th class="r">зачислено</th><th>статус</th></tr>${d.deposits.map(x => `<tr><td>${dtm(x.created)}</td>
+        <td class="r">${x.asset === 'USDT' ? money(x.asset_amount) + ' USDT' : tonf(x.amount) + ' TON'}</td>
+        <td class="r">${x.credited != null ? tonf(x.credited) + ' TON' + (x.asset === 'USDT' && x.usd_rate ? `<br><span class="mut2" style="font-size:12px">курс 1 TON = ${tonf(x.usd_rate, 4)} $</span>` : '') + (x.fee ? `<br><span class="mut2" style="font-size:12px">комиссия ${tonf(x.fee)} TON</span>` : '') : '—'}</td>
         <td>${x.status === 'paid' ? '<span class="pill ok">зачислено</span>' : x.status === 'pending' ? `<a class="pill wait" href="${esc(x.url)}" target="_blank" rel="noopener">ждёт оплаты →</a>` : '<span class="pill bad">истёк</span>'}</td></tr>`).join('')}</table></div>` : '<p class="mut" style="margin:0">пополнений пока не было</p>';
     body = `<div class="g2"><div class="card"><h2>история пополнений</h2>${deps}</div>
-      <div class="card"><h2>пополнить депозит</h2><p class="mut" style="margin:0 0 12px;font-size:14px;line-height:1.5">в TON через @CryptoBot, от ${d.min_deposit} TON. счёт откроется в Telegram, после оплаты депозит пополнится сам за несколько секунд. депозит невозвратный — он расходуется только на выдачи для вашего бота.</p>
-        <div class="rowx"><input class="inp2" id="ad-amt" inputmode="decimal" placeholder="сумма в TON, например 10"><button class="btn2 acc" type="button" id="ad-go">пополнить</button></div>
-        <p class="mut2" id="ad-est" style="font-size:13px;margin:10px 0 0">1 TON ≈ ${int(d.stars_per_ton)} ★ по текущей цене</p></div></div>`;
+      <div class="card"><h2>пополнить депозит</h2><p class="mut" style="margin:0 0 12px;font-size:14px;line-height:1.5">через @CryptoBot в TON или USDT. USDT зачисляется в TON по курсу на момент оплаты, без комиссии. счёт откроется в Telegram, после оплаты депозит пополнится сам за несколько секунд. депозит невозвратный — он расходуется только на выдачи для вашего бота.</p>
+        <div class="pchips" style="margin-bottom:12px">${['TON', 'USDT'].map(c => `<button type="button" data-cur="${c}" class="${AP.cur === c ? 'on' : ''}">${c}</button>`).join('')}</div>
+        <div class="rowx"><input class="inp2" id="ad-amt" inputmode="decimal" placeholder="${AP.cur === 'TON' ? 'сумма в TON, например 10' : 'сумма в USDT, например 50'}"><button class="btn2 acc" type="button" id="ad-go">пополнить</button></div>
+        <p class="mut2" id="ad-est" style="font-size:13px;margin:10px 0 0"></p></div></div>`;
   } else {
     const keys = d.keys.length ? d.keys.map(k => `<div class="ord"><div class="w"><b class="mono">${esc(k.prefix)}…</b><span>${esc(k.name || 'без названия')} · создан ${dtm(k.created)} · ${k.last ? 'использован ' + dtm(k.last) : 'ещё не использовался'}</span></div>
         ${k.revoked ? '<span class="pill bad">отозван</span>' : `<button class="btn2" type="button" data-kr="${k.id}">отозвать</button>`}</div>`).join('') : '<p class="mut" style="margin:0">ключей пока нет — создайте первый</p>';
@@ -1235,11 +1237,20 @@ function renderApi() {
     loadApiOrders();
   }
   if (AP.tab === 'deposit') {
-    $('ad-amt').oninput = e => { const v = Number(String(e.target.value).replace(',', '.')); $('ad-est').textContent = v > 0 ? `≈ ${int(v * d.stars_per_ton)} ★ · ≈ ${int(v * d.ton_rub)} ₽` : `1 TON ≈ ${int(d.stars_per_ton)} ★ по текущей цене`; };
+    const usdt = AP.cur === 'USDT' && d.ton_usd > 0;
+    const est = () => {
+      const v = Number(String($('ad-amt').value).replace(',', '.'));
+      const t = usdt ? v / d.ton_usd : v;
+      $('ad-est').textContent = v > 0
+        ? (usdt ? `≈ ${tonf(t, 3)} TON · ` : '') + `≈ ${int(t * d.stars_per_ton)} ★ · ≈ ${int(t * d.ton_rub)} ₽`
+        : usdt ? `1 TON ≈ ${tonf(d.ton_usd, 3)} USDT ≈ ${int(d.stars_per_ton)} ★ · от ${money(d.min_usdt)} USDT` : `1 TON ≈ ${int(d.stars_per_ton)} ★ по текущей цене · от ${d.min_deposit} TON`;
+    };
+    $('ad-amt').oninput = est; est();
+    V.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { AP.cur = b.dataset.cur; renderApi(); });
     $('ad-go').onclick = async () => {
       const w = window.open('', '_blank');
       try {
-        const r = await api('/api/apip/deposit', { method: 'POST', body: { amount: $('ad-amt').value.replace(',', '.') } });
+        const r = await api('/api/apip/deposit', { method: 'POST', body: { amount: $('ad-amt').value.replace(',', '.'), asset: AP.cur } });
         if (w) w.location.href = r.pay_url; else window.open(r.pay_url, '_blank');
         toast('счёт открыт в CryptoBot — после оплаты депозит пополнится сам');
         const b0 = d.balance_ton, t0 = Date.now();

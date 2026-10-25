@@ -34,6 +34,8 @@ B = None   # модуль бота, задаётся в setup()
 NANO = 10 ** 9
 API_MIN_DEPOSIT = 1.0          # TON
 API_MAX_DEPOSIT = 5000.0       # TON за один счёт
+API_MAX_DEPOSIT_USDT = 20000.0 # USDT за один счёт; минимум — эквивалент API_MIN_DEPOSIT TON
+DEPOSIT_ASSETS = ("TON", "USDT")
 API_DEFAULT_FEE = 5.0          # % сверху себестоимости
 API_DEFAULT_RATE = 10          # заказов в минуту на партнёра
 API_MIN_STARS, API_MAX_STARS = 50, 50000
@@ -93,6 +95,10 @@ def init_tables():
         "CREATE INDEX IF NOT EXISTS idx_api_hooks_p ON api_hooks(partner_id, ts)",
     ):
         qc(sql)
+    cols = {r[1] for r in qa("PRAGMA table_info(api_deposits)")}
+    for c, t in (("asset", "TEXT DEFAULT 'TON'"), ("asset_amount", "REAL"), ("usd_rate", "REAL")):
+        if c not in cols:   # пополнение в USDT (25.10.2026): валюта счёта, сумма в ней и курс TON в USD на момент зачисления
+            qc(f"ALTER TABLE api_deposits ADD COLUMN {c} {t}")
 
 
 # ---------------------------------------------------------------- партнёры
@@ -682,22 +688,72 @@ def rotate_secret(pid: int) -> str:
 
 # ---------------------------------------------------------------- пополнение через cryptobot
 
-async def create_deposit(p: dict, amount, by_uid: int | None = None) -> dict:
+_usd = {"ts": 0.0, "v": 0.0}
+
+
+async def ton_usd() -> float:
+    """курс 1 TON в долларах (USDT считаем равным доллару): у cryptobot — им же платят, иначе курс бота (tonapi). кэш 60 с"""
+    if _usd["v"] > 0 and time.time() - _usd["ts"] < 60:
+        return _usd["v"]
+    v = 0.0
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+            async with s.get(f"{B.CRYPTOBOT_URL}/getExchangeRates", headers={"Crypto-Pay-API-Token": B.CRYPTOBOT_TOKEN}) as r:
+                data = await r.json(content_type=None)
+        for x in data.get("result") or []:
+            if x.get("is_valid") and x.get("source") == "TON" and x.get("target") == "USD":
+                v = float(x.get("rate") or 0)
+                break
+    except Exception as e:
+        logging.warning(f"api: курс TON/USD у cryptobot: {e}")
+    if v <= 0:
+        try:
+            v = float((await B.get_rates())[1] or 0)
+        except Exception:
+            v = 0.0
+    if v > 0:
+        _usd.update(ts=time.time(), v=v)
+    return v or _usd["v"]
+
+
+def usdt_min(rate: float) -> float:
+    """минимальное пополнение в USDT — эквивалент API_MIN_DEPOSIT TON, вверх до цента"""
+    return math.ceil(API_MIN_DEPOSIT * rate * 100) / 100 if rate > 0 else 0.0
+
+
+async def create_deposit(p: dict, amount, by_uid: int | None = None, asset: str = "TON") -> dict:
+    """счёт cryptobot в TON или USDT. USDT зачисляется в TON по курсу на момент оплаты, без комиссии (решение владельца 25.10.2026)"""
     if not getattr(B, "CRYPTOBOT_ENABLED", False):
         raise ApiError("deposit_unavailable", "пополнение временно недоступно", 503)
+    asset = str(asset or "TON").upper()
+    if asset not in DEPOSIT_ASSETS:
+        raise ApiError("invalid_request", "валюта — TON или USDT")
     try:
-        amt = round(float(str(amount).replace(",", ".")), 4)
+        amt = round(float(str(amount).replace(",", ".")), 4 if asset == "TON" else 2)
     except (TypeError, ValueError):
-        raise ApiError("invalid_request", "сумма в TON — число")
-    if not API_MIN_DEPOSIT <= amt <= API_MAX_DEPOSIT:
-        raise ApiError("invalid_request", f"от {API_MIN_DEPOSIT:g} до {API_MAX_DEPOSIT:g} TON")
-    old = q1("SELECT id, pay_url, amount FROM api_deposits WHERE partner_id = ? AND status = 'pending' AND amount = ? AND created_at > ?",
-             (p["id"], int(round(amt * NANO)), int(time.time()) - 1800))
+        raise ApiError("invalid_request", f"сумма в {asset} — число")
+    if asset == "TON":
+        if not API_MIN_DEPOSIT <= amt <= API_MAX_DEPOSIT:
+            raise ApiError("invalid_request", f"от {API_MIN_DEPOSIT:g} до {API_MAX_DEPOSIT:g} TON")
+        est = int(round(amt * NANO))
+    else:
+        rate = await ton_usd()
+        if rate <= 0:
+            raise ApiError("deposit_unavailable", "курс TON сейчас неизвестен — попробуйте через минуту", 503)
+        mn = usdt_min(rate)
+        if not mn <= amt <= API_MAX_DEPOSIT_USDT:
+            raise ApiError("invalid_request", f"от {mn:g} до {API_MAX_DEPOSIT_USDT:g} USDT (минимум — как {API_MIN_DEPOSIT:g} TON)")
+        est = int(amt / rate * NANO)   # оценка; точная сумма в TON — по курсу на момент оплаты
+    old = q1("SELECT id, pay_url, amount FROM api_deposits WHERE partner_id = ? AND status = 'pending' AND COALESCE(asset, 'TON') = ? AND "
+             + ("amount = ?" if asset == "TON" else "asset_amount = ?") + " AND created_at > ?",
+             (p["id"], asset, est if asset == "TON" else amt, int(time.time()) - 1800))
     if old:   # тот же счёт ещё действует — не плодим новые
-        return {"id": old[0], "pay_url": old[1], "amount_ton": f"{ton(old[2]):.4f}"}
-    did = B.db_insert("INSERT INTO api_deposits (partner_id, amount, status, created_at, by_uid) VALUES (?, ?, 'creating', ?, ?)",
-                      (p["id"], int(round(amt * NANO)), int(time.time()), by_uid))
-    params = {"currency_type": "crypto", "asset": "TON", "amount": f"{amt:.4f}", "description": f"Пополнение API-депозита grace (@{p['bot_username']})"[:200],
+        return {"id": old[0], "pay_url": old[1], "asset": asset, "amount": f"{amt:.4f}" if asset == "TON" else f"{amt:.2f}",
+                "amount_ton": f"{ton(old[2]):.4f}"}
+    did = B.db_insert("INSERT INTO api_deposits (partner_id, amount, status, created_at, by_uid, asset, asset_amount) VALUES (?, ?, 'creating', ?, ?, ?, ?)",
+                      (p["id"], est, int(time.time()), by_uid, asset, amt))
+    params = {"currency_type": "crypto", "asset": asset, "amount": f"{amt:.4f}" if asset == "TON" else f"{amt:.2f}",
+              "description": f"Пополнение API-депозита grace (@{p['bot_username']})"[:200],
               "payload": f"apidep:{did}", "expires_in": 3600, "allow_comments": False, "allow_anonymous": True}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
@@ -712,7 +768,8 @@ async def create_deposit(p: dict, amount, by_uid: int | None = None) -> dict:
         qc("UPDATE api_deposits SET status = 'error' WHERE id = ?", (did,))
         logging.error(f"api deposit: {e}")
         raise ApiError("deposit_unavailable", "cryptobot не создал счёт — попробуйте ещё раз через минуту", 502)
-    return {"id": did, "pay_url": url, "amount_ton": f"{amt:.4f}"}
+    return {"id": did, "pay_url": url, "asset": asset, "amount": f"{amt:.4f}" if asset == "TON" else f"{amt:.2f}",
+            "amount_ton": f"{ton(est):.4f}" + ("" if asset == "TON" else " (оценка, точно — по курсу при оплате)")}
 
 
 async def deposits_pass():
@@ -739,22 +796,37 @@ async def deposits_pass():
 
 
 async def _deposit_paid(did: int, pid: int, amount: int, inv: dict):
-    """зачисляем сумму счёта. комиссию cryptobot (если она есть в ответе) вычитаем — на депозит приходит то, что реально получили"""
+    """зачисляем сумму счёта. комиссию cryptobot (если она есть в ответе) вычитаем — на депозит приходит то, что реально получили.
+    USDT — в TON по курсу cryptobot на момент зачисления (опрос раз в 5 с после оплаты), без нашей комиссии"""
+    asset = str(inv.get("asset") or "TON").upper()
     try:
-        fee = int(round(float(inv.get("fee_amount") or 0) * NANO)) if str(inv.get("fee_asset") or "TON").upper() == "TON" else 0
+        fee_raw = float(inv.get("fee_amount") or 0) if str(inv.get("fee_asset") or asset).upper() == asset else 0.0
     except (TypeError, ValueError):
-        fee = 0
-    credit = max(0, amount - fee)
-    if not ledger(pid, credit, "deposit", f"d{did}", f"cryptobot, счёт {inv.get('invoice_id')}" + (f", комиссия {ton(fee):.4f} TON" if fee else "")):
+        fee_raw = 0.0
+    usd_rate = None
+    if asset == "USDT":
+        usd_rate = await ton_usd()
+        if usd_rate <= 0:
+            return   # курс неизвестен — зачислим на следующем проходе
+        paid = float(inv.get("amount") or 0)
+        credit = max(0, int((paid - fee_raw) / usd_rate * NANO))
+        fee = int(fee_raw / usd_rate * NANO)
+        what = f"{paid:g} USDT → {ton(credit):.4f} TON по курсу {usd_rate:.4f} $" + (f", комиссия cryptobot {fee_raw:g} USDT" if fee_raw else "")
+    else:
+        fee = int(round(fee_raw * NANO))
+        credit = max(0, amount - fee)
+        what = f"{ton(credit):.4f} TON" + (f", комиссия cryptobot {ton(fee):.4f} TON" if fee else "")
+    if not ledger(pid, credit, "deposit", f"d{did}", f"cryptobot, счёт {inv.get('invoice_id')}: {what}"):
         return
-    qc("UPDATE api_deposits SET status = 'paid', credited = ?, fee = ?, paid_at = ? WHERE id = ? AND status = 'pending'", (credit, fee, int(time.time()), did))
+    qc("UPDATE api_deposits SET status = 'paid', credited = ?, fee = ?, paid_at = ?, usd_rate = ? WHERE id = ? AND status = 'pending'",
+       (credit, fee, int(time.time()), usd_rate, did))
     p = partner(pid)
     rate = float(await B.get_ton_rub() or 0)
     spt = await stars_per_ton(p)
     await B.log_to_group(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>API-партнёр @{p['bot_username']} пополнил депозит</b>\n\n"
-                         f"+{ton(credit):.4f} TON (≈ {ton(credit) * rate:,.0f} ₽) через cryptobot" + (f", комиссия cryptobot {ton(fee):.4f} TON" if fee else "") +
+                         f"+{ton(credit):.4f} TON (≈ {ton(credit) * rate:,.0f} ₽) через cryptobot" + (f": {what}" if asset == "USDT" else (f", комиссия cryptobot {ton(fee):.4f} TON" if fee else "")) +
                          f"\nна депозите {ton(p['balance']):.4f} TON ≈ {int(ton(p['balance']) * spt):,} ⭐\nвладелец: {B.user_tag(p['owner_id'])}".replace(",", " "), B.TOPIC_MAIN)
-    await _tell(p["owner_id"], f"✅ депозит API grace пополнен на {ton(credit):.4f} TON.\nна балансе {ton(p['balance']):.4f} TON — хватит примерно на {int(ton(p['balance']) * spt)} ⭐.")
+    await _tell(p["owner_id"], f"✅ депозит API grace пополнен на {ton(credit):.4f} TON" + (f" ({what})" if asset == "USDT" else "") + f".\nна балансе {ton(p['balance']):.4f} TON — хватит примерно на {int(ton(p['balance']) * spt)} ⭐.")
 
 
 async def deposits_scheduler():
@@ -833,12 +905,14 @@ async def dash(p: dict, period: str = "30") -> dict:
             for k in qa("SELECT id, prefix, name, created_at, last_used_at, revoked_at FROM api_keys WHERE partner_id = ? ORDER BY id DESC", (p["id"],))]
     hooks = [{"event": h[0], "order": h[1], "code": h[2], "error": h[3], "ms": h[4], "ts": h[5]}
              for h in qa("SELECT event, order_id, code, error, ms, ts FROM api_hooks WHERE partner_id = ? ORDER BY id DESC LIMIT 15", (p["id"],))]
-    deps = [{"id": x[0], "amount": ton(x[1]), "credited": ton(x[2]) if x[2] is not None else None, "fee": ton(x[3]) if x[3] else 0, "status": x[4], "created": x[5], "paid": x[6], "url": x[7]}
-            for x in qa("SELECT id, amount, credited, fee, status, created_at, paid_at, pay_url FROM api_deposits WHERE partner_id = ? AND status != 'creating' ORDER BY id DESC LIMIT 20", (p["id"],))]
+    deps = [{"id": x[0], "amount": ton(x[1]), "credited": ton(x[2]) if x[2] is not None else None, "fee": ton(x[3]) if x[3] else 0, "status": x[4], "created": x[5], "paid": x[6], "url": x[7],
+             "asset": x[8] or "TON", "asset_amount": x[9], "usd_rate": x[10]}
+            for x in qa("SELECT id, amount, credited, fee, status, created_at, paid_at, pay_url, asset, asset_amount, usd_rate FROM api_deposits WHERE partner_id = ? AND status NOT IN ('creating', 'error') ORDER BY id DESC LIMIT 20", (p["id"],))]
+    usd = await ton_usd()
     pend = q1("SELECT COUNT(*), COALESCE(SUM(charge), 0) FROM api_orders WHERE partner_id = ? AND status IN ('queued', 'processing', 'checking')", (p["id"],))
     return {"bot": p["bot_username"], "fee_pct": p["fee_pct"], "rate_min": p["rate_min"], "status": p["status"],
             "balance_ton": ton(p["balance"]), "balance_rub": round(ton(p["balance"]) * rate, 2), "stars_est": int(ton(p["balance"]) * spt), "stars_per_ton": round(spt, 1),
-            "ton_rub": rate, "min_deposit": API_MIN_DEPOSIT, "price": {"stars": pq, "premium": prem}, "period": period, "periods": [[k, n] for k, n in PERIODS.items()],
+            "ton_rub": rate, "min_deposit": API_MIN_DEPOSIT, "ton_usd": usd, "min_usdt": usdt_min(usd), "price": {"stars": pq, "premium": prem}, "period": period, "periods": [[k, n] for k, n in PERIODS.items()],
             "stats": _stats(p["id"], _since(period)), "all": _stats(p["id"], 0), "days": days, "keys": keys,
             "webhook": {"url": p["webhook_url"], "secret": p["webhook_secret"]}, "hooks": hooks, "deposits": deps,
             "in_work": {"n": pend[0], "ton": ton(pend[1])}, "docs": site_url() + "docs-api"}

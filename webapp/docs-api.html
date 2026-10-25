@@ -90,7 +90,7 @@ footer{margin-top:70px;font-size:13px;color:var(--mut2)}
 
 <h2 id="how">как это работает</h2>
 <div class="cards">
-  <div class="c"><div class="n">1</div><b>депозит в TON</b><span>пополняете баланс через @CryptoBot в кабинете или через API. от 1 TON</span></div>
+  <div class="c"><div class="n">1</div><b>депозит в TON</b><span>пополняете через @CryptoBot в TON или USDT (USDT — по курсу в TON). от 1 TON</span></div>
   <div class="c"><div class="n">2</div><b>заказ по API</b><span>клиент оплатил у вас — вы отправляете заказ: сколько звёзд и кому</span></div>
   <div class="c"><div class="n">3</div><b>выдача</b><span>мы покупаем звёзды на fragment и отправляем получателю, обычно за 3–10 секунд</span></div>
   <div class="c"><div class="n">4</div><b>уведомление</b><span>присылаем POST на ваш адрес: выдано или отказ (тогда деньги уже вернулись на депозит)</span></div>
@@ -197,13 +197,19 @@ GET /api/v1/recipient?username=durov&amp;type=premium
 <p>список заказов, новые первыми. параметры: <code>limit</code> (1–100, по умолчанию 50), <code>offset</code>, <code>status</code> (<code>queued</code>, <code>processing</code>, <code>done</code>, <code>failed</code>), <code>external_id</code>.</p>
 
 <div class="ep" id="deposit"><span class="m post">POST</span><span class="path">/api/v1/deposits</span></div>
-<p>создать счёт на пополнение депозита в @CryptoBot. тело: <code>{"amount_ton": 10}</code>, от 1 до 5000 TON. счёт действует час.</p>
-<pre><code>{"ok": true, "deposit": {"id": 37, "pay_url": "https://t.me/CryptoBot?start=IV…", "amount_ton": "10.0000"}}</code></pre>
+<p>создать счёт на пополнение депозита в @CryptoBot. счёт действует час. можно в TON или в USDT:</p>
+<div class="tw"><table>
+<tr><th>тело</th><th>что будет</th></tr>
+<tr><td><code>{"amount_ton": 10}</code></td><td>счёт на 10 TON, от 1 до 5000 TON. на депозит приходит ровно эта сумма</td></tr>
+<tr><td><code>{"amount_usdt": 50}</code></td><td>счёт на 50 USDT, от суммы, равной 1 TON, до 20 000 USDT. зачисляем в TON по курсу CryptoBot на момент оплаты, без комиссии. курс сохраняется в пополнении (<code>ton_usd_rate</code>)</td></tr>
+</table></div>
+<pre><code>{"ok": true, "deposit": {"id": 37, "pay_url": "https://t.me/CryptoBot?start=IV…", "asset": "USDT", "amount": "50.00",
+  "amount_ton": "18.1818 (оценка, точно — по курсу при оплате)"}}</code></pre>
 <p>после оплаты депозит пополняется сам в течение нескольких секунд, владельцу бота приходит сообщение. если CryptoBot удерживает комиссию, зачисляется сумма за её вычетом — это видно в истории пополнений.</p>
 
 <div class="ep" id="deposit-get"><span class="m get">GET</span><span class="path">/api/v1/deposits/{id}</span></div>
-<pre><code>{"ok": true, "deposit": {"id": 37, "amount_ton": "10.0000", "credited_ton": "10.000000000", "status": "paid",
-  "created_at": 1793000100, "paid_at": 1793000160, "pay_url": "https://t.me/CryptoBot?start=IV…"}}</code></pre>
+<pre><code>{"ok": true, "deposit": {"id": 37, "asset": "USDT", "amount": "50.00", "amount_ton": "18.1818", "credited_ton": "18.148820326",
+  "ton_usd_rate": 2.7551, "status": "paid", "created_at": 1793000100, "paid_at": 1793000160, "pay_url": "https://t.me/CryptoBot?start=IV…"}}</code></pre>
 <p><code>status</code>: <code>pending</code> — ждёт оплаты, <code>paid</code> — зачислено, <code>expired</code> — истёк.</p>
 
 <h2 id="webhooks">уведомления (webhook)</h2>

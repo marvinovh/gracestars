@@ -353,11 +353,20 @@ class ProfileScreen extends Screen {
   /* API-партнёр: пополнить депозит в TON через cryptobot (счёт открывается в @CryptoBot) */
   async apDeposit() {
     const a = this.ap; if (!a) return;
-    const v = await UI.sheet({ title: 'Пополнить депозит API', text: 'в TON через @CryptoBot, от ' + F.num(a.min_deposit) + ' TON. 1 TON ≈ ' + F.int(a.stars_per_ton) + ' ⭐ при заказах по 500 ⭐. депозит невозвратный — идёт только на выдачи вашего бота.',
-      fields: [{ label: 'сумма, TON', ph: '10', numeric: true }], action: 'Создать счёт' });
+    /* валюта: TON или USDT (USDT зачисляется в TON по курсу на момент оплаты, без комиссии) */
+    const cur = await UI.sheet({ title: 'Пополнить депозит API', text: 'через @CryptoBot. депозит невозвратный — идёт только на выдачи вашего бота.',
+      html: ['TON', 'USDT'].map(c => '<button type="button" data-cur="' + c + '" style="height:54px;border-radius:18px;border:0.5px solid rgba(255,165,58,0.35);background:#1D1A21;color:#FFFFFF;font-family:inherit;font-size:17px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:0 18px"><span>' + c + '</span><span style="font-size:13px;font-weight:600;color:#9A949E">' + (c === 'TON' ? 'от ' + F.num(a.min_deposit) + ' TON' : 'от ' + F.num(a.min_usdt, 2) + ' USDT · по курсу') + '</span></button>').join(''),
+      onMount(bg, close) { bg.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => close(b.dataset.cur)); } });
+    if (!cur) return;
+    const usdt = cur === 'USDT';
+    await new Promise(res => setTimeout(res, 380));
+    const v = await UI.sheet({ title: 'Сумма в ' + cur, text: usdt
+        ? '1 TON ≈ ' + F.num(a.ton_usd, 3) + ' USDT ≈ ' + F.int(a.stars_per_ton) + ' ⭐. зачислим в TON по курсу на момент оплаты, без комиссии. от ' + F.num(a.min_usdt, 2) + ' USDT.'
+        : '1 TON ≈ ' + F.int(a.stars_per_ton) + ' ⭐ при заказах по 500 ⭐. от ' + F.num(a.min_deposit) + ' TON.',
+      fields: [{ label: 'сумма, ' + cur, ph: usdt ? '50' : '10', numeric: true }], action: 'Создать счёт' });
     if (!v || !v[0]) return;
     try {
-      const r = await api('/apip/deposit', { body: { amount: String(v[0]).replace(',', '.') } });
+      const r = await api('/apip/deposit', { body: { amount: String(v[0]).replace(',', '.'), asset: cur } });
       UI.open(r.pay_url); UI.toast('после оплаты депозит пополнится сам');
       const b0 = a.balance_ton, t0 = Date.now();
       clearInterval(this._apT);
