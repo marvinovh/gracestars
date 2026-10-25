@@ -415,6 +415,7 @@ dp.callback_query.middleware(SecurityMiddleware())
 STARTUP_TS = int(time.time())
 caught_up_start = set()
 LOW_STARS_LIMIT = 50
+LOW_WALLET_STARS = 700   # кошелька хватает меньше чем на столько ⭐ — режим низкого баланса: наценка 30% (было 200, владелец 25.10.2026)
 GIFT_AUTOTOPUP = 0      # 1 — когда звезд у бота мало, сам купить их на аккаунт админа и прислать счет на пополнение (выключено: тратит TON без подтверждения)
 GIFT_TOPUP_STARS = 100  # сколько звезд покупать за раз
 GIFT_TOPUP_GAP = 6 * 3600   # не чаще раза в 6 часов
@@ -2013,7 +2014,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
         is_low = get_low_balance_mode()
         ton_rub, _ = await get_rates()
         
-        if approx_stars < 200 and not is_low:
+        if approx_stars < LOW_WALLET_STARS and not is_low:
             current_m = get_base_markup()
             if current_m != 30.0:
                 set_saved_markup_percent(current_m)
@@ -2032,7 +2033,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
                 TOPIC_MAIN
             )
             
-        elif approx_stars >= 200 and is_low:
+        elif approx_stars >= LOW_WALLET_STARS and is_low:
             saved_m = get_saved_markup_percent()
             set_markup_percent(saved_m)
             set_low_balance_mode(False)
@@ -8775,6 +8776,7 @@ CFG_FIELDS = {
     "GIFT_AUTOTOPUP": ("автопополнение звезд для подарков (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "limits"),
     "GIFT_TOPUP_STARS": ("автопополнение: сколько звезд покупать за раз", int, 50, 500, 1, "⭐", "limits"),
     "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька не больше", int, 1, 60, 1, "дн", "limits"),
+    "LOW_WALLET_STARS": ("наценка 30%, если кошелька хватает меньше чем на", int, 50, 100000, 50, "⭐", "limits"),
     "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
     "VOL_SMALL_MAX": ("мелкий заказ: до скольки звезд", int, 50, 1000, 1, "⭐", "markup"),
     "VOL_SMALL_ADJ": ("мелкий заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
