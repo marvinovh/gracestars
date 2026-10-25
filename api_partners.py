@@ -223,7 +223,7 @@ async def delete_partner(pid: int, actor: int):
     qc("DELETE FROM api_keys WHERE partner_id = ?", (pid,))
     qc("DELETE FROM api_partners WHERE id = ?", (pid,))
     await B.log_to_group(f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>API-партнёр @{p['bot_username']} удалён</b>\n\n"
-                         f"владелец: {B.user_tag(p['owner_id'])} · удалил {B.user_tag(actor)}" + (f"\nостаток депозита {left:.4f} TON не возвращается (депозит невозвратный)" if left > 0 else ""), B.TOPIC_MAIN)
+                         f"владелец: {B.user_tag(p['owner_id'])} · удалил {B.user_tag(actor)}" + (f"\nостаток депозита {left:.4f} TON не возвращается (депозит невозвратный)" if left > 0 else ""), B.TOPIC_API)
     return True, None, left
 
 
@@ -505,13 +505,13 @@ async def _deliver(o: dict):
     elif ctx.get("ambiguous"):
         qc("UPDATE api_orders SET status = 'checking', error = ? WHERE id = ?", ("fragment не ответил вовремя — проверяем кошелёк", o["id"]))
         await B.log_to_group(f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>API @{p['bot_username']}: заказ #{o['id']} — fragment не ответил вовремя</b>\n\n"
-                             f"{what} для {o['recipient']}. звёзды могли уйти: бот проверит кошелёк через {CHECK_AFTER // 60} мин, деньги партнёра пока удержаны.", B.TOPIC_MAIN)
+                             f"{what} для {o['recipient']}. звёзды могли уйти: бот проверит кошелёк через {CHECK_AFTER // 60} мин, деньги партнёра пока удержаны.", B.TOPIC_API)
     else:
         why = _reason(ctx.get("err_text"))
         _set_failed(o, why)
         if not PARTNER_FAULT.search(str(ctx.get("err_text") or "")):   # «не найден получатель» — ошибка партнёра, в инфо не шумим
             await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>API @{p['bot_username']}: заказ #{o['id']} не выдан</b>\n\n"
-                                 f"{what} для {o['recipient']} · {B.html.escape(why)}\nденьги ({ton(o['charge']):.4f} TON) вернулись на депозит партнёра.", B.TOPIC_MAIN)
+                                 f"{what} для {o['recipient']} · {B.html.escape(why)}\nденьги ({ton(o['charge']):.4f} TON) вернулись на депозит партнёра.", B.TOPIC_API)
 
 
 async def _check_pass():
@@ -532,11 +532,11 @@ async def _check_pass():
         if paid:
             await _refresh_net()
             _set_done(o, {"tx_hash": paid[2], "cost_ton": paid[1]}, paid[0] - t0, float(await B.get_ton_rub() or 0))
-            await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> API @{p['bot_username']}: заказ #{o['id']} на самом деле выдан — отправка найдена в кошельке.", B.TOPIC_MAIN)
+            await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> API @{p['bot_username']}: заказ #{o['id']} на самом деле выдан — отправка найдена в кошельке.", B.TOPIC_API)
         elif now - t0 > CHECK_GIVEUP:
             _set_failed(o, "fragment не выдал — отправки в кошельке нет")
             await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> API @{p['bot_username']}: заказ #{o['id']} не выдан — "
-                                 f"за {CHECK_GIVEUP // 60} мин отправки в кошельке нет, деньги вернулись на депозит партнёра.", B.TOPIC_MAIN)
+                                 f"за {CHECK_GIVEUP // 60} мин отправки в кошельке нет, деньги вернулись на депозит партнёра.", B.TOPIC_API)
 
 
 def _grace_busy() -> bool:
@@ -825,7 +825,7 @@ async def _deposit_paid(did: int, pid: int, amount: int, inv: dict):
     spt = await stars_per_ton(p)
     await B.log_to_group(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>API-партнёр @{p['bot_username']} пополнил депозит</b>\n\n"
                          f"+{ton(credit):.4f} TON (≈ {ton(credit) * rate:,.0f} ₽) через cryptobot" + (f": {what}" if asset == "USDT" else (f", комиссия cryptobot {ton(fee):.4f} TON" if fee else "")) +
-                         f"\nна депозите {ton(p['balance']):.4f} TON ≈ {int(ton(p['balance']) * spt):,} ⭐\nвладелец: {B.user_tag(p['owner_id'])}".replace(",", " "), B.TOPIC_MAIN)
+                         f"\nна депозите {ton(p['balance']):.4f} TON ≈ {int(ton(p['balance']) * spt):,} ⭐\nвладелец: {B.user_tag(p['owner_id'])}".replace(",", " "), B.TOPIC_API)
     await _tell(p["owner_id"], f"✅ депозит API grace пополнен на {ton(credit):.4f} TON" + (f" ({what})" if asset == "USDT" else "") + f".\nна балансе {ton(p['balance']):.4f} TON — хватит примерно на {int(ton(p['balance']) * spt)} ⭐.")
 
 
@@ -850,6 +850,36 @@ def api_profit_rub(since: int = 0, until: int | None = None) -> tuple:
     except sqlite3.OperationalError:
         return 0.0, 0.0, 0
     return (r[0] or 0) / NANO, (r[1] or 0) / NANO, r[2] or 0
+
+
+async def daily_summary():
+    """итоги вчерашнего дня (мск) по каждому API-партнёру — в TOPIC_API. партнёров нет — молчим"""
+    rows = qa(f"SELECT {', '.join(P_COLS)} FROM api_partners ORDER BY id")
+    if not rows:
+        return
+    d0 = int(B.datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    a, b = d0 - 86400, d0
+    rate = float(await B.get_ton_rub() or 0)
+    day = B.datetime.datetime.fromtimestamp(a, B.MSK).strftime("%d.%m.%Y")
+    L = [f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>API-партнёры за {day}</b>"]
+    tot_n = tot_prof = 0
+    for row in rows:
+        p = _p(row)
+        st = _stats(p["id"], a, b)
+        prof = q1("SELECT COALESCE(SUM((charge - COALESCE(real_cost, cost)) * rate_rub), 0) FROM api_orders WHERE partner_id = ? AND status = 'done' AND done_at >= ? AND done_at < ?",
+                  (p["id"], a, b))[0] / NANO
+        chk = q1("SELECT COUNT(*) FROM api_orders WHERE partner_id = ? AND status IN ('queued', 'processing', 'checking')", (p["id"],))[0]
+        tot_n += st["orders"]; tot_prof += prof
+        spt = await stars_per_ton(p)
+        L.append(f"\n<b>@{p['bot_username']}</b>" + (" · <i>заблокирован</i>" if p["status"] != "active" else "") +
+                 f"\nвыдач: <b>{st['orders']}</b> · {st['stars']:,} ⭐".replace(",", " ") + (f" · premium {st['premium']}" if st["premium"] else "") +
+                 (f" · отказов {st['failed']}" if st["failed"] else "") +
+                 f"\nсписано: {st['spent_ton']:.3f} TON ≈ {st['spent_rub']:,.0f} ₽ · наш доход {prof:,.2f} ₽".replace(",", " ") +
+                 (f"\nпополнено: {st['deposits_ton']:.3f} TON ({st['deposits_n']})" if st["deposits_n"] else "") +
+                 f"\nна депозите: {ton(p['balance']):.4f} TON ≈ {ton(p['balance']) * rate:,.0f} ₽ ≈ {int(ton(p['balance']) * spt):,} ⭐".replace(",", " ") +
+                 (f"\nв работе сейчас: {chk}" if chk else ""))
+    L.append(f"\nвсего выдач: <b>{tot_n}</b> · наш доход: <b>{tot_prof:,.2f} ₽</b>".replace(",", " "))
+    await B.log_to_group("\n".join(L), B.TOPIC_API)
 
 
 # ---------------------------------------------------------------- кабинет партнёра (сайт) и админка

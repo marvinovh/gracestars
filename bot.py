@@ -80,6 +80,7 @@ LOG_GROUP_ID = os.getenv("LOG_GROUP_ID")
 TOPIC_REPORTS = int(os.getenv("TOPIC_MAIN", 0)) or None          # 4 — только дневной/месячный отчет и бэкап базы
 TOPIC_MAIN = int(os.getenv("TOPIC_INFO", 1706)) or None           # 1706 — вся остальная админ-информация
 TOPIC_EVENTS = int(os.getenv("TOPIC_EVENTS", 1704)) or None       # 1704 — логи событий: золотой час, головоломка, турнир, цель недели
+TOPIC_API = int(os.getenv("TOPIC_API", 2035)) or None            # 2035 — всё про API-партнёров: создание, пополнения, сбои выдачи, удаление (25.10.2026)
 TOPIC_BUY = int(os.getenv("TOPIC_BUY", 0)) or None
 TOPIC_ROULETTE = int(os.getenv("TOPIC_ROULETTE", 0)) or None
 TOPIC_UNPAID = int(os.getenv("TOPIC_UNPAID", 0)) or None
@@ -4271,6 +4272,10 @@ async def daily_stats_scheduler():
             await send_daily_report()
         except Exception as e:
             logging.error(f"daily_stats_scheduler: дневной отчет: {e}")
+        try:
+            await api_partners.daily_summary()   # итоги дня по API-партнёрам — в их топик (TOPIC_API)
+        except Exception as e:
+            logging.error(f"daily_stats_scheduler: сводка API: {e}")
         if next_run.day == 1:
             try:
                 await send_monthly_report(next_run)

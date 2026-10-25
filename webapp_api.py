@@ -3185,7 +3185,7 @@ async def admin_apip_create(request):
         return err(why)
     p = AP.partner(pid)
     await B.log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>новый API-партнёр @{html.escape(p['bot_username'])}</b>\n\n"
-                         f"владелец: {B.user_tag(p['owner_id'])} · {p['fee_pct']:g}% сверху себестоимости · завёл {B.user_tag(uid_of(request))}", B.TOPIC_MAIN)
+                         f"владелец: {B.user_tag(p['owner_id'])} · {p['fee_pct']:g}% сверху себестоимости · завёл {B.user_tag(uid_of(request))}", B.TOPIC_API)
     await AP._tell(p["owner_id"], f"🤝 вы подключены к API grace для бота @{p['bot_username']}.\n\n"
                                   f"кабинет: {AP.site_url()}panel-api (вход через Telegram) — там ключи API, пополнение депозита в TON и статистика.\n"
                                   f"документация: {AP.site_url()}docs-api")

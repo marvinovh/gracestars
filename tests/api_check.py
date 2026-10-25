@@ -190,6 +190,13 @@ async def main():
     rev, cost, prof = bot.net_profit(0)
     ok("прибыль API в net_profit", n == 3 and a_rev > a_cost)
     ok("выдачи API идут с free=True (себестоимость не в прибыли grace)", FREE and all(FREE), FREE)
+    # сводка за день — в топик API
+    bot.db_query("UPDATE api_orders SET done_at = done_at - 86400 WHERE partner_id = ?", (pid,), commit=True)
+    n_logs = len(logs); await AP.daily_summary()
+    sm = [x for x in logs[n_logs:] if x[0] == bot.TOPIC_API]
+    ok("сводка за день ушла в топик API", sm and "API-партнёры за" in sm[0][1] and "@test_stars_bot" in sm[0][1], logs[n_logs:])
+    ok("все логи API — в топике API", all(t == bot.TOPIC_API for t, x in logs if "API" in x or "партнёр" in x), [(t, x[:60]) for t, x in logs if t != bot.TOPIC_API])
+    bot.db_query("UPDATE api_orders SET done_at = done_at + 86400 WHERE partner_id = ?", (pid,), commit=True)
     # удаление
     bot.db_query("UPDATE api_orders SET status = 'queued' WHERE id = (SELECT MAX(id) FROM api_orders WHERE partner_id = ?)", (pid,), commit=True)
     okd, why, _ = await AP.delete_partner(pid, admin); ok("с заказом в работе удалить нельзя", not okd and why)
