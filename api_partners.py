@@ -189,6 +189,38 @@ def update_partner(pid: int, d: dict, actor: int):
     return True, None
 
 
+async def delete_partner(pid: int, actor: int):
+    """удалить партнёра: ключи перестают работать, сам партнёр пропадает из списка. история (заказы, движения депозита, пополнения)
+    остаётся — на ней держится прибыль в отчётах. нельзя, пока есть заказы в работе. неоплаченные счета cryptobot отменяем,
+    иначе оплата пришла бы, а зачислить её было бы некуда. (ok, причина, остаток депозита в TON)"""
+    p = partner(pid)
+    if not p:
+        return False, "партнёр не найден", 0
+    if q1("SELECT COUNT(*) FROM api_orders WHERE partner_id = ? AND status IN ('queued', 'processing', 'checking')", (pid,))[0]:
+        return False, "у партнёра есть заказы в работе — дождитесь, пока они выдадутся", 0
+    try:
+        await deposits_pass()   # оплаченный в последние секунды счёт — сначала зачислить
+    except Exception as e:
+        logging.warning(f"api delete: опрос пополнений: {e}")
+    for did, iid in qa("SELECT id, invoice_id FROM api_deposits WHERE partner_id = ? AND status = 'pending'", (pid,)):
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+                async with s.post(f"{B.CRYPTOBOT_URL}/deleteInvoice", json={"invoice_id": int(iid)}, headers={"Crypto-Pay-API-Token": B.CRYPTOBOT_TOKEN}) as r:
+                    data = await r.json(content_type=None)
+            if not data.get("ok"):
+                raise RuntimeError(str(data)[:160])
+        except Exception as e:
+            return False, f"не удалось отменить неоплаченный счёт cryptobot #{did} ({e}) — попробуйте позже", 0
+        qc("UPDATE api_deposits SET status = 'cancelled' WHERE id = ?", (did,))
+    qc("UPDATE api_deposits SET status = 'cancelled' WHERE partner_id = ? AND status IN ('creating', 'error')", (pid,))
+    left = ton(partner(pid)["balance"])
+    qc("DELETE FROM api_keys WHERE partner_id = ?", (pid,))
+    qc("DELETE FROM api_partners WHERE id = ?", (pid,))
+    await B.log_to_group(f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>API-партнёр @{p['bot_username']} удалён</b>\n\n"
+                         f"владелец: {B.user_tag(p['owner_id'])} · удалил {B.user_tag(actor)}" + (f"\nостаток депозита {left:.4f} TON не возвращается (депозит невозвратный)" if left > 0 else ""), B.TOPIC_MAIN)
+    return True, None, left
+
+
 def ledger(pid: int, delta: int, kind: str, ref: str, note: str = "", actor: int | None = None) -> bool:
     """движение по депозиту. идемпотентно по (kind, ref): повтор — True без изменений. списание больше баланса — False"""
     if q1("SELECT 1 FROM api_ledger WHERE partner_id = ? AND kind = ? AND ref = ?", (pid, kind, str(ref))):

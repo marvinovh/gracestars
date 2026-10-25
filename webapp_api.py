@@ -3191,6 +3191,12 @@ async def admin_apip_update(request):
         return err(why)
     return ok()
 
+async def admin_apip_delete(request):
+    okk, why, _ = await AP.delete_partner(int(request.match_info["pid"]), uid_of(request))
+    if not okk:
+        return err(why)
+    return ok()
+
 async def docs_api(request):
     return web.FileResponse(os.path.join(WEB_DIR, "docs-api.html"), headers=NO_CACHE)
 
@@ -3419,6 +3425,7 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/apip", A(admin_apip, "settings"))
     r.add_post("/api/admin/apip", A(admin_apip_create, "settings", lambda r, d: f"создан API-партнёр @{d.get('bot')}"))
     r.add_post("/api/admin/apip/{pid:\\d+}", A(admin_apip_update, "settings", lambda r, d: f"API-партнёр #{r.match_info['pid']}: изменён"))
+    r.add_post("/api/admin/apip/{pid:\\d+}/delete", A(admin_apip_delete, "settings", lambda r, d: f"удалён API-партнёр #{r.match_info['pid']}"))
     r.add_get("/docs-api", docs_api)
     for d in ("screens", "assets", "vendor", "js"):
         r.add_static(f"/{d}/", os.path.join(WEB_DIR, d))

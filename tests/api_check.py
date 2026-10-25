@@ -174,6 +174,17 @@ async def main():
     rev, cost, prof = bot.net_profit(0)
     ok("прибыль API в net_profit", n == 3 and a_rev > a_cost)
     ok("выдачи API идут с free=True (себестоимость не в прибыли grace)", FREE and all(FREE), FREE)
+    # удаление
+    bot.db_query("UPDATE api_orders SET status = 'queued' WHERE id = (SELECT MAX(id) FROM api_orders WHERE partner_id = ?)", (pid,), commit=True)
+    okd, why, _ = await AP.delete_partner(pid, admin); ok("с заказом в работе удалить нельзя", not okd and why)
+    bot.db_query("UPDATE api_orders SET status = 'done' WHERE partner_id = ? AND status = 'queued'", (pid,), commit=True)
+    before = AP.api_profit_rub(0)
+    okd, why, left = await AP.delete_partner(pid, admin); ok("партнёр удалён", okd, why)
+    ok("ключ удалённого партнёра не работает", AP.partner_by_key(key) is None)
+    ok("в списке админки его нет", all(x["id"] != pid for x in AP.admin_list()))
+    ok("история осталась — прибыль в отчётах не изменилась", AP.api_profit_rub(0) == before)
+    ok("лог удаления в инфо", any("удалён" in t for _, t in logs))
+    ok("владельца можно завести снова", AP.create_partner(str(owner), "again_stars_bot", 5, admin)[0])
     fails = [n for n, c in R if not c]
     print(f"\n=== ИТОГО API: проверок {len(R)}, провалов {len(fails)}")
     sys.exit(1 if fails else 0)

@@ -514,7 +514,7 @@ async function showApiPartners() {
       + row('Оборот (списано)', F.num(p.turnover_ton, 3) + ' TON · ≈ ' + F.money0(p.turnover_rub) + ' ₽') + row('За 30 дней', F.int(p.orders30) + ' · ≈ ' + F.money0(p.turnover30_rub) + ' ₽')
       + row('Пополнено всего', F.num(p.deposits, 3) + ' TON') + row('Наш доход', (p.our_profit >= 0 ? '+' : '') + F.money(p.our_profit) + ' ₽', p.our_profit >= 0 ? '#4CE06A' : '#FF8A84')
       + row('Ключей · уведомления', p.keys + ' · ' + (p.webhook ? 'адрес задан' : 'нет адреса')) + row('Последний заказ', p.last ? F.time(p.last) : '—');
-    h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${btn(`data-ap="${p.id}" data-k="fee" data-v="${p.fee}"`, 'процент')}${btn(`data-ap="${p.id}" data-k="rate" data-v="${p.rate}"`, 'лимит')}${btn(`data-ap="${p.id}" data-k="adjust"`, 'баланс ±')}${btn(`data-ap="${p.id}" data-k="bot" data-v="${F.esc(p.bot)}"`, 'бот')}${btn(`data-ap="${p.id}" data-k="status" data-v="${p.status === 'active' ? 'blocked' : 'active'}"`, p.status === 'active' ? 'заблокировать' : 'разблокировать', p.status === 'active')}</div></div>`;
+    h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${btn(`data-ap="${p.id}" data-k="fee" data-v="${p.fee}"`, 'процент')}${btn(`data-ap="${p.id}" data-k="rate" data-v="${p.rate}"`, 'лимит')}${btn(`data-ap="${p.id}" data-k="adjust"`, 'баланс ±')}${btn(`data-ap="${p.id}" data-k="bot" data-v="${F.esc(p.bot)}"`, 'бот')}${btn(`data-ap="${p.id}" data-k="status" data-v="${p.status === 'active' ? 'blocked' : 'active'}"`, p.status === 'active' ? 'заблокировать' : 'разблокировать', p.status === 'active')}${btn(`data-apdel="${p.id}" data-bal="${p.balance}" data-bot="${F.esc(p.bot)}"`, 'удалить', true)}</div></div>`;
   }
   h += '<div style="font-size:12px;color:#6F6A73;margin-top:12px;line-height:1.45">депозит в TON, пополнение через cryptobot (от 1 TON, невозвратный). заказ списывает себестоимость (цена fragment + сеть) + процент. наш доход = списано − реально ушло TON, по курсу на момент выдачи; он уже в чистой прибыли. кабинет партнёра — сайт #/api, документация — /docs-api</div>';
   const reopen = close => { close(null); setTimeout(showApiPartners, 380); };
@@ -527,6 +527,12 @@ async function showApiPartners() {
       try { await api('/admin/apip', { body: { owner: v[0], bot: v[1], fee: v[2] } }); UI.toast('партнёр создан'); } catch (e) { UI.err(e); }
       setTimeout(showApiPartners, 380);
     };
+    bg.querySelectorAll('[data-apdel]').forEach(b => b.onclick = async () => {
+      const bal = Number(b.dataset.bal) || 0;
+      if (!(await UI.confirm('удалить @' + b.dataset.bot + '? ключи сразу перестанут работать, неоплаченные счета отменятся' + (bal > 0 ? ', остаток депозита ' + F.num(bal, 4) + ' TON сгорит (он невозвратный)' : '') + '. история заказов останется в отчётах'))) return;
+      try { await api('/admin/apip/' + b.dataset.apdel + '/delete', { body: {} }); UI.toast('партнёр удалён'); } catch (e) { return UI.err(e); }
+      reopen(close);
+    });
     bg.querySelectorAll('[data-ap]').forEach(b => b.onclick = async () => {
       const id = b.dataset.ap, k = b.dataset.k, body = {};
       if (k === 'status') {
