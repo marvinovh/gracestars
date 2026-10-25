@@ -9438,7 +9438,7 @@ def ev_mute_row() -> list:
 # --- меньше уведомлений (владелец 24.10.2026: «люди жалуются, что слишком много»): не больше NOTIFY_CAP рекламных сообщений
 # человеку в сутки по мск (события, золотой час, «рулетка доступна», «скидка сгорит», «пора пополнить», напоминания воронки);
 # о событиях пишем только тем, кто заходил за EVENT_ACTIVE_DAYS дней. заказы, выдача, оплата, оценка — без ограничений
-NOTIFY_CAP = 2
+NOTIFY_CAP = 3   # 25.10.2026 владелец: 3 события в день (золотой час, головоломка, турнир) должны доходить — было 2
 EVENT_ACTIVE_DAYS = 14
 
 def notify_slot(uid: int) -> bool:
@@ -9755,7 +9755,7 @@ async def event_broadcast(table: str, eid: int, ends: int, text: str, kb, what: 
             errs[k] = errs.get(k, 0) + 1
         await asyncio.sleep(0.05)
     db_query(f"UPDATE {table} SET notified = ? WHERE id = ?", (sent, eid), commit=True)
-    left = len(people) - sent - gone - fail
+    left = len(people) - sent - gone - fail - capped   # упёршиеся в лимит — не «не успели» (раньше считались дважды)
     await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> уведомление «{what}»: дошло <b>{sent}</b> из {len(people)}"
                        f"\nзаблокировали бота: {gone} · ошибки: {fail} · отписались от событий: {len(muted)} · лимит {NOTIFY_CAP} в день: {capped}"
                        + (f" · не успели до конца события: {left}" if left else "")
