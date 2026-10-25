@@ -2814,7 +2814,7 @@ async def pause_fragment(kind: str, reason: str):
         return
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('fragment_paused', ?)", (kind,), commit=True)
     await log_to_group(
-        f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>fragment недоступен — покупка звезд поставлена на паузу!</b>\n\n"
+        f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> @cakewatch <b>{'на кошельке не хватает TON' if kind == 'balance' else 'fragment недоступен'} — покупка звезд поставлена на паузу!</b>\n\n"
         f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> причина: <code>{html.escape(reason[:300])}</code>\n"
         + ("продажи включатся автоматически, как только fragment ответит." if kind == 'net' else
            "продажи включатся автоматически, когда на кошельке появятся средства." if kind == 'balance' else
@@ -3171,6 +3171,21 @@ async def tc_pace():
 def fragment_direct_on() -> bool:
     return fragment_direct is not None and _setting("fragment_direct", "0") == "1" and bool(FRAGMENT_COOKIES and FRAGMENT_LOCAL_STORAGE and FRAGMENT_SEED)
 
+class WalletEmpty(Exception):
+    """на кошельке не хватает TON: перевод не ушёл. через fragment-api НЕ повторяем — 25.10.2026 заказ #458: прямой путь увидел нехватку,
+    откатился на fragment-api, тот через 88 с ответил «выдано» со стоимостью, а перевода с кошелька не было — клиенту написали «звёзды пришли»"""
+
+
+async def wallet_empty_fail(what: str, ctx: dict | None):
+    """нехватка TON: заказ не выдан (оплата картой → проблемный, с баланса → возврат), продажи на паузу «баланс» до пополнения кошелька
+    (снимается сама в fragment_health_scheduler), алерт с @cakewatch. оплаченные во время паузы заказы выдадутся после пополнения"""
+    log_fragment_attempt(False, "на кошельке не хватает TON", 0, what)
+    if ctx is not None:
+        ctx["err_text"] = "на кошельке не хватает TON — звёзды не отправлены"
+        ctx["wallet_empty"] = True
+    await pause_fragment("balance", f"на кошельке не хватает TON: {what}. пополните кошелёк — продажи включатся сами, заказ выдастся автоповтором")
+
+
 async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
     """покупка напрямую: заявка на fragment.com + перевод TON, подписанный здесь же.
     None — не вышло до отправки денег (дальше обычный путь через fragment-api); если перевод ушел, а исход неизвестен — QueueTimeoutError («неопределенный исход»)"""
@@ -3186,6 +3201,8 @@ async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
     except fragment_direct.DirectError as e:
         if e.sent:
             raise QueueTimeoutError(f"прямая покупка: {e}", 408, "TIMEOUT")
+        if e.code == "INSUFFICIENT_BALANCE":
+            raise WalletEmpty(str(e))
         logging.warning(f"прямая покупка fragment не прошла до оплаты ({e.code or 'ошибка'}): {e} — идем через fragment-api")
         return None
     except Exception as e:   # сюда попадает только то, что случилось до отправки перевода: после нее fragment_direct сам сообщает sent=True
@@ -3297,9 +3314,15 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             raise QueueTimeoutError(f"Polling timed out: {queued.request_id}", 408, "TIMEOUT")
 
         result = None
+        via_api = False
         if fragment_direct_on():
-            result = await direct_buy("stars", clean_username, clean_amount, clean_amount * get_star_cost_ton_db())
+            try:
+                result = await direct_buy("stars", clean_username, clean_amount, clean_amount * get_star_cost_ton_db())
+            except WalletEmpty:
+                await wallet_empty_fail(f"{clean_amount} ⭐ для {clean_username}", ctx)
+                return False
         if result is None:
+            via_api = True
             result = await asyncio.to_thread(_buy)
         logging.info(f"⏱ fragment: {clean_amount} ⭐ для {clean_username} — {time.time() - t_start:.1f} с")
         
@@ -3316,9 +3339,22 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             if ctx is not None:
                 ctx["err_text"] = str(err_msg)
         else:
+            h = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_start, time.time(), _to_float(getattr(result, "cost_ton", None)))
+            if via_api and not h:
+                # fragment-api сказал «выдано» — верим, только если с кошелька реально ушёл перевод (иначе это ложная выдача, см. WalletEmpty)
+                paid = await find_stars_payment(clean_amount, t_start - 5, wait=60, t_to=time.time() + 120)
+                if paid:
+                    h = paid[2]
+                else:
+                    logging.error(f"fragment-api: «выдано» {clean_amount} ⭐ для {clean_username}, но перевода с кошелька нет — не засчитываем")
+                    log_fragment_attempt(False, "fragment-api: «выдано» без перевода с кошелька", time.time() - t_start)
+                    if ctx is not None:
+                        ctx["err_text"] = "fragment-api ответил «выдано», но перевода с кошелька нет"
+                        ctx["ambiguous"] = True   # не выдаём вслепую: автопроверка ещё посмотрит кошелёк, дальше — вручную
+                    return False
             log_fragment_attempt(True, "ok", time.time() - t_start)
             if ctx is not None:
-                ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_start, time.time(), _to_float(getattr(result, "cost_ton", None)))
+                ctx["tx_hash"] = h
                 ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))   # сколько TON реально ушло (API-партнеры считают по нему)
             asyncio.create_task(record_star_cost(clean_amount, result, free))
             
@@ -3816,6 +3852,9 @@ async def _process_successful_order(order_tuple, paid_ts: float | None = None):
                 if fctx.get("ambiguous"):
                     await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды — оплата не потеряна, напишем сразу, как разберемся.", kb)
                     await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). звезды могли дойти — <b>не выдавайте повторно вслепую</b>: кнопка «выдать повторно» в «проблемных заказах» сама проверит кошелек.", TOPIC_MAIN)
+                elif fctx.get("wallet_empty"):   # на кошельке не хватило TON: продажи уже на паузе, после пополнения заказ выдаст автоповтор
+                    await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> оплата получена, но выдача задерживается на нашей стороне. звезды придут автоматически, как только всё восстановится — обычно в течение часа. ничего делать не нужно, деньги не потеряются.", kb)
+                    await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch <b>заказ #{oid} не выдан — на кошельке не хватает TON</b>\n\n{stars} звезд для {html.escape(recipient)} (покупатель id: {user_id} / {buyer_uname}). заказ в «проблемных», клиенту написано, что звезды придут автоматически. пополните кошелёк — продажи включатся сами, заказ выдаст автоповтор.", TOPIC_MAIN)
                 else:
                     await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. звезды не отправлены. обратитесь в поддержку.", kb)
                     await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи fragment: {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id} / {buyer_uname}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
@@ -6244,9 +6283,15 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                   **({"cookies": FRAGMENT_COOKIES, "local_storage": FRAGMENT_LOCAL_STORAGE} if KYC_ACTIVE else {}))
         t_start = time.time()
         result = None
+        via_api = False
         if fragment_direct_on():
-            result = await direct_buy("premium", clean, int(months), premium_ton(months))
+            try:
+                result = await direct_buy("premium", clean, int(months), premium_ton(months))
+            except WalletEmpty:
+                await wallet_empty_fail(f"premium {months} мес. для {clean}", ctx)
+                return False
         if result is None:
+            via_api = True
             result = await asyncio.to_thread(lambda: fragment_client_premium.buy_premium(**kw))
         if ctx is not None:
             ctx["sec"] = time.time() - t_start
@@ -6260,9 +6305,21 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
             if ctx is not None:
                 ctx["err_text"] = str(err_msg)
             return False
+        h = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_call, time.time(), _to_float(getattr(result, "cost_ton", None)))
+        if via_api and not h:   # «выдано» без перевода с кошелька не засчитываем (см. WalletEmpty)
+            paid = await find_premium_payment(int(months), t_start - 5, wait=60, t_to=time.time() + 120)
+            if paid:
+                h = paid[2]
+            else:
+                logging.error(f"fragment-api: «выдано» premium {months} мес. для {clean}, но перевода с кошелька нет — не засчитываем")
+                log_fragment_attempt(False, "fragment-api: «выдано» без перевода с кошелька", time.time() - t_start)
+                if ctx is not None:
+                    ctx["err_text"] = "fragment-api ответил «выдано», но перевода с кошелька нет"
+                    ctx["ambiguous"] = True
+                return False
         log_fragment_attempt(True, "ok", time.time() - t_start)
         if ctx is not None:
-            ctx["tx_hash"] = getattr(result, "transaction_hash", None) or await find_wallet_tx_hash(t_call, time.time(), _to_float(getattr(result, "cost_ton", None)))
+            ctx["tx_hash"] = h
             ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))
         asyncio.create_task(record_premium_cost(months, result, free))
         return True
@@ -6399,6 +6456,10 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
         if fctx.get("ambiguous"):
             await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, активировался ли premium — оплата не потеряна, напишем сразу, как разберемся.", kb)
             await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче premium: {PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). оплаты в кошельке не нашел — <b>не выдавайте повторно, пока не проверите кошелек и fragment</b> (кнопка «выдать повторно» сама проверит кошелек).", TOPIC_MAIN)
+            return
+        if fctx.get("wallet_empty"):
+            await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> оплата получена, но выдача задерживается на нашей стороне. premium активируется автоматически, как только всё восстановится — обычно в течение часа. ничего делать не нужно, деньги не потеряются.", kb)
+            await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch <b>заказ #{oid} (premium) не выдан — на кошельке не хватает TON</b>\n\n{PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id}). пополните кошелёк — продажи включатся сами, заказ выдаст автоповтор.", TOPIC_MAIN)
             return
         await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка fragment. premium не активирован. обратитесь в поддержку.", kb)
         await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> ошибка выдачи premium: {PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id} / {html.escape(str(u[1])) if u and u[1] else 'без юзернейма'}). заказ #{oid} попал в «проблемные заказы» — выдайте повторно или верните на баланс в админке.", TOPIC_MAIN)
@@ -8496,6 +8557,10 @@ async def problem_auto_retry():
                 continue
             fctx: dict = {}
             okk = await (issue_premium_via_fragment if o.get("premium") else issue_stars_via_fragment)(o["recipient"], o.get("send", o["stars"]), fctx)
+            if fctx.get("wallet_empty"):   # кошелёк опять пуст — попытку не тратим, повторим после следующего пополнения (продажи на паузе)
+                tries[str(oid)] = max(0, int(tries.get(str(oid), 1)) - 1)
+                _set_setting("pb_retry_tries", json.dumps(dict(list(tries.items())[-300:])))
+                continue
             if okk:
                 await _problem_delivered(None, oid, o, fctx, "выдано автоповтором")
                 await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>автоповтор: заказ #{oid} выдан</b>\n\n{what} для {html.escape(str(o['recipient']))}, "

@@ -502,6 +502,8 @@ async def _deliver(o: dict):
     if okk:
         await _refresh_net()
         _set_done(o, ctx, time.time() - t0, float(await B.get_ton_rub() or 0))
+    elif ctx.get("wallet_empty"):   # у нас на кошельке не хватило TON: заказ ждёт в очереди (продажи на паузе до пополнения), деньги партнёра не трогаем
+        qc("UPDATE api_orders SET status = 'queued', started_at = NULL WHERE id = ?", (o["id"],))
     elif ctx.get("ambiguous"):
         qc("UPDATE api_orders SET status = 'checking', error = ? WHERE id = ?", ("fragment не ответил вовремя — проверяем кошелёк", o["id"]))
         await B.log_to_group(f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>API @{p['bot_username']}: заказ #{o['id']} — fragment не ответил вовремя</b>\n\n"
