@@ -1365,7 +1365,7 @@ async def plus_get(request):
               card=i["card"], has_pm=i["has_pm"], ever=i["ever"], renew_price=i["price"], renewals=i["renewals"], fails=i["fails"], started_at=i["started_at"],
               cashback_total=round(B.plus_cashback_total(uid), 2), ref_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), ref_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), pending=pending, offer_url=getattr(B, "OFFER_URL", "") or "",
               ref_first_base=B.REF_FIRST_PCT, ref_next_base=B.REF_NEXT_PCT, small_adj=B.VOL_SMALL_ADJ, small_max=B.VOL_SMALL_MAX,
-              evening_max=max([v for v in B.HOUR_MARKUP_ADJ.values()] + [0]), retry_max=B.PLUS_RETRY_MAX,
+              evening_max=max([v for v in B.HOUR_MARKUP_ADJ.values()] + [0]), retry_max=B.PLUS_RETRY_MAX, catch_plus=B.CATCH_TRIES_PLUS, catch_base=B.CATCH_TRIES,
               codes=B.plus_month_codes(uid) if i["active"] else [], codes_n=B.PLUS_CODES_N, codes_pct=B.PLUS_CODES_PCT,
               theme=B.user_theme(uid), themes=[{"id": k, "name": v} for k, v in B.PLUS_THEMES.items()])
 

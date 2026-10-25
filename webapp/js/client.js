@@ -126,7 +126,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), botName: (G.me && G.me.bot_username) || 'gracestars_bot',
+      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), hourMax: F.num(d.evening_max), smallAdj: F.num(d.small_adj), catchPlus: d.catch_plus, catchBase: d.catch_base, botName: (G.me && G.me.bot_username) || 'gracestars_bot',
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       codes: (d.codes || []).map(c => ({ code: c.code, pct: F.num(c.pct), used: c.used, free: !c.used, by: c.by || 'друг',
         copy() { UI.copy(c.link, 'ссылка с промокодом скопирована'); },

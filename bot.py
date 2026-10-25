@@ -5297,15 +5297,16 @@ def plus_perks_html(short: bool = False) -> str:
     числа берутся из текущих настроек, поэтому сообщения не устаревают"""
     rf, rn = max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
     if short:
-        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%, своя реф. ссылка, {PLUS_CODES_N} кода другу в месяц, темы мини-аппа"
+        return f"рулетка ×2, цена без надбавок, кэшбэк {PLUS_CASHBACK_PCT:g}%, рефералы {rf:g}% и {rn:g}%, своя реф. ссылка, {PLUS_CODES_N} кода другу в месяц, ловец звёзд — {CATCH_TRIES_PLUS} попыток, темы мини-аппа"
     return (f"<tg-emoji emoji-id='5323561935612980423'>🎯</tg-emoji> рулетка: два спина, каждый восстанавливается через 24 часа, скидка не мешает крутить\n"
             f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> цена без надбавок — всегда базовая\n"
             f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> кэшбэк {PLUS_CASHBACK_PCT:g}% на баланс с покупок звезд\n"
             f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> рефералы: {rf:g}% с первой покупки друга и {rn:g}% с остальных\n"
             f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> своя реферальная ссылка с вашим именем: t.me/{BOT_USERNAME}?start=имя\n"
             f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> {PLUS_CODES_N} промокода в месяц для друзей — скидка {PLUS_CODES_PCT:g}% на их первую покупку\n"
+            f"<tg-emoji emoji-id='5323406973192940601'>🏆</tg-emoji> ловец звёзд: {CATCH_TRIES_PLUS} попыток вместо {CATCH_TRIES} за 24 часа\n"
             f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> свой вид мини-аппа: темы «золото», «неон», «лёд» и анимированная рамка аватарки\n"
-            f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям, мгновенные оповещения о цене")
+            f"<tg-emoji emoji-id='5323655978216893657'>❤️</tg-emoji> приоритет в поддержке, ранний доступ к акциям и золотому часу, мгновенные оповещения о цене, подсказка, когда звёзды дешевле")
 
 def _plus_date(ts: int) -> str:
     return datetime.datetime.fromtimestamp(ts, MSK).strftime("%d.%m.%Y")

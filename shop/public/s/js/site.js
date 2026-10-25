@@ -877,11 +877,14 @@ async function viewPlus() {
   const rows = [
     ['рулетка', '1 спин раз в сутки', `${d.spins_per_day} спина, каждый через 24 ч`],
     ['скидка блокирует рулетку', 'да', 'нет'],
-    ['вечерняя надбавка', `до +${d.evening_max}%`, 'нет'],
+    ['надбавка по часам (днём и вечером)', `до +${d.evening_max}%`, 'нет'],
+    ['надбавка за спрос', 'бывает', 'нет'],
     [`надбавка за заказ до ${d.small_max} ★`, `+${pct(d.small_adj)}`, 'нет'],
     ['кэшбэк на баланс', '—', `${d.cashback_pct}%`],
+    ['ловец звёзд', `${d.catch_base} попытки за 24 ч`, `${d.catch_plus} попыток`],
     ['рефералы', `${pct(d.ref_first_base)} / ${pct(d.ref_next_base)}`, `${pct(d.ref_first)} / ${pct(d.ref_next)}`],
-    ['акции', 'позже', 'первым'],
+    ['акции и золотой час', 'позже', 'первым'],
+    ['оповещение о цене', 'не чаще раза в 6 ч', 'сразу'],
     ['поддержка', 'в порядке очереди', 'приоритет'],
   ];
   const cta = d.active
@@ -903,7 +906,7 @@ async function viewPlus() {
       <div style="display:flex;flex-direction:column;gap:22px;justify-content:center">
         <span class="kicker"><svg width="14" height="14" fill="url(#gsg)"><use href="#gem"/></svg>подписка grace</span>
         <h1 class="h1" style="font-size:64px">grace <span class="grad-t">plus</span></h1>
-        <p class="lead" style="margin:0;max-width:560px">звёзды без надбавок, кэшбэк с каждой покупки, рулетка дважды в день и всё новое — раньше остальных.</p>
+        <p class="lead" style="margin:0;max-width:560px">звёзды без надбавок, кэшбэк с каждой покупки, два спина рулетки, больше попыток в мини-игре и все акции — раньше остальных.</p>
         ${cta}
       </div>
       <div class="ticket"><div class="ticket-in">
@@ -915,14 +918,16 @@ async function viewPlus() {
     </div>
     <div><h2 class="sec" style="margin-bottom:14px">что входит</h2>
       <div class="bento">
-        <div class="bx w3"><span class="bg-ic">${ico('pct')}</span><span class="tagx">главное</span><b class="bnum grad-t">0%</b><h3>цена без надбавок</h3><p>не действуют вечерняя надбавка (до +${d.evening_max}%), надбавка за спрос и за мелкий заказ (+${pct(d.small_adj)}). всегда базовая цена — и все скидки сверху.</p></div>
+        <div class="bx w3"><span class="bg-ic">${ico('pct')}</span><span class="tagx">главное</span><b class="bnum grad-t">0%</b><h3>цена без надбавок</h3><p>не действуют надбавка по часам (днём и вечером до +${d.evening_max}%), надбавка за спрос и за мелкий заказ (+${pct(d.small_adj)}). всегда базовая цена — и все скидки сверху.</p></div>
         <div class="bx w3"><span class="bg-ic">${ico('star')}</span><b class="bnum grad-t">${d.cashback_pct}%</b><h3>кэшбэк с каждой покупки</h3><p>возвращаем на баланс с каждой покупки звёзд. балансом можно платить за звёзды и premium.</p></div>
-        <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в сутки</h3><p>два спина — каждый восстанавливается через 24 часа, и скидка не блокирует прокрутку.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('spin')}</span><b class="bnum grad-t">×${d.spins_per_day}</b><h3>спина в рулетке</h3><p>два спина — каждый восстанавливается через 24 часа, и скидка не блокирует прокрутку.</p></div>
         <div class="bx w2"><span class="bg-ic">${ico('friend')}</span><b class="bnum grad-t">${pct(d.ref_first)}</b><h3>с покупок друзей</h3><p>вместо ${pct(d.ref_first_base)} с первой и ${pct(d.ref_next)} вместо ${pct(d.ref_next_base)} — со следующих.</p></div>
-        <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки открываются вам сразу, остальным — позже.</p></div>
+        <div class="bx w2"><span class="bg-ic">${ico('clock')}</span><b class="bnum grad-t">1-й</b><h3>в очереди за акциями</h3><p>новые скидки и золотой час открываются вам сразу, остальным — позже.</p></div>
         <div class="bx w3 slim"><span class="ic2">${ico('star')}</span><div><h3>${d.codes_n} промокода в месяц</h3><p>скидка ${d.codes_pct}% друзьям на первую покупку — новые коды каждый месяц</p></div></div>
         <div class="bx w3 slim"><span class="ic2">${ico('spin')}</span><div><h3>свой вид мини-аппа</h3><p>темы «золото», «неон», «лёд» и анимированная рамка аватарки</p></div></div>
         <div class="bx w6 slim"><span class="ic2">${ico('friend')}</span><div><h3>своя реферальная ссылка</h3><p>вместо цифр — ваше имя: t.me/gracestars_bot?start=vasya. задаётся в разделе «рефералы»</p></div></div>
+        <div class="bx w3 slim"><span class="ic2">${ico('star')}</span><div><h3>ловец звёзд — ${d.catch_plus} попыток</h3><p>вместо ${d.catch_base} за 24 часа: больше шансов забрать скидку из мини-игры</p></div></div>
+        <div class="bx w3 slim"><span class="ic2">${ico('clock')}</span><div><h3>подсказка, когда дешевле</h3><p>на главной видно, когда звёзды дешевле обычного, а оповещение о цене приходит сразу</p></div></div>
         <div class="bx w6 slim"><span class="ic2">${ico('shield')}</span><div><h3>приоритет в поддержке и значок в профиле</h3><p>на ваши обращения отвечаем первыми</p></div></div>
       </div></div>
     ${d.codes && d.codes.length ? `<div class="card"><h2>промокоды для друзей · этот месяц</h2><p class="mut" style="margin:0 0 12px">каждый — скидка ${d.codes_pct}% на первую покупку одного друга</p>
