@@ -3123,7 +3123,7 @@ async def apip_brief(request):
     spt = await AP.stars_per_ton(p)
     rate = float(await B.get_ton_rub() or 0)
     return ok(bot=p["bot_username"], balance_ton=AP.ton(p["balance"]), balance_rub=round(AP.ton(p["balance"]) * rate, 2), stars_est=int(AP.ton(p["balance"]) * spt),
-              stars_per_ton=round(spt, 1), min_deposit=AP.API_MIN_DEPOSIT, status=p["status"], site=AP.site_url() + "#/api")
+              stars_per_ton=round(spt, 1), min_deposit=AP.API_MIN_DEPOSIT, status=p["status"], site=AP.site_url() + "panel-api")
 
 async def apip_orders(request):
     try:
@@ -3180,7 +3180,7 @@ async def admin_apip_create(request):
     await B.log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>новый API-партнёр @{html.escape(p['bot_username'])}</b>\n\n"
                          f"владелец: {B.user_tag(p['owner_id'])} · {p['fee_pct']:g}% сверху себестоимости · завёл {B.user_tag(uid_of(request))}", B.TOPIC_MAIN)
     await AP._tell(p["owner_id"], f"🤝 вы подключены к API grace для бота @{p['bot_username']}.\n\n"
-                                  f"кабинет: {AP.site_url()}#/api (вход через Telegram) — там ключи API, пополнение депозита в TON и статистика.\n"
+                                  f"кабинет: {AP.site_url()}panel-api (вход через Telegram) — там ключи API, пополнение депозита в TON и статистика.\n"
                                   f"документация: {AP.site_url()}docs-api")
     return ok(id=pid)
 

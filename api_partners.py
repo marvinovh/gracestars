@@ -11,7 +11,7 @@
 - о результате шлём уведомление на сервер партнёра (webhook, подпись HMAC-SHA256), с повторами;
 - себестоимость выдачи пишется в star_costs с free = 1 (прогноз запаса кошелька её видит, прибыль grace — нет), а прибыль с API
   (списано − реально ушло) добавляется в прибыль отдельно — api_profit_rub();
-- кабинет партнёра — на сайте (#/api), в мини-аппе grace — карточка «пополнить» в профиле; документация — /docs-api.
+- кабинет партнёра — на сайте (/panel-api), в мини-аппе grace — карточка «пополнить» в профиле; документация — /docs-api.
 """
 import asyncio
 import hashlib
@@ -417,7 +417,7 @@ async def _low_balance_check(pid: int):
         if spt and ton(p["balance"]) * spt < LOW_STARS:
             qc("UPDATE api_partners SET low_noted = 1 WHERE id = ?", (pid,))
             await _tell(p["owner_id"], f"⚠️ на депозите API grace осталось {ton(p['balance']):.4f} TON — это примерно {int(ton(p['balance']) * spt)} ⭐.\n"
-                                       f"пополните баланс в кабинете: {site_url()}#/api, иначе заказы бота @{p['bot_username']} начнут получать отказ «insufficient_balance».")
+                                       f"пополните баланс в кабинете: {site_url()}panel-api, иначе заказы бота @{p['bot_username']} начнут получать отказ «insufficient_balance».")
     except Exception as e:
         logging.error(f"api low balance: {e}")
 

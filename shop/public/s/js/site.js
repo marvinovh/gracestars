@@ -669,6 +669,15 @@ async function init() {
   renderAll(); renderReviews();
   if (S.token) await loadMe();
   window.addEventListener('hashchange', route);
+  window.addEventListener('popstate', route);
+  // ссылки на кабинет API — без перезагрузки страницы
+  document.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[href="' + API_PATH + '"]');
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    if (location.pathname !== API_PATH || location.hash) history.pushState(null, '', API_PATH);
+    route();
+  });
   route();
   // вернулись со страницы оплаты или обновили страницу посреди заказа — показываем статус
   try {
@@ -696,10 +705,13 @@ let viewTimer = 0;
 const left = sec => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.ceil((sec % 3600) / 60); return h ? `${h} ч ${m === 60 ? 59 : m} мин` : `${Math.max(1, m)} мин`; };
 const dm = ts => { const d = new Date((ts + 3 * 3600) * 1000); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0'); };
 
+const API_PATH = '/panel-api';   // кабинет API-партнёра — отдельный адрес, остальные разделы — /#/раздел
 function route() {
   clearInterval(viewTimer);
   const m = (location.hash || '').match(/^#\/(\w+)/);
-  const v = m && VIEWS.includes(m[1]) ? m[1] : 'buy';
+  const v = m && VIEWS.includes(m[1]) ? m[1] : location.pathname === API_PATH ? 'api' : 'buy';
+  if (v === 'api' && location.pathname !== API_PATH) history.replaceState(null, '', API_PATH);   // старая ссылка /#/api
+  else if (v !== 'api' && location.pathname === API_PATH) history.replaceState(null, '', '/' + (location.hash || ''));
   VIEWS.forEach(x => $('v-' + x).classList.toggle('hidden', x !== v));
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
   $('me').classList.toggle('on', v === 'profile');
@@ -1119,10 +1131,9 @@ async function viewRefs() {
   };
 }
 
-init();
 
 
-// ---- кабинет API-партнёра (#/api, 25.10.2026): обзор, операции, пополнение, интеграция
+// ---- кабинет API-партнёра (/panel-api, 25.10.2026): обзор, операции, пополнение, интеграция
 const AP = { tab: 'overview', p: '30', f: '', q: '', page: 0, d: null };
 const tonf = (x, n = 4) => (Math.round(Number(x || 0) * 10 ** n) / 10 ** n).toLocaleString('ru-RU', { maximumFractionDigits: n });
 const dtm = ts => { if (!ts) return '—'; const d = new Date((ts + 3 * 3600) * 1000); return dm(ts) + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); };
@@ -1270,3 +1281,5 @@ async function loadApiOrders() {
   $('ao-prev').onclick = () => { AP.page--; loadApiOrders(); };
   $('ao-next').onclick = () => { AP.page++; loadApiOrders(); };
 }
+
+init();
