@@ -145,6 +145,7 @@ function lcTok(t) {
   const core = t.replace(/^[^@\wА-Яа-яЁё]+|[^\wА-Яа-яЁё]+$/g, '');
   if (core.charAt(0) === '@') return core.length > 17 ? t.replace(core, F.uname(core)) : t;  // длинные @юзернеймы — с лимитом
   if (!core || LC_KEEP.has(core)) return t;
+  if (core.indexOf('-') > 0 && /[A-Z]{2}/.test(core)) return t.split('-').map(lcTok).join('-');   // «API-партнёр»: аббревиатура остаётся, остальное — строчными
   if (core !== 'ID' && /^[A-Z][A-Z0-9_-]+$/.test(core)) return t;
   return t.toLowerCase();
 }

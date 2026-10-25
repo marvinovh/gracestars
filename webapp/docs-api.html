@@ -20,7 +20,7 @@ nav{position:sticky;top:24px;align-self:start;display:flex;flex-direction:column
 nav b{font-size:12px;color:var(--mut2);margin:16px 0 4px;font-weight:700;letter-spacing:.04em}
 nav a{color:var(--mut);padding:5px 10px;border-radius:10px}nav a:hover{color:#fff;background:var(--card)}
 .logo{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:800;color:#fff;margin-bottom:6px}
-.logo i{width:30px;height:30px;border-radius:10px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:inline-flex;align-items:center;justify-content:center;font-style:normal;color:#1A0E00;font-size:18px}
+.logo img{width:34px;height:auto;display:block}
 main{min-width:0}
 h1{font-size:46px;line-height:1.08;margin:6px 0 14px;letter-spacing:-.02em;color:#fff}
 h1 span,.grad{background:linear-gradient(135deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -36,7 +36,7 @@ p{margin:10px 0}
 pre{background:#0E0C10;border:.5px solid var(--line);border-radius:16px;padding:16px 18px;overflow-x:auto;font-size:13.5px;line-height:1.55;margin:12px 0}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 p code,li code,td code{background:var(--card2);border-radius:6px;padding:1px 6px;font-size:13.5px;color:#FFD9A8}
-pre .k{color:#FF9A2E}pre .s{color:#9FE3A9}pre .c{color:#6F6A73}
+pre .k{color:#FF9A2E}pre .s{color:#9FE3A9}pre .cm{color:#6F6A73}
 .ep{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:34px 0 6px}
 .ep h3{margin:0}
 .m{font-family:ui-monospace,monospace;font-size:12px;font-weight:700;padding:3px 9px;border-radius:8px}
@@ -58,7 +58,7 @@ footer{margin-top:70px;font-size:13px;color:var(--mut2)}
 <body>
 <div class="wrap">
 <nav aria-label="разделы">
-  <a class="logo" href="/"><i>g</i>grace api</a>
+  <a class="logo" href="/"><img src="/assets/logo.png" alt="" width="34" height="31">grace api</a>
   <b>начало</b>
   <a href="#how">как это работает</a>
   <a href="#start">быстрый старт</a>
@@ -227,7 +227,7 @@ X-Grace-Signature: sha256=5c1f0e…
 
 <h3 id="signature">проверка подписи</h3>
 <p>подпись = HMAC-SHA256 секретом из кабинета от строки <code>«{X-Grace-Timestamp}.{тело запроса как есть}»</code>, в hex. сравнивайте с заголовком <code>X-Grace-Signature</code> (без префикса <code>sha256=</code>) и отклоняйте запросы старше 5 минут.</p>
-<pre><code><span class="c"># python (aiohttp / fastapi / flask — тело нужно брать «сырым», до разбора json)</span>
+<pre><code><span class="cm"># python (aiohttp / fastapi / flask — тело нужно брать «сырым», до разбора json)</span>
 <span class="k">import</span> hmac, hashlib, time
 
 <span class="k">def</span> grace_ok(secret: str, ts: str, raw_body: bytes, signature: str) -> bool:
@@ -235,7 +235,7 @@ X-Grace-Signature: sha256=5c1f0e…
         <span class="k">return</span> False
     mac = hmac.new(secret.encode(), ts.encode() + b<span class="s">"."</span> + raw_body, hashlib.sha256).hexdigest()
     <span class="k">return</span> hmac.compare_digest(mac, signature.removeprefix(<span class="s">"sha256="</span>))</code></pre>
-<pre><code><span class="c">// node.js (express: app.use(express.raw({ type: 'application/json' })))</span>
+<pre><code><span class="cm">// node.js (express: app.use(express.raw({ type: 'application/json' })))</span>
 <span class="k">const</span> crypto = require(<span class="s">'crypto'</span>);
 <span class="k">function</span> graceOk(secret, ts, rawBody, signature) {
   <span class="k">if</span> (Math.abs(Date.now() / 1000 - Number(ts)) > 300) <span class="k">return</span> false;
@@ -243,7 +243,7 @@ X-Grace-Signature: sha256=5c1f0e…
   <span class="k">const</span> got = String(signature).replace(<span class="s">'sha256='</span>, <span class="s">''</span>);
   <span class="k">return</span> got.length === mac.length &amp;&amp; crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(got));
 }</code></pre>
-<pre><code><span class="c">// php</span>
+<pre><code><span class="cm">// php</span>
 $raw = file_get_contents(<span class="s">'php://input'</span>);
 $ts  = $_SERVER[<span class="s">'HTTP_X_GRACE_TIMESTAMP'</span>];
 $mac = hash_hmac(<span class="s">'sha256'</span>, $ts . <span class="s">'.'</span> . $raw, $secret);
@@ -275,13 +275,13 @@ $ok  = abs(time() - (int)$ts) &lt;= 300 &amp;&amp; hash_equals($mac, str_replace
 <pre><code><span class="k">import</span> aiohttp
 
 GRACE = <span class="s">"https://grace.eande.dev/api/v1"</span>
-KEY = <span class="s">"gsk_..."</span>   <span class="c"># из переменных окружения, не в коде</span>
+KEY = <span class="s">"gsk_..."</span>   <span class="cm"># из переменных окружения, не в коде</span>
 
 <span class="k">async def</span> grace_order(order_id: int, username: str, stars: int, paid_rub: float) -> dict:
     body = {<span class="s">"type"</span>: <span class="s">"stars"</span>, <span class="s">"quantity"</span>: stars, <span class="s">"username"</span>: username,
             <span class="s">"external_id"</span>: f<span class="s">"bot-{order_id}"</span>, <span class="s">"sale_price_rub"</span>: paid_rub}
     <span class="k">async with</span> aiohttp.ClientSession(headers={<span class="s">"Authorization"</span>: f<span class="s">"Bearer {KEY}"</span>}) <span class="k">as</span> s:
-        <span class="k">for</span> attempt <span class="k">in</span> range(3):   <span class="c"># повтор с тем же external_id безопасен</span>
+        <span class="k">for</span> attempt <span class="k">in</span> range(3):   <span class="cm"># повтор с тем же external_id безопасен</span>
             <span class="k">try</span>:
                 <span class="k">async with</span> s.post(f<span class="s">"{GRACE}/orders"</span>, json=body, timeout=aiohttp.ClientTimeout(total=15)) <span class="k">as</span> r:
                     d = <span class="k">await</span> r.json()
@@ -289,7 +289,7 @@ KEY = <span class="s">"gsk_..."</span>   <span class="c"># из переменн
                         <span class="k">raise</span> RuntimeError(<span class="s">"пополните депозит grace"</span>)
                     <span class="k">if not</span> d.get(<span class="s">"ok"</span>):
                         <span class="k">raise</span> RuntimeError(d[<span class="s">"error"</span>][<span class="s">"message"</span>])
-                    <span class="k">return</span> d[<span class="s">"order"</span>]   <span class="c"># status: queued — дальше ждём webhook order.done / order.failed</span>
+                    <span class="k">return</span> d[<span class="s">"order"</span>]   <span class="cm"># status: queued — дальше ждём webhook order.done / order.failed</span>
             <span class="k">except</span> aiohttp.ClientError:
                 <span class="k">continue</span>
     <span class="k">raise</span> RuntimeError(<span class="s">"grace недоступен"</span>)</code></pre>
