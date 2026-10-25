@@ -9150,9 +9150,20 @@ async def broadcast_flash(sid: int):
     sent = 0
     muted = events_muted_ids() if title == "золотой час" else set()   # отписка — только от событий, не от акций админа
     people = [u for (u,) in db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) if u not in ADMIN_IDS and u not in muted and user_in_segment(u, seg)]
+    covered = 0
     if title == "золотой час":   # случайная акция — только активным и в пределах дневного лимита (акции админа — как раньше)
         act = active_ids()
         people = [u for u in people if u in act]
+        # и только тем, кому она что-то даёт: у кого уже есть своя скидка не меньше (без условия «от N ⭐»), золотой час ничего не меняет
+        def _has_better(u):
+            try:
+                p, src = personal_discount_info(u)
+                return bool(p) and p >= pct and not discount_min_of(src)
+            except Exception:
+                return False
+        n0 = len(people)
+        people = [u for u in people if not _has_better(u)]
+        covered = n0 - len(people)
     gate = (lambda u: notify_slot(u)) if title == "золотой час" else (lambda u: True)
     plus_first = [u for u in people if is_plus(u)]
     others = [u for u in people if not is_plus(u)]
@@ -9181,7 +9192,8 @@ async def broadcast_flash(sid: int):
             pass
         await asyncio.sleep(0.05)
     db_query("UPDATE flash_sales SET notified = ? WHERE id = ?", (sent, sid), commit=True)
-    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> акция «{html.escape(title)}»: уведомление доставлено {sent} пользователям", TOPIC_MAIN)
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> акция «{html.escape(title)}»: уведомление доставлено {sent} пользователям"
+                       + (f" · не слали {covered}: у них своя скидка {pct:g}% или больше" if covered else ""), TOPIC_EVENTS if title == "золотой час" else TOPIC_MAIN)
 
 # --- золотой час (случайная акция для всех) и цель сообщества недели (22.10.2026) ---
 
