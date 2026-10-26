@@ -786,6 +786,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_games (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, x_uid INTEGER, o_uid INTEGER, board TEXT, turn TEXT, status TEXT, "
                    "deadline INTEGER, draws INTEGER DEFAULT 0, created_at INTEGER, ended_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ttt_games_ev ON ttt_games (event_id, status)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS ton_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ton REAL, bal_before REAL, market REAL, rate REAL, avg_after REAL, "
+                   "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_prizes (event_id INTEGER, user_id INTEGER, at INTEGER, granted INTEGER, PRIMARY KEY (event_id, user_id))")
     try: cursor.execute("ALTER TABLE users ADD COLUMN events_muted INTEGER DEFAULT 0")   # «не уведомлять» о событиях (золотой час, головоломка, турнир)
     except Exception: pass
@@ -1428,7 +1430,7 @@ def audit_rows(limit: int = 15, offset: int = 0, actor: int | None = None, q: st
 
 # какое право нужно для кнопки админки в боте (по началу callback_data); первое совпадение. неизвестная админская кнопка — только владельцу
 CB_PERMS = [
-    (r"^admin_panel$", "*"), (r"^admin_wl_(ok|no):", "*"), (r"^pzt_", "danger"),
+    (r"^admin_panel$", "*"), (r"^admin_wl_(ok|no):", "*"), (r"^admin_tonr_", "danger"), (r"^pzt_", "danger"),
     (r"^admin_funnel_nudge_", "marketing"), (r"^admin_funnel", "stats"), (r"^admin_delivery_", "stats"), (r"^admin_competitors$", "stats"),
     (r"^comp_", "settings"), (r"^admin_cfg", "settings"), (r"^cfg_", "settings"), (r"^admin_change_markup$", "settings"),
     (r"^pb_(\d+|re_\d+)$", "orders_view"), (r"^pb_", "orders_manage"), (r"^admin_problems_", "orders_view"), (r"^admin_orders_", "orders_view"),
@@ -1977,6 +1979,10 @@ async def notify_wallet_topup(wallet_balance: float, approx_stars: int):
             f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> +{wallet_balance - last:.2f} TON (было {last:.2f}, стало <b>{wallet_balance:.2f} TON</b>)\n"
             f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> хватит примерно на: <b>{approx_stars} ⭐</b>",
             TOPIC_MAIN)
+        try:
+            await ask_ton_rate(wallet_balance - last, last)   # почём куплен — для себестоимости и прибыли
+        except Exception as e:
+            logging.error(f"ask_ton_rate: {e}")
 
 WALLET_WATCH_INTERVAL = 10  # секунд между проверками баланса кошелька
 
@@ -3068,7 +3074,7 @@ async def record_star_cost(stars: int, result=None, free: bool = False):
                     actual_ton, src = cand, name
                     break
         fee_ton = await get_network_fee_ton()
-        cost_rub = (actual_ton + fee_ton) * await get_ton_rub()
+        cost_rub = (actual_ton + fee_ton) * await cost_rate_rub()   # курс закупки TON, если указан (иначе рынок)
         db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (?, ?, ?, ?)", (stars, cost_rub, int(time.time()), int(free)), commit=True)
         logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {cost_rub:.4f} руб.")
     except Exception as e:
@@ -4176,6 +4182,8 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>")
     # 15.10.2026 по просьбе владельца убраны: динамика к пред. дню, «из них с баланса», маржа, строка «на бонусы», оценки за день и блок «сейчас»
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
+    if ton_cost_rate():
+        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость по курсу закупки TON: <b>{ton_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽)")
     if plus_n:
         L.append(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: <b>{plus_n}</b> оплат · {_rub(plus_sum)} (уже в прибыли)")
     if api_n:
@@ -6302,7 +6310,7 @@ async def record_premium_cost(months: int, result=None, free: bool = False):
                 if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
                     actual_ton = cand
                     break
-        cost_rub = (actual_ton + await get_network_fee_ton()) * await get_ton_rub()
+        cost_rub = (actual_ton + await get_network_fee_ton()) * await cost_rate_rub()   # курс закупки TON, если указан
         db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (0, ?, ?, ?)", (cost_rub, int(time.time()), int(free)), commit=True)
         logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {cost_rub:.2f} руб.")
     except Exception as e:
@@ -11694,6 +11702,115 @@ async def ticket_chat_text(message: types.Message):
 
 # --- БЫСТРАЯ ПОКУПКА (число в чат → счёт СБП; админам всегда) ---
 
+# ---------------------------------------------------------------- курс закупки TON (26.10.2026)
+# владелец покупает TON за рубли дороже рыночного курса (рынок ≈ 98 ₽, обменники 104–107 ₽). после каждого пополнения кошелька бот спрашивает,
+# по какому курсу куплено, и ведёт средний курс по остатку (скользящее среднее: пополнение пересчитывает, выдачи не меняют).
+# по нему считается ТОЛЬКО себестоимость и прибыль (star_costs, API-партнёры); цены для клиентов — по рыночному курсу, как раньше (решение владельца).
+
+def ton_cost_rate() -> float | None:
+    """средний курс закупки TON (₽ за 1 TON) или None — ещё не указан (тогда себестоимость по рыночному курсу)"""
+    try:
+        v = float(_setting("ton_cost_rate") or 0)
+    except ValueError:
+        v = 0.0
+    return v if v > 0 else None
+
+async def cost_rate_rub() -> float:
+    """курс для себестоимости: средний курс закупки, если указан, иначе рыночный"""
+    return ton_cost_rate() or await get_ton_rub()
+
+def _ton_lot(lot_id: int):
+    r = db_query("SELECT id, ts, ton, bal_before, market, rate, status, msg_id, kind FROM ton_lots WHERE id = ?", (lot_id,), fetchone=True)
+    return dict(zip(("id", "ts", "ton", "bal_before", "market", "rate", "status", "msg_id", "kind"), r)) if r else None
+
+def ton_lot_apply(lot_id: int, rate: float | None) -> float | None:
+    """записать курс пополнения и пересчитать средний. rate=None — «не учитывать» (средний не меняется). возвращает новый средний"""
+    lot = _ton_lot(lot_id)
+    if not lot or lot["status"] != "pending":
+        return ton_cost_rate()
+    old = ton_cost_rate() or lot["market"]
+    if rate is None:
+        db_query("UPDATE ton_lots SET status = 'skipped', answered_at = ? WHERE id = ?", (int(time.time()), lot_id), commit=True)
+        if lot["kind"] == "initial" and not ton_cost_rate():
+            _set_setting("ton_cost_rate", round(old, 4))
+        return ton_cost_rate()
+    before = max(0.0, float(lot["bal_before"] or 0))
+    avg = (before * old + lot["ton"] * rate) / (before + lot["ton"]) if before + lot["ton"] > 0 else rate
+    db_query("UPDATE ton_lots SET status = 'set', rate = ?, avg_after = ?, answered_at = ? WHERE id = ?", (rate, avg, int(time.time()), lot_id), commit=True)
+    _set_setting("ton_cost_rate", round(avg, 4))
+    return avg
+
+async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup"):
+    """спросить владельца в личке, почём куплен TON. ответ — числом в ответ на сообщение или кнопкой"""
+    if not ADMIN_IDS:
+        return
+    market = await get_ton_rub()
+    lot_id = db_insert("INSERT INTO ton_lots (ts, ton, bal_before, market, status, kind) VALUES (?, ?, ?, ?, 'pending', ?)",
+                       (int(time.time()), ton, bal_before, market, kind))
+    avg = ton_cost_rate()
+    head = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>кошелёк пополнен на {ton:.2f} TON</b>" if kind == "topup" else
+            f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> <b>сейчас на кошельке {ton:.2f} TON</b>")
+    text = (head + "\n\nпо какому курсу купил? <b>ответь на это сообщение числом</b> — рублей за 1 TON (например <code>104,5</code>).\n"
+            f"рынок сейчас: {market:.2f} ₽" + (f" · средний курс закупки: {avg:.2f} ₽" if avg else "") +
+            "\n\n<i>по этому курсу считаются себестоимость и прибыль (цены для клиентов не меняются).</i>")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"по рынку · {market:.2f} ₽", callback_data=f"admin_tonr_m_{lot_id}", icon_custom_emoji_id="5323300187421059466")],
+        [InlineKeyboardButton(text="не учитывать (это не покупка)", callback_data=f"admin_tonr_s_{lot_id}", icon_custom_emoji_id="5323458882167676451")]])
+    try:
+        m = await _main_bot.send_message(ADMIN_IDS[0], text, reply_markup=kb)
+        db_query("UPDATE ton_lots SET msg_id = ?, chat_id = ? WHERE id = ?", (m.message_id, ADMIN_IDS[0], lot_id), commit=True)
+    except Exception as e:
+        logging.error(f"ask_ton_rate: {e}")
+
+def _ton_lot_by_msg(chat_id: int, msg_id: int):
+    r = db_query("SELECT id FROM ton_lots WHERE chat_id = ? AND msg_id = ? AND status = 'pending'", (chat_id, msg_id), fetchone=True)
+    return r[0] if r else None
+
+async def _ton_rate_done(lot_id: int, rate: float | None, by: int) -> str:
+    lot = _ton_lot(lot_id)
+    avg = ton_lot_apply(lot_id, rate)
+    what = "не учитывается (не покупка)" if rate is None else f"по {rate:.2f} ₽"
+    await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки TON: пополнение {lot['ton']:.2f} TON {what} · "
+                       f"средний курс по кошельку теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) · указал {user_tag(by)}", TOPIC_MAIN)
+    return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} TON {what}.\n"
+            f"средний курс закупки по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) — по нему теперь считается себестоимость.")
+
+@dp.callback_query(F.data.regexp(r"^admin_tonr_(m|s)_\d+$"))
+async def admin_ton_rate_btn(callback: types.CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        return await callback.answer("нет доступа", show_alert=True)
+    _, _, mode, lid = callback.data.split("_")
+    lot = _ton_lot(int(lid))
+    if not lot or lot["status"] != "pending":
+        return await callback.answer("уже записано", show_alert=True)
+    text = await _ton_rate_done(int(lid), lot["market"] if mode == "m" else None, callback.from_user.id)
+    try:
+        await callback.message.edit_text(text)
+    except Exception:
+        await callback.message.answer(text)
+    await callback.answer()
+
+@dp.message(lambda m: bool(m.text and m.reply_to_message and m.from_user and m.from_user.id in ADMIN_IDS and _ton_lot_by_msg(m.chat.id, m.reply_to_message.message_id)))
+async def admin_ton_rate_reply(message: types.Message):
+    lid = _ton_lot_by_msg(message.chat.id, message.reply_to_message.message_id)
+    try:
+        rate = float(message.text.strip().replace(" ", "").replace(",", ".").replace("₽", ""))
+    except ValueError:
+        return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> нужно число — рублей за 1 TON, например <code>104,5</code>. ответь на сообщение ещё раз.")
+    lot = _ton_lot(lid)
+    if not lot["market"] * 0.5 <= rate <= lot["market"] * 2:
+        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {rate:g} ₽ — слишком далеко от рынка ({lot['market']:.2f} ₽). проверь и ответь ещё раз.")
+    await message.answer(await _ton_rate_done(lid, rate, message.from_user.id))
+
+async def ton_rate_initial():
+    """один раз: курс TON, который уже лежит на кошельке (стартовый средний). до ответа себестоимость — по рынку"""
+    if ton_cost_rate() or db_query("SELECT 1 FROM ton_lots WHERE kind = 'initial'", fetchone=True) or not WALLET_ADDRESS:
+        return
+    bal = await get_ton_balance_raw(WALLET_ADDRESS)
+    if bal and bal > 0.05:
+        await ask_ton_rate(bal, 0.0, "initial")
+
+
 @dp.message(F.text.isdigit())
 async def handle_quick_number_input(message: types.Message, state: FSMContext):
     current_state = await state.get_state()
@@ -12102,6 +12219,7 @@ async def main():
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(problem_auto_check_scheduler())
     asyncio.create_task(recover_interrupted())
+    asyncio.create_task(ton_rate_initial())
     asyncio.create_task(api_partners.worker())
     asyncio.create_task(api_partners.hooks_scheduler())
     asyncio.create_task(api_partners.deposits_scheduler())

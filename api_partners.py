@@ -96,6 +96,9 @@ def init_tables():
     ):
         qc(sql)
     cols = {r[1] for r in qa("PRAGMA table_info(api_deposits)")}
+    ocols = {r[1] for r in qa("PRAGMA table_info(api_orders)")}
+    if "cost_rate" not in ocols:   # курс закупки TON на момент выдачи (себестоимость), 26.10.2026; rate_rub — рыночный (списано с партнёра)
+        qc("ALTER TABLE api_orders ADD COLUMN cost_rate REAL")
     for c, t in (("asset", "TEXT DEFAULT 'TON'"), ("asset_amount", "REAL"), ("usd_rate", "REAL")):
         if c not in cols:   # пополнение в USDT (25.10.2026): валюта счёта, сумма в ней и курс TON в USD на момент зачисления
             qc(f"ALTER TABLE api_deposits ADD COLUMN {c} {t}")
@@ -445,8 +448,9 @@ def _set_done(o: dict, ctx: dict, sec: float, rate: float, note: str = ""):
     real = ctx.get("cost_ton")
     real_n = math.ceil(float(real) * NANO) if real else o["cost"] - _net_nano()
     real_n += _net_nano()
-    qc("UPDATE api_orders SET status = 'done', tx_hash = ?, real_cost = ?, rate_rub = ?, done_at = ?, deliver_sec = ?, error = NULL, hook_state = 'pending', hook_tries = 0, hook_next = ? WHERE id = ?",
-       (ctx.get("tx_hash"), real_n, rate, int(time.time()), sec, int(time.time()), o["id"]))
+    cost_rate = B.ton_cost_rate() or rate   # себестоимость — по курсу закупки TON (если указан), списание — по рынку
+    qc("UPDATE api_orders SET status = 'done', tx_hash = ?, real_cost = ?, rate_rub = ?, cost_rate = ?, done_at = ?, deliver_sec = ?, error = NULL, hook_state = 'pending', hook_tries = 0, hook_next = ? WHERE id = ?",
+       (ctx.get("tx_hash"), real_n, rate, cost_rate, int(time.time()), sec, int(time.time()), o["id"]))
 
 
 _net = {"v": 0}
@@ -847,7 +851,7 @@ def api_profit_rub(since: int = 0, until: int | None = None) -> tuple:
     """(выручка ₽, себестоимость ₽, выдач) по выданным заказам API за период (по времени выдачи, по курсу на момент выдачи)"""
     until = until if until is not None else 1 << 40
     try:
-        r = q1("SELECT COALESCE(SUM(charge * rate_rub), 0), COALESCE(SUM(COALESCE(real_cost, cost) * rate_rub), 0), COUNT(*) FROM api_orders "
+        r = q1("SELECT COALESCE(SUM(charge * rate_rub), 0), COALESCE(SUM(COALESCE(real_cost, cost) * COALESCE(cost_rate, rate_rub)), 0), COUNT(*) FROM api_orders "
                "WHERE status = 'done' AND done_at >= ? AND done_at < ?", (since, until))
     except sqlite3.OperationalError:
         return 0.0, 0.0, 0
@@ -868,7 +872,7 @@ async def daily_summary():
     for row in rows:
         p = _p(row)
         st = _stats(p["id"], a, b)
-        prof = q1("SELECT COALESCE(SUM((charge - COALESCE(real_cost, cost)) * rate_rub), 0) FROM api_orders WHERE partner_id = ? AND status = 'done' AND done_at >= ? AND done_at < ?",
+        prof = q1("SELECT COALESCE(SUM(charge * rate_rub - COALESCE(real_cost, cost) * COALESCE(cost_rate, rate_rub)), 0) FROM api_orders WHERE partner_id = ? AND status = 'done' AND done_at >= ? AND done_at < ?",
                   (p["id"], a, b))[0] / NANO
         chk = q1("SELECT COUNT(*) FROM api_orders WHERE partner_id = ? AND status IN ('queued', 'processing', 'checking')", (p["id"],))[0]
         tot_n += st["orders"]; tot_prof += prof
@@ -980,7 +984,7 @@ def admin_list() -> list:
     for row in qa(f"SELECT {', '.join(P_COLS)} FROM api_partners ORDER BY id DESC"):
         p = _p(row)
         a, m = _stats(p["id"], 0), _stats(p["id"], int(time.time()) - 30 * 86400)
-        prof = q1("SELECT COALESCE(SUM((charge - COALESCE(real_cost, cost)) * rate_rub), 0) FROM api_orders WHERE partner_id = ? AND status = 'done'", (p["id"],))[0] / NANO
+        prof = q1("SELECT COALESCE(SUM(charge * rate_rub - COALESCE(real_cost, cost) * COALESCE(cost_rate, rate_rub)), 0) FROM api_orders WHERE partner_id = ? AND status = 'done'", (p["id"],))[0] / NANO
         keys = q1("SELECT COUNT(*) FROM api_keys WHERE partner_id = ? AND revoked_at IS NULL", (p["id"],))[0]
         last = q1("SELECT MAX(created_at) FROM api_orders WHERE partner_id = ?", (p["id"],))[0]
         out.append({"id": p["id"], "owner": B.user_tag(p["owner_id"]), "owner_id": p["owner_id"], "bot": p["bot_username"], "fee": p["fee_pct"], "rate": p["rate_min"],
