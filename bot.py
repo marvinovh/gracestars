@@ -2848,14 +2848,43 @@ async def deny_if_paused(event) -> bool:
     await render_screen(event, PAUSE_TEXT, kb, anim=False)
     return True
 
+async def direct_alive() -> tuple:
+    """прямой путь жив: fragment.com отвечает (любой http-ответ, кроме 5xx — 403 у них на «голый» запрос это нормально) и toncenter отдаёт баланс кошелька"""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as sess:
+            async with sess.get("https://fragment.com/", allow_redirects=False) as r:
+                if r.status >= 500:
+                    return False, f"fragment.com ответил {r.status}"
+    except Exception as e:
+        return False, f"нет связи с fragment.com: {type(e).__name__}: {str(e)[:120]}"
+    if WALLET_ADDRESS and await get_ton_balance_raw(WALLET_ADDRESS) is None:
+        return False, "toncenter не отдаёт состояние кошелька"
+    return True, ""
+
+
 async def fragment_health_scheduler():
+    """раз в минуту: можно ли выдавать. при прямом пути (fragment.com + свой кошелёк) продажи на паузу — только если он недоступен;
+    запасной fragment-api.space лишь отмечается в «состоянии систем». 26.10.2026: fragment-api.space не отвечал (таймауты, dns),
+    проверка смотрела только на него и остановила продажи, хотя прямой путь работал и выдавал за 2–3 с"""
     fails = 0
     last_err = None
     while True:
         await asyncio.sleep(60)
         try:
             kind = None
-            if time.time() - _frag_gate["ok_ts"] < 150 and not fragment_paused():
+            if fragment_direct_on():
+                okd, why = await direct_alive()
+                note_api("fragment_direct", okd, why)
+                if not okd:
+                    kind, last_err = "net", why
+                    logging.warning(f"fragment health (прямой путь): {why}")
+                if time.time() - _frag_gate["ok_ts"] >= 150:   # запасной путь — только для «состояния систем»
+                    try:
+                        await asyncio.to_thread(fragment_client.get_queue_status)
+                        note_api("fragment", True)
+                    except Exception as e:
+                        note_api("fragment", False, e)
+            elif time.time() - _frag_gate["ok_ts"] < 150 and not fragment_paused():
                 note_api("fragment", True)   # fragment-api только что отвечал (цены, выдача) — лишний запрос не шлем
             else:
                 try:
@@ -2869,8 +2898,11 @@ async def fragment_health_scheduler():
             if kind:
                 fails += 1
                 if fails >= 3:
-                    no_net = isinstance(last_err, requests.exceptions.ConnectionError)
-                    await pause_fragment('net', ("нет связи с fragment-api с нашего сервера (сеть/dns) 3 минуты подряд: " if no_net else "fragment-api не отвечает 3 минуты подряд: ") + str(last_err)[:160])
+                    if isinstance(last_err, str):   # прямой путь
+                        await pause_fragment('net', "прямая выдача недоступна 3 минуты подряд: " + last_err[:200])
+                    else:
+                        no_net = isinstance(last_err, requests.exceptions.ConnectionError)
+                        await pause_fragment('net', ("нет связи с fragment-api с нашего сервера (сеть/dns) 3 минуты подряд: " if no_net else "fragment-api не отвечает 3 минуты подряд: ") + str(last_err)[:160])
                 continue
             fails = 0
             pk = fragment_pause_kind()
