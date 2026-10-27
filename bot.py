@@ -8839,6 +8839,7 @@ CFG_FIELDS = {
     "TTT_PCT": ("крестики-нолики: скидка победителю", float, 1, 50, 1, "%", "events"),
     "TTT_MIN": ("крестики-нолики: длительность турнира", int, 5, 60, 1, "мин", "events"),
     "TTT_CHANCE": ("крестики-нолики: шанс, что будет сегодня (0–1)", float, 0, 1, 1, "", "events"),
+    "EVENTS_EVERY_DAYS": ("головоломка и турнир: цикл в днях (каждое событие раз в N дней, турнир через N/2 после головоломки; 1 — оба каждый день)", int, 1, 14, 1, "дн.", "events"),
     "TEAM_GOAL_STARS": ("цель недели: звезд на всех", int, 500, 1000000, 1, "⭐", "events"),
     "TEAM_GOAL_PCT": ("цель недели: скидка участникам", float, 1, 50, 1, "%", "events"),
     "PLUS_PRICE": ("grace plus: цена за 30 дней (для новых подписок)", float, 10, 5000, 1, "руб", "plus"),
@@ -9470,7 +9471,17 @@ async def _team_reward(pb: int | None):
 TTT_PCT = 5.0                # владелец 22.10: 5% за победу
 TTT_MIN = 30
 TTT_OVERTIME = 600   # после конца турнира начатые партии доигрываются, но не дольше 10 минут (потом — ничья)
-TTT_CHANCE = 1.0             # раз в день
+TTT_CHANCE = 1.0             # шанс в «свой» день цикла (см. EVENTS_EVERY_DAYS)
+EVENTS_EVERY_DAYS = 6        # владелец 27.10: «заебали, реже» → «ещё реже»: каждое раз в 6 дней, головоломка и турнир разнесены на 3 дня; никогда в один день
+
+
+def event_day_ok(kind: str) -> bool:
+    """сегодня день этого события по циклу EVENTS_EVERY_DAYS (1 — оба каждый день)"""
+    n = max(1, int(EVENTS_EVERY_DAYS))
+    if n == 1:
+        return True
+    d = datetime.datetime.now(MSK).date().toordinal() % n
+    return d == (0 if kind == "puzzle" else n // 2)   # турнир — посередине цикла
 TTT_WINDOW = (20, 21)        # прайм-тайм: в 20:00 мск активных клиентов ~120 против 50–70 в другие часы (данные за 30 дней, 22.10)
 TTT_MOVE_SEC = 20            # на ход 20 секунд, не успел — поражение
 TTT_QUEUE_ALIVE = 15         # ждущий соперника должен опрашивать сервер, иначе выпадает из очереди
@@ -9865,7 +9876,7 @@ def ttt_plan_today() -> dict:
         plan = None
     if not plan or plan.get("day") != day:
         at = None
-        if random.random() < TTT_CHANCE:
+        if event_day_ok("ttt") and random.random() < TTT_CHANCE:
             a, b = TTT_WINDOW
             start = datetime.datetime.combine(datetime.datetime.now(MSK).date(), datetime.time(0, 0), MSK)
             now_m = datetime.datetime.now(MSK).hour * 60 + datetime.datetime.now(MSK).minute + 5
@@ -10311,7 +10322,7 @@ def puzzle_plan_today() -> dict:
         plan = None
     if not plan or plan.get("day") != day:
         at = None
-        if random.random() < PUZZLE_CHANCE:
+        if event_day_ok("puzzle") and random.random() < PUZZLE_CHANCE:
             a, b = PUZZLE_WINDOW
             start = datetime.datetime.combine(datetime.datetime.now(MSK).date(), datetime.time(0, 0), MSK)
             now_m = datetime.datetime.now(MSK).hour * 60 + datetime.datetime.now(MSK).minute + 5   # план считается днем — только оставшаяся часть окна
