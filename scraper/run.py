@@ -62,7 +62,7 @@ def save(data):
     os.replace(tmp, OUT)
 
 PAUSE = {"lamestarsbot": (9, 12), "starsovbot": (8, 10)}
-PAUSED = set()   # боты, которых не обходим (то же в COMP_PAUSED в bot.py). lame с 15.10 снова парсится — по цене крипты
+PAUSED = {"@lamestarsbot"}   # боты, которых не обходим (то же в COMP_PAUSED в bot.py). lame на паузе с 27.10.2026 (владелец)
 
 async def dismiss_popups(page):
     """закрывает модальные окна telegram («бот обрабатывает предыдущее действие…»), иначе они перекрывают кнопки"""

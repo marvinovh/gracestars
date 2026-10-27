@@ -7492,7 +7492,7 @@ async def ref_hold_action(callback: types.CallbackQuery):
 # --- конкуренты (цены: автоматически из scraper-контейнера, запасной вариант — вручную) ---
 
 COMPETITORS = ["@lamestarsbot", "@coltmarketbot", "@stars901_bot", "@npmpy_bot", "@FishStarsBot", "@starsovbot"]
-COMP_PAUSED = {}   # lame с 15.10.2026 снова в сравнении — по цене оплаты криптой (СБП у них нет)   # парсинг на паузе: в сравнение цен и алерты не идут (то же в scraper/run.py PAUSED)
+COMP_PAUSED = {"@lamestarsbot": "отключен владельцем 27.10.2026 (цена была только по оплате криптой)"}   # парсинг на паузе: в сравнение цен и алерты не идут (то же в scraper/run.py PAUSED)
 COMP_AUTO_FILE = "/comp_prices/prices.json"
 COMP_AUTO_FRESH_SEC = 12 * 3600
 
