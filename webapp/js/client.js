@@ -126,7 +126,7 @@ class PlusScreen extends Screen {
     const price = F.money0(d.price);
     const left = d.until ? Math.max(0, Math.ceil((d.until - Date.now() / 1000) / 86400)) : 0;
     return {
-      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), hourMax: F.num(d.evening_max), smallAdj: F.num(d.small_adj), catchPlus: d.catch_plus, catchBase: d.catch_base, botName: (G.me && G.me.bot_username) || 'gracestars_bot',
+      price, days: d.days, cb: F.num(d.cashback_pct), hasOffer: !!d.offer_url, offerUrl: d.offer_url || '', refFirst: F.num(d.ref_first), refNext: F.num(d.ref_next), hourMax: F.num(d.evening_max), smallAdj: F.num(d.small_adj), catchPlus: d.catch_plus, catchBase: d.catch_base, botName: (G.me && G.me.bot_username) || 'gracesapp',
       active: d.active, untilText: d.until ? F.date(d.until) : '',
       codes: (d.codes || []).map(c => ({ code: c.code, pct: F.num(c.pct), used: c.used, free: !c.used, by: c.by || 'друг',
         copy() { UI.copy(c.link, 'ссылка с промокодом скопирована'); },
@@ -531,7 +531,7 @@ class ReferralsScreen extends Screen {
         tint: first ? 'rgba(255,140,39,0.16)' : '#221F26', color: first ? '#FFC46B' : '#C9C3CC' };
     });
     return {
-      showPartner: !d.pb, toPartner() { UI.haptic('medium'); UI.open('https://t.me/' + ((G.me && G.me.bot_username) || 'gracestars_bot') + '?start=partner'); },
+      showPartner: !d.pb, toPartner() { UI.haptic('medium'); UI.open('https://t.me/' + ((G.me && G.me.bot_username) || 'gracesapp') + '?start=partner'); },
       plusBoost: !!d.plus_boost, plusTeaser: !d.plus && (d.plus_first > d.base_first || d.plus_next > d.base_next), baseFirst: F.num(d.base_first), baseNext: F.num(d.base_next), plusFirst: F.num(d.plus_first), plusNext: F.num(d.plus_next),
       plus: !!d.plus, noPlus: !d.plus && !d.pb, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
       slugOpenText: d.slug ? 'Изменить имя в ссылке' : 'Своё имя в ссылке',

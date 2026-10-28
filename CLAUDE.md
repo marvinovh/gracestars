@@ -1,4 +1,4 @@
-# grace — бот по продаже telegram stars (t.me/gracestars_bot)
+# grace — бот по продаже telegram stars (t.me/gracesapp, старый адрес t.me/gracestars_bot тоже работает)
 
 Один файл `bot.py` (aiogram 3.x, ~4.5k строк), sqlite `data/database.db`, запущен в docker-контейнере `grace_stars_bot`.
 Владелец пишет по-русски. Не клади сюда секреты — они только в `.env` (права 600, в `.dockerignore`).

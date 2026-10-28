@@ -14,7 +14,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](https://sqlite.org)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 
-[🤖 Бот](https://t.me/gracestars_bot) · [🛠 Архитектура](CLAUDE.md) · [🚀 Быстрый старт](#-быстрый-старт) · [📄 Лицензия](LICENSE)
+[🤖 Бот](https://t.me/gracesapp) · [🛠 Архитектура](CLAUDE.md) · [🚀 Быстрый старт](#-быстрый-старт) · [📄 Лицензия](LICENSE)
 
 </div>
 

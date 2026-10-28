@@ -43,7 +43,7 @@ class Fake:
         async def f(*a, **k):
             CALLS.append(name)
             return Fake(message_id=next(_ids), chat=Fake(id=(a[0] if a and isinstance(a[0], int) else 0)), photo=[Fake(file_id="p")], animation=Fake(file_id="a"),
-                        document=Fake(file_id="d"), status="member", file_path="x", username="gracestars_bot", id=1, text="", caption="")
+                        document=Fake(file_id="d"), status="member", file_path="x", username="gracesapp", id=1, text="", caption="")
         return f
 
 import datetime
@@ -66,7 +66,7 @@ class FakeSession(BaseSession):
         if name == "GetChatMember":
             return types.ChatMemberMember(user=types.User(id=int(method.user_id), is_bot=False, first_name="x"), status="member")
         if name == "GetMe":
-            return types.User(id=8725680214, is_bot=True, first_name="grace", username="gracestars_bot")
+            return types.User(id=8725680214, is_bot=True, first_name="grace", username="gracesapp")
         if name == "CreateInvoiceLink":
             return "https://t.me/$smoke"
         if name == "GetFile":
