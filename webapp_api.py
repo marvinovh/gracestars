@@ -2095,6 +2095,26 @@ def _order_profit(row):
     return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2),
             "margin": round(profit / price * 100, 1) if price else 0}
 
+_YK_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+async def yk_hook(request):
+    """копия уведомления юkassa от nginx (зеркало хука RICH VPN). ключ — заголовок X-Mirror-Key = YK_MIRROR_KEY из .env.
+    телу не верим: берем только id платежа и, если это счет grace, будим опрос — статус он спросит у юkassa сам"""
+    key = os.getenv("YK_MIRROR_KEY", "")
+    if not key or not hmac.compare_digest(request.headers.get("X-Mirror-Key", ""), key):
+        return web.Response(status=404)
+    try:
+        body = await request.json()
+        obj = body.get("object") or {}
+        pid, event = str(obj.get("id") or ""), str(body.get("event") or "")
+    except Exception:
+        return web.Response(status=200)
+    if _YK_ID.match(pid):
+        what = B.yk_hook_kick(pid)
+        if what:
+            logging.info(f"юkassa уведомление: {event} {pid} → {what}")
+    return web.Response(status=200)
+
 def _tx_ref_bonus(uid: int, tid: int, ts: int) -> float:
     """рефбонус за эту продажу. бонус пишется сразу после продажи, но в таблице нет ссылки на неё — берём бонусы покупателя в окне −60…+120 с
     и засчитываем каждый только той продаже, которая к нему ближе всех по времени (29.10.2026: два заказа одного человека с разницей 76 с —
@@ -3321,6 +3341,7 @@ async def headers_mw(request, handler):
 def make_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw], client_max_size=256 * 1024)
     r = app.router
+    r.add_post("/yk-hook", yk_hook)   # уведомления юkassa (зеркало из nginx хука RICH VPN)
     r.add_get("/", index)
     for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
         r.add_get("/" + _p, index)

@@ -3961,6 +3961,23 @@ async def _process_successful_order(order_tuple, paid_ts: float | None = None):
 # --- планировщики ---
 
 WATCH_CHECK_TIMEOUT = 12   # с: предел на один запрос статуса счета в платежке
+# уведомления юkassa (30.10.2026): адрес уведомлений в кабинете — хук RICH VPN (магазин общий), nginx зеркалит запрос в grace (/yk-hook).
+# уведомлению не верим — только будим опрос, и он сам спрашивает статус у юkassa: оплата видна сразу, а не через 1,5–60 с опроса
+WATCH_KICK: set = set()          # payment_id, которые надо проверить на ближайшем проходе, независимо от возраста счета
+_watch_wake = asyncio.Event()
+
+def yk_hook_kick(payment_id: str) -> str | None:
+    """уведомление юkassa о платеже: если это счет grace — проверить сейчас. возвращает, что это было ('order' / 'plus' / None — чужой)"""
+    r = db_query("SELECT id FROM orders WHERE payment_id = ? AND status = 'pending'", (payment_id,), fetchone=True)
+    if r:
+        WATCH_KICK.add(payment_id)
+        _watch_wake.set()
+        return f"order #{r[0]}"
+    r = db_query("SELECT id, payment_id, kind, created_at FROM plus_payments WHERE payment_id = ? AND status = 'pending'", (payment_id,), fetchone=True)
+    if r:
+        asyncio.create_task(plus_check(tuple(r)))
+        return f"plus #{r[0]}"
+    return None
 
 async def auto_payment_watcher_scheduler():
     """фоновая задача: проверяет счета в ЮKassa и автоматически выдает звезды без нажатия кнопки.
@@ -4002,13 +4019,20 @@ async def auto_payment_watcher_scheduler():
                 # чем старше счет, тем реже спрашиваем: до 10 мин — каждые 1,5 с, до 15 — ~7 с, до часа — ~15 с, до 3 суток — раз в минуту.
                 # раньше счета старше 15 минут не опрашивались вообще: оплата через 24 мин (заказ #348) ждала рестарта бота или кнопки «проверить»
                 age = now - o[9]
-                if age <= 600 or WATCH_WIDE or (age <= 900 and cycle % 5 == 0) or (age <= 3600 and cycle % 10 == 0) or cycle % 40 == 0:
+                kicked = o[1] in WATCH_KICK
+                if kicked or age <= 600 or WATCH_WIDE or (age <= 900 and cycle % 5 == 0) or (age <= 3600 and cycle % 10 == 0) or cycle % 40 == 0:
                     flying.add(o[1])
+                    WATCH_KICK.discard(o[1])
                     asyncio.create_task(check(o))   # не ждем завершения: следующий проход через 1.5 с идет в любом случае
             WATCH_WIDE = False
+            WATCH_KICK.intersection_update(o[1] for o in recent_orders)   # уже не pending — забываем
         except Exception as e:
             logging.error(f"Error in auto_payment_watcher: {e}")
-        await asyncio.sleep(1.5)
+        try:
+            await asyncio.wait_for(_watch_wake.wait(), 1.5)   # уведомление юkassa будит проход сразу
+        except asyncio.TimeoutError:
+            pass
+        _watch_wake.clear()
 
 async def abandoned_invoice_reminder_scheduler():
     """через 5 минут после выставления счета, если не оплачен, напоминаем юзеру кнопкой «оплатить счет»"""
