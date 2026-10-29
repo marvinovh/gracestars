@@ -788,6 +788,8 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ttt_games_ev ON ttt_games (event_id, status)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ton_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ton REAL, bal_before REAL, market REAL, rate REAL, avg_after REAL, "
                    "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
+    try: cursor.execute("ALTER TABLE transactions ADD COLUMN own_fund INTEGER DEFAULT 0")   # 30.10.2026: покупка владельца на пополнение звезд бота — не выручка
+    except Exception: pass
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN rub REAL")   # сколько рублей потрачено на пополнение (29.10.2026: спрашиваем сумму, курс = rub / ton)
     except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_prizes (event_id INTEGER, user_id INTEGER, at INTEGER, granted INTEGER, PRIMARY KEY (event_id, user_id))")
@@ -3164,7 +3166,7 @@ def backfill_referral_bonuses():
 
 def net_profit(since: int = 0, until: int | None = None) -> tuple[float, float, float]:
     until = until if until is not None else 1 << 40
-    rev = db_query(f"SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}", (since, until), fetchone=True)[0]
+    rev = db_query(f"SELECT COALESCE(SUM(amount_rub), 0) FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT} AND {TX_REAL}", (since, until), fetchone=True)[0]
     cost = db_query("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (since, until), fetchone=True)[0]
     plus = plus_income(since, until)[1]   # подписки grace plus: чистая выручка, себестоимости нет
     a_rev, a_cost, _ = api_partners.api_profit_rub(since, until)   # API-партнёры: списано с депозита − реально ушло TON (по курсу на момент выдачи)
@@ -3176,6 +3178,10 @@ FREE_BALANCE_REASONS = ("reward", "promo", "admin", "cashback")
 # (star_costs.free = 1, owner_funding_mark). начисления владельцам на баланс (кэшбэк, рефбонусы, награды) — тоже не расход
 OWN_OUT = "1 = 1"   # владелец 24.10.2026: «я такой же клиент, как все» — его покупки снова считаются выручкой (было user_id NOT IN NOT_ADMIN)
 OWN_FUND_SEC = 300   # зачисления на баланс, за которые никто не платил
+# 30.10.2026 (владелец): покупка владельца, после которой он за OWN_FUND_SEC пополнил звезды бота, — не выручка: это его же деньги по кругу
+# (он → юkassa → он), а не продажа. себестоимость ее тоже не вычитается (star_costs.free), расход — стоимость каждого подарка в момент отправки.
+# раньше такая покупка шла в выручку без себестоимости: прибыль дня раздувалась на всю сумму (29.10: +659 ₽), а подарки потом почти ничего не стоили
+TX_REAL = "COALESCE(own_fund, 0) = 0"   # фильтр выручки/оборота по transactions (рядом с OWN_OUT)
 
 def owner_funding_mark(owner: int, ts: int) -> list:
     """владелец пополнил звезды бота в ts: его покупки звезд за OWN_FUND_SEC до этого ушли на подарки — их себестоимость помечаем free
@@ -3187,7 +3193,22 @@ def owner_funding_mark(owner: int, ts: int) -> list:
         if c:
             db_query("UPDATE star_costs SET free = 1 WHERE id = ?", (c[0],), commit=True)
             out.append(n)
+        db_query("UPDATE transactions SET own_fund = 1 WHERE id = ?", (tid,), commit=True)   # не выручка
     return out
+
+def own_fund_backfill():
+    """разово (30.10.2026): прошлые покупки владельцев на пополнение звезд бота (уже помечены star_costs.free) → не выручка"""
+    if _setting("own_fund_backfilled") == "1":
+        return
+    adm = ",".join(str(int(x)) for x in ADMIN_IDS) or "0"
+    n = 0
+    for cid, st, ts in db_query("SELECT id, stars, created_at FROM star_costs WHERE COALESCE(free, 0) = 1 AND stars > 0", fetchall=True) or []:
+        tx = db_query(f"SELECT id FROM transactions WHERE user_id IN ({adm}) AND stars > 0 AND stars + COALESCE(bonus_stars, 0) = ? AND ABS(created_at - ?) <= 180 "
+                      "ORDER BY ABS(created_at - ?) LIMIT 1", (st, ts, ts), fetchone=True)
+        if tx:
+            db_query("UPDATE transactions SET own_fund = 1 WHERE id = ?", (tx[0],), commit=True); n += 1
+    _set_setting("own_fund_backfilled", "1")
+    logging.info(f"own_fund_backfill: помечено {n} покупок владельцев на пополнение звезд бота")
 
 async def owner_funding_backfill():
     """разово (22.10.2026): прошлые пополнения звезд бота владельцами из истории telegram (getStarTransactions) → пометить их покупки за 5 минут до"""
@@ -4028,10 +4049,12 @@ async def auto_payment_watcher_scheduler():
             WATCH_KICK.intersection_update(o[1] for o in recent_orders)   # уже не pending — забываем
         except Exception as e:
             logging.error(f"Error in auto_payment_watcher: {e}")
-        try:
-            await asyncio.wait_for(_watch_wake.wait(), 1.5)   # уведомление юkassa будит проход сразу
-        except asyncio.TimeoutError:
-            pass
+        # пауза 1,5 с, но уведомление юkassa будит проход сразу. спим короткими шагами через asyncio.sleep (а не wait_for на событии):
+        # так планировщик останавливается в смоук-тесте, который подменяет asyncio.sleep
+        for _ in range(15):
+            if _watch_wake.is_set():
+                break
+            await asyncio.sleep(0.1)
         _watch_wake.clear()
 
 async def abandoned_invoice_reminder_scheduler():
@@ -4213,7 +4236,7 @@ def referral_day_lines(start_ts: int, end_ts: int) -> list[str]:
 async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.datetime) -> str:
     """расширенный отчет за сутки [start_ts, end_ts): деньги, клиенты, воронка, выдача, рулетка, состояние бота"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
-    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}"   # без покупок владельцев
+    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT} AND {TX_REAL}"   # без покупок владельцев на пополнение звезд бота
     rev, n_tx, stars, prem_n, bal_rub = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0), COALESCE(SUM(balance_rub), 0) {T}", (start_ts, end_ts))
     prev_rev = q("SELECT COALESCE(SUM(amount_rub), 0) " + T, (start_ts - 86400, start_ts))[0]
     cost = q("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (start_ts, end_ts))[0]
@@ -4296,7 +4319,7 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     """отчет за месяц [start_ts, end_ts): деньги, дни, клиенты, воронка, выдача, рефералы"""
     q = lambda sql, args=(): db_query(sql, args, fetchone=True)
     args = (start_ts, end_ts)
-    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT}"   # без покупок владельцев
+    T = f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {OWN_OUT} AND {TX_REAL}"   # без покупок владельцев на пополнение звезд бота
     start_dt = datetime.datetime.fromtimestamp(start_ts, MSK)
     pm_start = int((start_dt - datetime.timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
     rev, n_tx, stars, prem_n = q(f"SELECT COALESCE(SUM(amount_rub), 0), COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(premium_months IS NOT NULL), 0) {T}", args)
@@ -10521,7 +10544,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
     users = db_query("SELECT COUNT(*), SUM(balance), SUM(stars_bought), SUM(orders_count), SUM(total_spent) FROM users", fetchone=True)
     total_users = users[0] or 0
     total_balance = users[1] or 0
-    sold = db_query("SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions", fetchone=True)
+    sold = db_query(f"SELECT COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE {TX_REAL}", fetchone=True)
     total_stars, total_orders, total_spent = sold[0] or 0, sold[1] or 0, sold[2] or 0
     
     total_sub_checks = db_query("SELECT COUNT(*) FROM sub_checks", fetchone=True)[0] or 0
@@ -12296,6 +12319,7 @@ async def main():
     roulette_add_trust()
     discount_src_backfill()
     asyncio.create_task(owner_funding_backfill())
+    own_fund_backfill()
     backfill_events()
     backfill_referral_bonuses()
     backfill_balance_rub()

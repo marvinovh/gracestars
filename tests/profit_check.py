@@ -15,6 +15,7 @@ async def _noop(*a, **k): return None
 B.check_bot_star_balance = _noop
 now = int(time.time())
 B._set_setting("last_ton_rub", "100"); B._set_setting("star_cost_ton", "0.0125")   # 1,25 ₽ за звезду
+B._set_setting("ton_cost_rate", "100")   # с 29.10 подарки по курсу закупки TON — ставим его равным рынку
 U = 990500001
 B.db_query("INSERT OR IGNORE INTO users (user_id, username, created_at) VALUES (?, 'giftuser', ?)", (U,now), commit=True)
 B.db_query("DELETE FROM gift_costs", commit=True)
