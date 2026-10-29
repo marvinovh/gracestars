@@ -2088,12 +2088,23 @@ def _order_profit(row):
               (0 if prem else int(row["stars"]) + int(gift_n or 0), ts - 180, ts + 180, ts))
     if not cost:
         return None
-    bonus = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
+    bonus = _tx_ref_bonus(uid, _tid, ts)
     pbi = _order_pb(row)
     partner = pbi["cut"] if pbi else 0.0   # доля партнерского бота (его наценка) — расход grace
     profit = price - cost[0] - bonus - partner
     return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2),
             "margin": round(profit / price * 100, 1) if price else 0}
+
+def _tx_ref_bonus(uid: int, tid: int, ts: int) -> float:
+    """рефбонус за эту продажу. бонус пишется сразу после продажи, но в таблице нет ссылки на неё — берём бонусы покупателя в окне −60…+120 с
+    и засчитываем каждый только той продаже, которая к нему ближе всех по времени (29.10.2026: два заказа одного человека с разницей 76 с —
+    у первого в карточке был бонус за оба, 20,15 ₽ вместо 10,07)"""
+    total = 0.0
+    for amt, bts in qa("SELECT amount, created_at FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120)):
+        near = q1("SELECT id FROM transactions WHERE user_id = ? AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?), id LIMIT 1", (uid, bts - 120, bts + 60, bts))
+        if near and near[0] == tid:
+            total += float(amt or 0)
+    return total
 
 def _order_review(row):
     """оценка и отзыв клиента по этому заказу (reviews привязаны к продаже): {rating, text, asked} или None, если вопрос не задавали"""
@@ -2493,7 +2504,7 @@ def user_insights(uid: int, money: bool = True) -> dict:
         cost = bonus = 0.0; unknown = neg = 0; rev_known = 0.0
         for tid, amt, stars, ts, recip, pm, bn, dp in txs:
             c = B.tx_real_cost(stars, pm, bn, ts)
-            rb = q1("SELECT COALESCE(SUM(amount), 0) FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120))[0] or 0
+            rb = _tx_ref_bonus(uid, tid, ts)
             bonus += rb
             if c is None:
                 unknown += 1; continue
