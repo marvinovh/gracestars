@@ -788,6 +788,8 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ttt_games_ev ON ttt_games (event_id, status)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ton_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ton REAL, bal_before REAL, market REAL, rate REAL, avg_after REAL, "
                    "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
+    try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN rub REAL")   # сколько рублей потрачено на пополнение (29.10.2026: спрашиваем сумму, курс = rub / ton)
+    except Exception: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS ttt_prizes (event_id INTEGER, user_id INTEGER, at INTEGER, granted INTEGER, PRIMARY KEY (event_id, user_id))")
     try: cursor.execute("ALTER TABLE users ADD COLUMN events_muted INTEGER DEFAULT 0")   # «не уведомлять» о событиях (золотой час, головоломка, турнир)
     except Exception: pass
@@ -11773,9 +11775,10 @@ async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup"):
     avg = ton_cost_rate()
     head = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>кошелёк пополнен на {ton:.2f} TON</b>" if kind == "topup" else
             f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> <b>сейчас на кошельке {ton:.2f} TON</b>")
-    text = (head + "\n\nпо какому курсу купил? <b>ответь на это сообщение числом</b> — рублей за 1 TON (например <code>104,5</code>).\n"
-            f"рынок сейчас: {market:.2f} ₽" + (f" · средний курс закупки: {avg:.2f} ₽" if avg else "") +
-            "\n\n<i>по этому курсу считаются себестоимость и прибыль (цены для клиентов не меняются).</i>")
+    ask = (f"сколько рублей потратил на эти {ton:.2f} TON?" if kind == "topup" else f"сколько рублей стоили эти {ton:.2f} TON?")
+    text = (head + f"\n\n{ask} <b>ответь на это сообщение суммой в рублях</b> (например <code>{math.ceil(ton * market * 1.05 / 10) * 10:.0f}</code>) — курс посчитаю сам.\n"
+            f"по рынку это было бы ≈ {ton * market:,.0f} ₽ ({market:.2f} ₽ за TON)".replace(",", " ") + (f" · средний курс закупки сейчас: {avg:.2f} ₽" if avg else "") +
+            "\n\n<i>по этому курсу считаются себестоимость, прибыль и цены для клиентов.</i>")
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"по рынку · {market:.2f} ₽", callback_data=f"admin_tonr_m_{lot_id}", icon_custom_emoji_id="5323300187421059466")],
         [InlineKeyboardButton(text="не учитывать (это не покупка)", callback_data=f"admin_tonr_s_{lot_id}", icon_custom_emoji_id="5323458882167676451")]])
@@ -11789,10 +11792,14 @@ def _ton_lot_by_msg(chat_id: int, msg_id: int):
     r = db_query("SELECT id FROM ton_lots WHERE chat_id = ? AND msg_id = ? AND status = 'pending'", (chat_id, msg_id), fetchone=True)
     return r[0] if r else None
 
-async def _ton_rate_done(lot_id: int, rate: float | None, by: int) -> str:
+async def _ton_rate_done(lot_id: int, rate: float | None, by: int, rub: float | None = None) -> str:
     lot = _ton_lot(lot_id)
     avg = ton_lot_apply(lot_id, rate)
-    what = "не учитывается (не покупка)" if rate is None else f"по {rate:.2f} ₽"
+    if rate is not None:
+        rub = rub if rub is not None else rate * lot["ton"]
+        db_query("UPDATE ton_lots SET rub = ? WHERE id = ?", (round(rub, 2), lot_id), commit=True)
+    what = ("не учитывается (не покупка)" if rate is None else
+            f"за {rub:,.2f}".replace(",", " ").replace(".", ",") + f" ₽ → курс {rate:.2f}".replace(".", ",") + " ₽")
     await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки TON: пополнение {lot['ton']:.2f} TON {what} · "
                        f"средний курс по кошельку теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) · указал {user_tag(by)}", TOPIC_MAIN)
     return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} TON {what}.\n"
@@ -11817,13 +11824,19 @@ async def admin_ton_rate_btn(callback: types.CallbackQuery):
 async def admin_ton_rate_reply(message: types.Message):
     lid = _ton_lot_by_msg(message.chat.id, message.reply_to_message.message_id)
     try:
-        rate = float(message.text.strip().replace(" ", "").replace(",", ".").replace("₽", ""))
+        v = float(message.text.strip().replace(" ", "").replace("\u00a0", "").replace(",", ".").replace("₽", "").replace("руб", "").replace("р", ""))
     except ValueError:
-        return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> нужно число — рублей за 1 TON, например <code>104,5</code>. ответь на сообщение ещё раз.")
+        return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> нужно число — сколько рублей потрачено, например <code>1500</code>. ответь на сообщение ещё раз.")
     lot = _ton_lot(lid)
-    if not lot["market"] * 0.5 <= rate <= lot["market"] * 2:
-        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {rate:g} ₽ — слишком далеко от рынка ({lot['market']:.2f} ₽). проверь и ответь ещё раз.")
-    await message.answer(await _ton_rate_done(lid, rate, message.from_user.id))
+    lo, hi = lot["market"] * 0.7, lot["market"] * 1.5   # курс дальше этого от рынка — почти наверняка опечатка
+    if v > 0 and lot["ton"] > 0 and lo <= v / lot["ton"] <= hi:
+        rate, rub = v / lot["ton"], v                       # прислали сумму в рублях — курс считаем сами
+    elif lo <= v <= hi and not (lo <= v / max(lot["ton"], 1e-9) <= hi):
+        rate, rub = v, v * lot["ton"]                       # по старой привычке прислали курс за 1 TON
+    else:
+        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {v:g} ₽ за {lot['ton']:.2f} TON — это {v / max(lot['ton'], 1e-9):.2f} ₽ за TON, "
+                                    f"слишком далеко от рынка ({lot['market']:.2f} ₽). проверь сумму и ответь ещё раз.")
+    await message.answer(await _ton_rate_done(lid, rate, message.from_user.id, rub))
 
 async def ton_rate_initial():
     """один раз: курс TON, который уже лежит на кошельке (стартовый средний). до ответа себестоимость — по рынку"""
