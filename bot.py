@@ -1974,17 +1974,55 @@ async def notify_wallet_topup(wallet_balance: float, approx_stars: int):
         return  # get_ton_balance вернул 0 при ошибке сети — не трогаем сохраненное значение
     res = db_query("SELECT value FROM settings WHERE key = 'last_wallet_ton'", fetchone=True)
     last = float(res[0]) if res and res[0] else None
+    last_ts = int(float(_setting("last_wallet_ts", 0) or 0))
     db_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_wallet_ton', ?)", (str(wallet_balance),), commit=True)
+    _set_setting("last_wallet_ts", int(time.time()))
     if last is not None and wallet_balance - last >= WALLET_TOPUP_MIN_TON:
+        # сколько реально пришло — по входящим переводам в сети, а не по росту баланса: между проверками с кошелька могли уйти выдачи
+        # (29.10.2026: пришло 12,4 TON, а рост баланса был 11,17 — выдача 100 ⭐ съела разницу, курс закупки записался 113 ₽ вместо 102)
+        inc = await wallet_incoming_since(last_ts)
+        ton = inc if inc and inc >= (wallet_balance - last) - 0.01 else wallet_balance - last
+        before = max(0.0, wallet_balance - ton)
+        spent = max(0.0, last - before)
         await log_to_group(
             f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>баланс кошелька пополнен!</b>\n\n"
-            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> +{wallet_balance - last:.2f} TON (было {last:.2f}, стало <b>{wallet_balance:.2f} TON</b>)\n"
+            f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> +{ton:.2f} TON (было {last:.2f}, стало <b>{wallet_balance:.2f} TON</b>"
+            + (f", за это время ушло на выдачи {spent:.2f} TON" if spent >= 0.01 else "") + ")\n"
             f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> хватит примерно на: <b>{approx_stars} ⭐</b>",
             TOPIC_MAIN)
         try:
-            await ask_ton_rate(wallet_balance - last, last)   # почём куплен — для себестоимости и прибыли
+            await ask_ton_rate(ton, before)   # почём куплен — для себестоимости и прибыли
         except Exception as e:
             logging.error(f"ask_ton_rate: {e}")
+
+async def wallet_incoming_since(since_ts: int) -> float | None:
+    """сумма входящих переводов на кошелёк (TON) после since_ts по сети (toncenter); каждый перевод считается один раз
+    (settings.topup_seen_lt). None — сеть не ответила или неизвестно, с какого момента считать"""
+    if not WALLET_ADDRESS or since_ts <= 0:
+        return None
+    try:
+        headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        await tc_pace()
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://toncenter.com/api/v2/getTransactions", params={"address": WALLET_ADDRESS, "limit": 50},
+                                   headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                data = await resp.json()
+        if not data.get("ok"):
+            return None
+    except Exception as e:
+        logging.warning(f"wallet_incoming_since: {e}")
+        return None
+    seen = int(_setting("topup_seen_lt", 0) or 0)
+    total, mx = 0.0, seen
+    for t in data.get("result", []):
+        lt = int(t["transaction_id"]["lt"])
+        v = int((t.get("in_msg") or {}).get("value") or 0)
+        if v <= 0 or not (t.get("in_msg") or {}).get("source") or lt <= seen or int(t["utime"]) < since_ts - 30:
+            continue
+        total += v / 1e9; mx = max(mx, lt)
+    if mx > seen:
+        _set_setting("topup_seen_lt", mx)
+    return total or None
 
 WALLET_WATCH_INTERVAL = 10  # секунд между проверками баланса кошелька
 
