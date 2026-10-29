@@ -93,6 +93,7 @@ async def _rates(*a, **k): return 300.0, 3.3
 bot.get_rates = _rates
 async def _ton_rub(*a, **k): return 300.0
 bot.get_ton_rub = _ton_rub
+bot._set_setting("ton_cost_rate", 300.0)   # курс закупки TON = подменённому рынку: цены и себестоимость как раньше (с 29.10 цена идёт по курсу закупки)
 async def _fee(*a, **k): return 0.0007
 bot.get_network_fee_ton = _fee
 async def _wallet(*a, **k): return 100.0

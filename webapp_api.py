@@ -513,7 +513,7 @@ def pricing_params(uid: int) -> dict:
 async def stars_price(uid: int, amount: int):
     """цена N звезд для пользователя — та же формула, что в choose_payment_method"""
     cost_ton = B.get_star_cost_ton_db()
-    ton_rub = (await B.get_rates())[0]
+    ton_rub = await B.price_rate_rub()   # курс закупки TON (если включено), иначе рынок
     if ton_rub > 0:
         price = amount * cost_ton * ton_rub * (1 + B.get_markup_percent(uid) / 100.0)
     else:
@@ -1008,7 +1008,7 @@ async def guest_price(n: int) -> float:
     """цена N звезд до входа: обычная наценка (база + время + спрос + конкуренты) и поправка за объем, без личных скидок.
     после входа сайт берет цены из /api/shop — со скидками, ценой новичка и grace plus"""
     cost_ton = B.get_star_cost_ton_db()
-    ton_rub = (await B.get_rates())[0]
+    ton_rub = await B.price_rate_rub()
     if ton_rub > 0:
         price = n * cost_ton * ton_rub * (1 + B.get_markup_percent(None) / 100.0)
     else:
@@ -1752,7 +1752,7 @@ async def admin_summary(request):
         plus_active=(q1("SELECT COUNT(*) FROM plus_subs WHERE until > ?", (int(time.time()),)) or [0])[0], plus_all=B.plus_income()[1],
         hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2] + B.plus_income()[1], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
         price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
-        cost=cost_ton * ton_rub, frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
+        cost=cost_ton * (B.ton_cost_rate() or ton_rub), frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, wallet=wallet, approx=approx, runway=run_days, rate=rate,
         bot_stars=await bot_star_balance(), stars_low=B.LOW_STARS_LIMIT,
         problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
@@ -2908,7 +2908,7 @@ async def admin_settings(request):
     methods = [["С баланса", "внутренний счёт", True], ["СБП", "ЮKassa", True], ["Карта РФ", "ЮKassa", True],
                ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_CARD_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
     return ok(fields=fields, base=B.get_base_markup(), hours=hours, hours_default=[B.HOUR_MARKUP_ADJ_DEFAULT.get(h, 0) for h in range(24)],
-              comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * ton_rub, methods=methods, paused=B.fragment_paused(),
+              comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * (B.ton_cost_rate() or ton_rub), methods=methods, paused=B.fragment_paused(),
               low_balance=B.get_low_balance_mode(), hours_auto=B.hours_auto_on())
 
 async def admin_settings_save(request):

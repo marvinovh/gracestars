@@ -1190,7 +1190,7 @@ def comp_adjust_now(normal_markup: float) -> float:
         if not COMP_ADJ_ON or get_low_balance_mode():
             return 0.0
         cm = competitor_min_price()
-        cost = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+        cost = get_star_cost_ton_db() * price_rate_sync()   # база цены — тот же курс, что в цене клиенту
         if not cm or cost <= 0:
             return 0.0
         v500 = VOL_BIG_ADJ if 500 >= VOL_BIG_MIN else (VOL_SMALL_ADJ if 500 <= VOL_SMALL_MAX else 0.0)   # конкурент — цена за 500 ⭐
@@ -1241,7 +1241,7 @@ def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
     try:
         if premium:
             return {"premium": True, "markup": float(PREMIUM_MARKUP), "ts": int(time.time())}
-        cost = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+        cost = get_star_cost_ton_db() * price_rate_sync()
         info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "low": get_low_balance_mode()}
         if has_fixed_markup(user_id):
             info.update(newbie=True, newbie_markup=newbie_markup(), ab=newbie_test_extra(), markup=get_markup_percent(user_id))
@@ -1769,7 +1769,7 @@ def record_gift_cost(user_id: int, stars: int, reason: str = "", ts: int | None 
     """расход на подарок от бота: звезды × себестоимость звезды сейчас (цена fragment × курс TON). только для справки — в чистую прибыль не входит"""
     try:
         if cost_rub is None:
-            cost_rub = int(stars or 0) * get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+            cost_rub = int(stars or 0) * get_star_cost_ton_db() * (ton_cost_rate() or float(_setting("last_ton_rub", 0) or 0))   # по курсу закупки TON
         db_query("INSERT INTO gift_costs (user_id, stars, cost_rub, created_at, reason) VALUES (?, ?, ?, ?, ?)", (user_id, int(stars or 0), round(cost_rub, 4), int(ts or time.time()), reason), commit=True)
     except Exception as e:
         logging.error(f"record_gift_cost: {e}")
@@ -1825,7 +1825,7 @@ async def backfill_gift_costs():
             break
         off += 100
     costs = db_query("SELECT created_at, cost_rub / stars FROM star_costs WHERE stars > 0 AND COALESCE(free, 0) = 0 ORDER BY created_at", fetchall=True)
-    now_rate = get_star_cost_ton_db() * float(_setting("last_ton_rub", 0) or 0)
+    now_rate = get_star_cost_ton_db() * (ton_cost_rate() or float(_setting("last_ton_rub", 0) or 0))
     n = total = 0
     for t in allx:
         rcv = t.get("receiver") or {}
@@ -2018,7 +2018,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
         await notify_wallet_topup(wallet_balance, approx_stars)
         
         is_low = get_low_balance_mode()
-        ton_rub, _ = await get_rates()
+        ton_rub = await price_rate_rub()
         
         if approx_stars < LOW_WALLET_STARS and not is_low:
             current_m = get_base_markup()
@@ -2253,7 +2253,7 @@ async def get_unit_price(user_id=None) -> float:
     key = "fixed_val" if has_fixed_markup(user_id) else "val"
     if time.time() - _unit_price_cache["ts"] < 8 and _unit_price_cache[key] > 0:
         return _unit_price_cache[key]
-    ton_rub, _ = await get_rates()
+    ton_rub = await price_rate_rub()
     if ton_rub > 0:
         base_cost = get_star_cost_ton_db() * ton_rub
         _unit_price_cache["val"] = base_cost * (1 + get_markup_percent() / 100.0)
@@ -2934,7 +2934,18 @@ async def get_ton_rub() -> float:
     return float(_setting("last_ton_rub", 0.0))
 
 async def current_star_cost_rub() -> float:
-    return get_star_cost_ton_db() * await get_ton_rub()
+    return get_star_cost_ton_db() * await cost_rate_rub()   # себестоимость — по курсу закупки TON (если указан)
+
+PRICE_BY_COST_RATE = 1   # 29.10.2026, владелец: цены для клиентов тоже по курсу закупки TON (0 — по рыночному, как было до 29.10)
+
+def price_rate_sync() -> float:
+    """курс TON для цены клиентам без запроса в сеть: курс закупки (если включено и указан), иначе последний рыночный"""
+    return (PRICE_BY_COST_RATE and ton_cost_rate()) or float(_setting("last_ton_rub", 0) or 0)
+
+async def price_rate_rub() -> float:
+    """курс TON для цены клиентам: средний курс закупки (PRICE_BY_COST_RATE, если указан), иначе живой рыночный; 0 — курса нет"""
+    r = ton_cost_rate() if PRICE_BY_COST_RATE else None
+    return r or (await get_rates())[0]
 
 async def check_surge():
     """после каждой продажи: если за SURGE_WINDOW оплачено >= SURGE_MIN_ORDERS заказов — повышаем наценку на SURGE_PCT п.п."""
@@ -4386,7 +4397,7 @@ async def price_update_scheduler():
 
             if ton_rub > 0:
                 markup = get_markup_percent()
-                cost_rub = current_star_cost_ton * ton_rub
+                cost_rub = current_star_cost_ton * (await price_rate_rub() or ton_rub)
                 new_price = round(cost_rub * (1 + (markup / 100.0)), 2)
 
                 res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
@@ -5253,7 +5264,7 @@ def ref_bonus_available(uid: int) -> float:
 
 async def ref_star_cost(n: int) -> float | None:
     """цена n звезд по себестоимости: цена fragment в TON + комиссия сети × курс TON, вверх до копейки. без наценки и без надбавок"""
-    ton_rub, _ = await get_rates()
+    ton_rub = await cost_rate_rub()   # по курсу закупки TON (29.10.2026): по рынку каждый вывод уходил в минус на разницу курсов
     if not ton_rub:
         return None
     return math.ceil((n * get_star_cost_ton_db() + await get_network_fee_ton()) * ton_rub * 100) / 100
@@ -5786,7 +5797,7 @@ async def start_fast_order(event, state: FSMContext, user_id: int, amount: int, 
         track(user_id, st_, "fast")
     if discount is None:
         discount = current_discount_info(user_id, amount)[0]
-    price_rub = amount * (get_star_cost_ton_db() * (await get_rates())[0]) * (1 + (get_markup_percent(user_id) / 100.0)) * volume_factor(amount, user_id)
+    price_rub = amount * (get_star_cost_ton_db() * await price_rate_rub()) * (1 + (get_markup_percent(user_id) / 100.0)) * volume_factor(amount, user_id)
     if price_rub <= 0:
         price_rub = amount * await get_dynamic_star_price()
     if discount > 0:
@@ -5947,7 +5958,7 @@ async def choose_payment_method(event, state: FSMContext, user_id: int, track_st
     discount, discount_src_label = current_discount_info(user_id, amount)
     
     current_star_cost_ton = get_star_cost_ton_db()
-    ton_rub_rate, _ = await get_rates()
+    ton_rub_rate = await price_rate_rub()
     price_rub = (amount * (current_star_cost_ton * ton_rub_rate) * (1 + (get_markup_percent(user_id) / 100.0)) if ton_rub_rate > 0 else amount * await get_dynamic_star_price()) * volume_factor(amount, user_id)
     
     discount_txt = ""
@@ -6244,7 +6255,7 @@ async def premium_price_rub(months: int):
     if ton <= 0:
         await refresh_fragment_price()
         ton = premium_ton(months)
-    ton_rub = (await get_rates())[0]
+    ton_rub = await price_rate_rub()
     if ton <= 0 or ton_rub <= 0:
         return None
     fee = await get_network_fee_ton()
@@ -8823,6 +8834,7 @@ CFG_FIELDS = {
     "VOL_BIG_MIN": ("крупный заказ: от скольки звезд", int, 100, 100000, 1, "⭐", "markup"),
     "VOL_BIG_ADJ": ("крупный заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
     "COMP_ADJ_ON": ("подстройка под конкурентов (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
+    "PRICE_BY_COST_RATE": ("цены клиентам по курсу закупки TON (1 — да, 0 — по рыночному курсу)", int, 0, 1, 1, "", "markup"),
     "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
     "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
     "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
@@ -10459,7 +10471,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
     wallet_balance = await get_ton_balance(WALLET_ADDRESS) if WALLET_ADDRESS else 0.0
     ton_rub_rate, usd_rub_rate = await get_rates()
     
-    star_cost_rub = ton_rub_rate * current_star_cost_ton if ton_rub_rate > 0 else 0.0
+    star_cost_rub = (ton_cost_rate() or ton_rub_rate) * current_star_cost_ton if ton_rub_rate > 0 else 0.0   # по курсу закупки TON
     base_ton = float(_setting('star_base_ton', current_star_cost_ton))
     comm_pct = float(_setting('star_commission_pct', 0))
     
@@ -10792,7 +10804,7 @@ async def admin_change_markup_process(message: types.Message, state: FSMContext)
         set_markup_percent(new_markup)
         set_saved_markup_percent(new_markup)
         
-        ton_rub, _ = await get_rates()
+        ton_rub = await price_rate_rub()
         if ton_rub > 0:
             current_star_cost_ton = get_star_cost_ton_db()
             cost_rub = current_star_cost_ton * ton_rub
