@@ -322,7 +322,7 @@ def _home_kb(bid: int, owner: bool, channel: str | None) -> KM:
     return KM(inline_keyboard=rows)
 
 async def _home_text(r: dict) -> str:
-    unit = await B.get_unit_price() * B.pb_mult(r["id"])
+    unit = await B.pb_unit_cost_price() * B.pb_mult(r["id"])   # наша фиксированная наценка партнерских ботов + его
     welcome = html.escape(r.get("welcome") or "") or "звёзды telegram быстро и дешевле, чем в приложении. выдача за несколько секунд после оплаты."
     return (f"<b>{html.escape(r.get('name') or 'магазин звёзд')}</b>\n\n{welcome}\n\n"
             f"⭐ цена: от <b>{unit:.2f} ₽</b> за звезду · 50 ⭐ ≈ {unit * 50:.0f} ₽\n"

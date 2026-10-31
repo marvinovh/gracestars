@@ -8,7 +8,7 @@ from aiogram import Bot, types
 from aiogram.client.session.base import BaseSession
 from aiogram.client.default import DefaultBotProperties
 
-B.init_db(); B.cfg_apply_all()
+B.init_db(); B.cfg_apply_all(); B.OWNER_AT_COST = 0
 webapp_api.B = B
 fails = 0
 def check(name, cond, extra=""):
@@ -39,6 +39,7 @@ B._main_bot.session = FakeSession()
 async def fake_log(text, topic=None): SENT.append(("log", topic, None, text, None))
 B.log_to_group = fake_log
 PB, OWNER = 999000111, 1790338771
+# OWNER здесь — обычный покупатель (скидки, призы); «владельцы по себестоимости» в тесте выключены
 TOKEN = f"{PB}:AAH" + "x" * 32
 _orig_make = partners.make_bot
 partners.make_bot = lambda t: Bot(token=t, session=FakeSession(), default=DefaultBotProperties(parse_mode="HTML"))

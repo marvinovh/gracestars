@@ -507,7 +507,7 @@ async def avatar_handler(request):
 def pricing_params(uid: int) -> dict:
     """параметры для расчета цены N звезд на клиенте (как volume_factor в боте); сервер все равно пересчитывает при оплате"""
     m = B.get_markup_percent(uid)
-    fixed = B.has_fixed_markup(uid) or B.get_low_balance_mode() or B.at_cost(uid)   # владельцу поправки за объем не действуют
+    fixed = B.has_fixed_markup(uid) or B.get_low_balance_mode() or B.at_cost(uid) or B.in_pb()   # владельцу поправки за объем не действуют
     return {"m": m, "vol": not fixed, "small_max": B.VOL_SMALL_MAX, "small_adj": B.VOL_SMALL_ADJ, "big_min": B.VOL_BIG_MIN, "big_adj": B.VOL_BIG_ADJ}
 
 async def stars_price(uid: int, amount: int):

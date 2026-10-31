@@ -1187,8 +1187,24 @@ def newbie_test_extra() -> float:
 
 OWNER_AT_COST = 1   # 1 — владельцы (ADMIN_IDS) покупают по себестоимости: без наценки, надбавок и скидок (владелец 31.10.2026)
 
+PB_OUR_MARKUP = 7.0   # наша наценка в партнерских ботах: фиксированная, к себестоимости, без надбавок (часы, выходные, спрос, объем, конкуренты); наценка партнера — сверху (pb_mult)
+
+def in_pb() -> bool:
+    return bool(CUR_PB.get())
+
+def pb_our_markup() -> float:
+    """наша наценка в партнерском боте; при низком балансе кошелька — общая защитная (она выше), иначе фиксированная PB_OUR_MARKUP"""
+    return max(1.0, get_base_markup()) if get_low_balance_mode() else float(PB_OUR_MARKUP)
+
+async def pb_unit_cost_price() -> float:
+    """цена 1 ⭐ партнерского бота без наценки партнера: себестоимость × (1 + PB_OUR_MARKUP)"""
+    ton_rub = await price_rate_rub()
+    return get_star_cost_ton_db() * ton_rub * (1 + pb_our_markup() / 100.0) if ton_rub > 0 else await get_dynamic_star_price()
+
 def at_cost(user_id) -> bool:
     """владелец покупает по себестоимости (звезды и premium)"""
+    if in_pb():   # в партнерском боте владелец grace — обычный покупатель магазина партнера
+        return False
     try: return bool(OWNER_AT_COST) and bool(user_id) and int(user_id) in ADMIN_IDS
     except (TypeError, ValueError): return False
 
@@ -1256,7 +1272,7 @@ def volume_adj(amount: int, user_id=None) -> float:
 
 def volume_factor(amount: int, user_id=None) -> float:
     """во сколько раз цена N звезд отличается от N × базовая цена 1 ⭐ (из таблицы/get_unit_price)"""
-    if at_cost(user_id):
+    if at_cost(user_id) or in_pb():   # владельцу и в партнерских ботах поправок за объем нет
         return 1.0
     m = get_markup_percent(user_id)
     return (1 + max(1.0, m + volume_adj(amount, user_id)) / 100.0) / (1 + m / 100.0)
@@ -1264,6 +1280,8 @@ def volume_factor(amount: int, user_id=None) -> float:
 def get_markup_percent(user_id=None) -> float:
     """фактическая наценка = базовая + поправка по времени суток + надбавка за всплеск спроса + подстройка под конкурентов.
     для пользователей с 0 заказов — всегда фиксированная; владельцам — 0 (по себестоимости)"""
+    if in_pb():   # партнерский бот: фиксированная наша наценка, без надбавок и скидок новичкам
+        return pb_our_markup()
     if at_cost(user_id):
         return 0.0
     if has_fixed_markup(user_id):
@@ -1278,6 +1296,8 @@ def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
         if premium:
             return {"premium": True, "markup": float(PREMIUM_MARKUP), "ts": int(time.time())}
         cost = get_star_cost_ton_db() * price_rate_sync()
+        if in_pb():
+            return {"ts": int(time.time()), "cost": round(cost, 5), "pb_fixed": True, "pb": CUR_PB.get(), "pb_mult": round(pb_mult(), 4), "low": get_low_balance_mode(), "markup": pb_our_markup()}
         if at_cost(user_id):
             return {"ts": int(time.time()), "cost": round(cost, 5), "at_cost": True, "markup": 0}
         info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "weekend": round(base_markup_now() - get_base_markup(), 2), "low": get_low_balance_mode()}
@@ -1323,6 +1343,9 @@ def price_why(info_json, stars: int, price: float, disc_pct=None, disc_src=None,
         lines.append(f"telegram premium: наценка {pc(info.get('markup', PREMIUM_MARKUP))}% к цене fragment, скидки и поправки не действуют")
     elif not info:
         lines.append("состав наценки для этого заказа не сохранялся (записывается с 13.10.2026)")
+    elif info.get("pb_fixed"):
+        lines.append(f"партнерский бот: наша наценка {pc(info.get('markup', 0))}% к себестоимости, без надбавок" + (" (кошелек почти пуст — защитная)" if info.get("low") else ""))
+        if info.get("pb_mult", 1) > 1: lines.append(f"наценка партнера сверху: +{pc(round((info['pb_mult'] - 1) * 100, 2))}%")
     elif info.get("at_cost"):
         lines.append("покупка владельца: по себестоимости, без наценки и скидок")
     else:
@@ -2344,6 +2367,8 @@ _unit_price_cache = {"ts": 0.0, "val": 0.0, "fixed_val": 0.0}
 async def get_unit_price(user_id=None) -> float:
     """цена 1 звезды в рублях (та же формула, что при покупке), с кэшем на 8 секунд.
     для пользователей с 0 заказов — по фиксированной наценке"""
+    if in_pb():   # партнерский бот — своя фиксированная наценка, мимо общего кэша
+        return await pb_unit_cost_price()
     if at_cost(user_id):   # владелец — по себестоимости, мимо общего кэша
         ton_rub = await price_rate_rub()
         return get_star_cost_ton_db() * ton_rub if ton_rub > 0 else await get_dynamic_star_price()
@@ -6415,7 +6440,7 @@ async def premium_price_rub(months: int, uid=None):
     if ton <= 0 or ton_rub <= 0:
         return None
     fee = await get_network_fee_ton()
-    mk = 0.0 if at_cost(uid) else PREMIUM_MARKUP   # владелец — по себестоимости
+    mk = pb_our_markup() if in_pb() else 0.0 if at_cost(uid) else PREMIUM_MARKUP   # партнерский бот — фиксированная; владелец — по себестоимости
     return float(math.ceil((ton + fee) * ton_rub * (1 + mk / 100.0) * pb_mult()))   # pb_mult — наценка партнерского бота (вне его — 1)
 
 async def premium_eligible(username: str):
@@ -8969,6 +8994,7 @@ async def admin_delivery(callback: types.CallbackQuery):
 CFG_FIELDS = {
     "NEWBIE_MARKUP": ("наценка новичков (0 заказов)", float, 1, 60, 1, "%", "markup"),
     "OWNER_AT_COST": ("владельцы покупают по себестоимости (1 — да, 0 — как все)", int, 0, 1, 1, "", "markup"),
+    "PB_OUR_MARKUP": ("наша наценка в партнерских ботах (к себестоимости, без надбавок)", float, 1, 60, 1, "%", "markup"),
     "SURGE_MIN_ORDERS": ("всплеск спроса: заказов за окно", int, 2, 200, 1, "шт", "markup"),
     "SURGE_WINDOW": ("всплеск спроса: размер окна", int, 5, 240, 60, "мин", "markup"),
     "SURGE_HOLD": ("всплеск спроса: сколько держится надбавка", int, 10, 720, 60, "мин", "markup"),
