@@ -488,6 +488,7 @@ class AdminStates(StatesGroup):
     user_search = State()
     user_msg = State()
     user_block_reason = State()
+    user_warn_reason = State()
 
 class PriceAlert(StatesGroup):
     threshold = State()
@@ -661,6 +662,9 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_step_ts ON events (step, ts)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, ts)")
     cursor.execute("CREATE TABLE IF NOT EXISTS staff (user_id INTEGER PRIMARY KEY, role TEXT NOT NULL, granted_by INTEGER, granted_at INTEGER)")
+    # предупреждения: WARN_LIMIT действующих — бан. снятое (revoked_at) не считается
+    cursor.execute("CREATE TABLE IF NOT EXISTS user_warns (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, reason TEXT NOT NULL, admin_id INTEGER, created_at INTEGER, revoked_at INTEGER, revoked_by INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_warns_user ON user_warns (user_id)")
     cursor.execute("CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor_id INTEGER, actor_name TEXT, role TEXT, "
                    "action TEXT NOT NULL, target TEXT, details TEXT, src TEXT, result TEXT)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts)")
@@ -1441,13 +1445,13 @@ CB_PERMS = [
     (r"^admin_(suspicious|freebies)$", "risk"), (r"^(rk|rh)_", "risk"),
     (r"^ucard_(del|delyes)_", "danger"), (r"^admin_reset_roulette$", "danger"), (r"^admin_fund_bot$|^fund_target_", "danger"),
     (r"^ucard_(setrole|role)_", "roles"), (r"^admin_team$", "roles"), (r"^admin_audit_", "audit"),
-    (r"^ucard_(bal|gift|msg|block|unblock)_", "clients_manage"), (r"^admin_(add_balance|send_gift)$", "clients_manage"),
+    (r"^ucard_(bal|gift|msg|block|unblock|warn|warns|unwarn)_", "clients_manage"), (r"^admin_(add_balance|send_gift)$", "clients_manage"),
     (r"^ucard_", "clients_view"), (r"^admin_(users_|user_search|top_users)", "clients_view"),
     (r"^(admin_promos|admin_promo_stats|admin_broadcast|admin_flash|admin_roulette_history_|promo_|fl_|bc_)", "marketing"),
 ]
 STATE_PERMS = {
     "add_balance_user": "clients_manage", "add_balance_amount": "clients_manage", "gift_user_id": "clients_manage", "gift_text": "clients_manage",
-    "user_msg": "clients_manage", "user_block_reason": "clients_manage", "user_search": "clients_view",
+    "user_msg": "clients_manage", "user_block_reason": "clients_manage", "user_warn_reason": "clients_manage", "user_search": "clients_view",
     "fund_bot_amount": "danger", "fund_bot_target": "danger", "reset_roulette_user": "danger",
     "new_price": "settings", "new_markup": "settings", "comp_price": "settings", "cfg_value": "settings", "cfg_hours": "settings", "cfg_roul_chance": "settings", "cfg_roul_add": "settings",
     "broadcast_msg": "marketing", "bc_filter": "marketing", "bc_btn_choice": "marketing", "bc_custom_text": "marketing", "bc_custom_url": "marketing", "bc_btn_style": "marketing", "bc_confirm": "marketing",
@@ -1460,14 +1464,14 @@ CB_AUDIT = [
     (r"^pb_rfyes_(\d+)$", "возврат на баланс по заказу #{1}"), (r"^pb_okyes_(\d+)$", "заказ #{1} засчитан выполненным"),
     (r"^rk_ok_(\d+)$", "подозрительные: «всё чисто» для {1}"), (r"^rk_fz_(\d+)$", "подозрительные: заморозка или разморозка бонусов {1}"), (r"^rk_bl_(\d+)$", "подозрительные: блокировка {1}"),
     (r"^rh_ok_(\d+)$", "начислен придержанный бонус #{1}"), (r"^rh_no_(\d+)$", "отклонён придержанный бонус #{1}"),
-    (r"^ucard_block_(\d+)$", "блокировка клиента {1}"), (r"^ucard_unblock_(\d+)$", "разблокировка клиента {1}"), (r"^ucard_delyes_(\d+)$", "удаление аккаунта {1}"),
+    (r"^ucard_block_(\d+)$", "блокировка клиента {1}"), (r"^ucard_unwarn_(\d+)$", "снятие предупреждения #{1}"), (r"^ucard_unblock_(\d+)$", "разблокировка клиента {1}"), (r"^ucard_delyes_(\d+)$", "удаление аккаунта {1}"),
     (r"^ucard_setrole_(\d+)_(\w+)$", "роль клиента {1}: {2}"),
     (r"^promo_del_(.+)$", "удаление промокода {1}"), (r"^promo_adduse_(.+)$", "добавление активаций промокода {1}"),
     (r"^fl_end_(\d+)$", "завершение акции #{1}"), (r"^fl_go_(\d)$", "запуск акции"), (r"^bc_confirm_send$", "запуск рассылки"),
     (r"^cfg_hours_reset$", "сброс расписания наценки по часам"), (r"^cfg_rl_reset$", "сброс шансов рулетки"), (r"^admin_funnel_nudge_", "переключение авто-напоминаний"),
 ]
 # шаги ввода, которые завершают действие: текст сообщения пишем в журнал вместе с данными шага (кому, сколько)
-STATE_AUDIT = {"add_balance_amount": "выдача баланса", "gift_text": "отправка подарка", "user_msg": "сообщение клиенту", "user_block_reason": "блокировка клиента (причина)",
+STATE_AUDIT = {"add_balance_amount": "выдача баланса", "gift_text": "отправка подарка", "user_msg": "сообщение клиенту", "user_block_reason": "блокировка клиента (причина)", "user_warn_reason": "предупреждение клиенту",
                "fund_bot_amount": "пополнение звёзд бота", "reset_roulette_user": "сброс рулетки", "new_markup": "изменение базовой наценки", "comp_price": "ручная цена конкурента",
                "cfg_value": "изменение настройки", "cfg_hours": "изменение расписания наценки", "cfg_roul_chance": "изменение шанса рулетки", "cfg_roul_add": "добавление приза рулетки", "flash_hours": "создание акции"}
 
@@ -7270,9 +7274,11 @@ def _norm_un(u) -> str:
 
 def ref_hold_reason(referrer_id: int, referee_id: int) -> str | None:
     """почему бонус рефоводу за эту покупку не начисляем сразу, а оставляем на решение админа"""
-    r = db_query("SELECT username, COALESCE(ref_frozen, 0) FROM users WHERE user_id = ?", (referrer_id,), fetchone=True)
+    r = db_query("SELECT username, COALESCE(ref_frozen, 0), COALESCE(blocked, 0) FROM users WHERE user_id = ?", (referrer_id,), fetchone=True)
     if not r:
         return None
+    if r[2]:
+        return "рефовод заблокирован"
     if r[1]:
         return "бонусы рефовода заморожены"
     last = db_query("SELECT recipient FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 1", (referee_id,), fetchone=True)
@@ -11575,6 +11581,63 @@ async def admin_audit_screen(callback: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=([nav] if nav else []) + [[InlineKeyboardButton(text="назад в пу", callback_data="admin_panel", icon_custom_emoji_id="5323458882167676451")]])
     await render_long_screen(callback, "\n".join(lines), kb)
 
+# ---------------------------------------------------------------- предупреждения (варны)
+WARN_LIMIT = 2   # столько действующих предупреждений — автоматическая блокировка
+
+def warns_of(uid: int, all_: bool = False) -> list[dict]:
+    rows = db_query("SELECT id, reason, admin_id, created_at, revoked_at, revoked_by FROM user_warns WHERE user_id = ?" + ("" if all_ else " AND revoked_at IS NULL") + " ORDER BY id",
+                    (uid,), fetchall=True) or []
+    return [{"id": r[0], "reason": r[1], "by": r[2], "by_name": _uname((get_user(r[2]) or [0, None])[1]) if r[2] else "бот", "ts": r[3], "revoked": r[4], "revoked_by": r[5]} for r in rows]
+
+def warn_count(uid: int) -> int:
+    return (db_query("SELECT COUNT(*) FROM user_warns WHERE user_id = ? AND revoked_at IS NULL", (uid,), fetchone=True) or [0])[0]
+
+async def warn_user(uid: int, reason: str, admin_id: int, src: str = "бот") -> dict:
+    """выдает предупреждение. на WARN_LIMIT-м действующем — блокировка. клиенту — сообщение с причиной, в инфо — лог"""
+    reason = (reason or "").strip()[:300]
+    if not reason:
+        return {"error": "укажите причину"}
+    if uid in ADMIN_IDS or not get_user(uid):
+        return {"error": "пользователь не найден" if not get_user(uid) else "владельцу предупреждение не выдать"}
+    now = int(time.time())
+    db_query("INSERT INTO user_warns (user_id, reason, admin_id, created_at) VALUES (?, ?, ?, ?)", (uid, reason, admin_id, now), commit=True)
+    n = warn_count(uid)
+    blocked = (db_query("SELECT COALESCE(blocked, 0) FROM users WHERE user_id = ?", (uid,), fetchone=True) or [0])[0]
+    banned = n >= WARN_LIMIT and not blocked
+    if banned:
+        why = f"{n} предупреждения: " + "; ".join(w["reason"] for w in warns_of(uid))
+        db_query("UPDATE users SET blocked = 1, block_reason = ?, blocked_at = ? WHERE user_id = ?", (why[:300], now, uid), commit=True)
+        live_home.pop(uid, None)
+        txt = (f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>ваш аккаунт заблокирован</b>\n\n"
+               f"это {n}-е предупреждение. причина: {html.escape(reason)}\n\nесли это ошибка — напишите в поддержку.")
+    else:
+        left = WARN_LIMIT - n
+        txt = (f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>вам вынесено предупреждение</b> ({n} из {WARN_LIMIT})\n\n"
+               f"причина: {html.escape(reason)}\n\n"
+               + ("следующее предупреждение — блокировка аккаунта." if left == 1 else f"после ещё {left} предупреждений аккаунт будет заблокирован." if left > 1 else "аккаунт уже заблокирован."))
+    sent = True
+    try: await bot.send_message(uid, txt)
+    except Exception: sent = False
+    head = "<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>блокировка за предупреждения</b>" if banned else "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>предупреждение</b>"
+    await log_to_group(f"{head}\n\nадмин {admin_id} ({src}) → пользователь {uid}\nпредупреждение {n} из {WARN_LIMIT}\nпричина: {html.escape(reason)}"
+                       + ("" if sent else "\n\nсообщение клиенту не дошло (бот заблокирован или не запущен)"), TOPIC_MAIN)
+    return {"count": n, "banned": banned, "sent": sent}
+
+async def unwarn(warn_id: int, admin_id: int, uid: int | None = None, src: str = "бот") -> dict:
+    """снимает предупреждение. блокировку не снимает — это отдельная кнопка"""
+    w = db_query("SELECT user_id, reason, revoked_at FROM user_warns WHERE id = ?", (warn_id,), fetchone=True)
+    if not w or (uid is not None and w[0] != uid):
+        return {"error": "предупреждение не найдено"}
+    if w[2]:
+        return {"error": "уже снято"}
+    db_query("UPDATE user_warns SET revoked_at = ?, revoked_by = ? WHERE id = ?", (int(time.time()), admin_id, warn_id), commit=True)
+    n = warn_count(w[0])
+    try: await bot.send_message(w[0], f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> с вас снято предупреждение. сейчас: {n} из {WARN_LIMIT}.")
+    except Exception: pass
+    await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> админ {admin_id} ({src}) снял предупреждение #{warn_id} с пользователя {w[0]} "
+                       f"(было: {html.escape(w[1])}). осталось {n} из {WARN_LIMIT}", TOPIC_MAIN)
+    return {"count": n, "uid": w[0]}
+
 async def render_user_card(event, uid: int):
     u = db_query("SELECT user_id, username, balance, orders_count, stars_bought, referrer_id, referrals_count, total_spent, discount, created_at, last_roulette_spin, fast_buy, streak_count, bonus_spins, COALESCE(blocked, 0), block_reason, blocked_at FROM users WHERE user_id = ?", (uid,), fetchone=True)
     if not u:
@@ -11592,9 +11655,11 @@ async def render_user_card(event, uid: int):
         ref_line = f"{html.escape(_uname(ru[1] if ru else None))} (<code>{ref_id}</code>)"
     refs_income = sum(_referral_income_estimate(r[0]) for r in db_query("SELECT user_id FROM users WHERE referrer_id = ?", (uid,), fetchall=True))
     disc_txt = f"{discount:g}%{discount_until_text(uid)}" if discount else "нет"
+    warns = warns_of(uid)
     lines = [
         f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> <b>{html.escape(_uname(name))}</b>  <code>{uid}</code>",
         f"<tg-emoji emoji-id='5323510593573923702'>💥</tg-emoji> <b>заблокирован</b> {_fmt_dt(bat) if bat else ''}\nпричина: {html.escape(str(breason or 'не указана'))}" if blocked else None,
+        (f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>предупреждения: {len(warns)} из {WARN_LIMIT}</b>\n" + "\n".join(f"· {_fmt_dt(w['ts'])} — {html.escape(w['reason'])} ({html.escape(w['by_name'])})" for w in warns)) if warns else None,
         (f"<tg-emoji emoji-id='5323495732987078635'>🎭</tg-emoji> роль в сервисе: <b>{ROLES[role_of(uid)][0]}</b>" if role_of(uid) else None),
         f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> запустил бота: {_fmt_dt(created) if created else '—'}",
         f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> баланс: <b>{balance:.2f} руб.</b>",
@@ -11619,6 +11684,9 @@ async def render_user_card(event, uid: int):
     if can(viewer, "roles") and not is_adm and uid != viewer:
         r_now = role_of(uid)
         rows.append([InlineKeyboardButton(text=f"роль в сервисе: {ROLES[r_now][0] if r_now else 'нет'}", callback_data=f"ucard_role_{uid}", icon_custom_emoji_id="5323623654293023163")])
+    if not is_adm and can(viewer, "clients_manage") and (not role_of(uid) or can(viewer, "roles")):
+        rows.append([InlineKeyboardButton(text=f"предупреждение ({len(warns)}/{WARN_LIMIT})", callback_data=f"ucard_warn_{uid}", icon_custom_emoji_id="5323479888852727676"),
+                     *([InlineKeyboardButton(text="снять предупреждение", callback_data=f"ucard_warns_{uid}", icon_custom_emoji_id="5323615283401763691")] if warns else [])])
     if not is_adm and can(viewer, "clients_manage"):
         rows.append([InlineKeyboardButton(text="разблокировать" if blocked else "заблокировать", callback_data=f"ucard_{'unblock' if blocked else 'block'}_{uid}", icon_custom_emoji_id="5323780888750763308"),
                      *([InlineKeyboardButton(text="удалить аккаунт", callback_data=f"ucard_del_{uid}", icon_custom_emoji_id="5323780888750763308")] if can(viewer, "danger") else [])])
@@ -11744,6 +11812,55 @@ async def ucard_block_reason(message: types.Message, state: FSMContext):
     except Exception: pass
     await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {message.from_user.id} заблокировал пользователя {uid}. причина: {html.escape(reason)}", TOPIC_MAIN)
     await render_user_card(message, uid)
+
+@dp.callback_query(F.data.regexp(r"^ucard_warn_\d+$"))
+async def ucard_warn(callback: types.CallbackQuery, state: FSMContext):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    if uid in ADMIN_IDS or (role_of(uid) and not can(callback.from_user.id, "roles")):
+        return await callback.answer("сотруднику предупреждение может выдать только владелец", show_alert=True)
+    n = warn_count(uid)
+    await state.update_data(warn_target=uid)
+    await state.set_state(AdminStates.user_warn_reason)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+    tail = "<b>это будет последнее — аккаунт сразу заблокируется.</b>" if n + 1 >= WARN_LIMIT else f"после {WARN_LIMIT} предупреждений аккаунт блокируется автоматически."
+    await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> предупреждение <code>{uid}</code> — сейчас {n} из {WARN_LIMIT}.\n{tail}\n\nвведите причину — её увидит пользователь:", kb)
+
+@dp.message(AdminStates.user_warn_reason)
+async def ucard_warn_reason(message: types.Message, state: FSMContext):
+    try: await message.delete()
+    except Exception: pass
+    uid = (await state.get_data()).get("warn_target")
+    reason = (message.text or "").strip()
+    if not reason:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, "причина не может быть пустой, введите текстом:", kb)
+    await state.clear()
+    r = await warn_user(uid, reason, message.from_user.id, "бот")
+    if r.get("error"):
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")]])
+        return await render_screen(message, f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {html.escape(r['error'])}", kb)
+    await render_user_card(message, uid)
+
+@dp.callback_query(F.data.regexp(r"^ucard_warns_\d+$"))
+async def ucard_warns(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    uid = int(callback.data.split("_")[2])
+    ws = warns_of(uid)
+    if not ws:
+        return await render_user_card(callback, uid)
+    rows = [[InlineKeyboardButton(text=f"снять: {datetime.datetime.fromtimestamp(w['ts'], MSK).strftime('%d.%m')} · {w['reason'][:30]}", callback_data=f"ucard_unwarn_{w['id']}", icon_custom_emoji_id="5323615283401763691")] for w in ws]
+    rows.append([InlineKeyboardButton(text="к пользователю", callback_data=f"ucard_{uid}", icon_custom_emoji_id="5323458882167676451")])
+    await render_screen(callback, f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> какое предупреждение снять? блокировка, если она есть, останется — снимите её отдельно.", InlineKeyboardMarkup(inline_keyboard=rows))
+
+@dp.callback_query(F.data.regexp(r"^ucard_unwarn_\d+$"))
+async def ucard_unwarn(callback: types.CallbackQuery):
+    if not _adm(callback): return await callback.answer("нет доступа", show_alert=True)
+    r = await unwarn(int(callback.data.split("_")[2]), callback.from_user.id)
+    if r.get("error"):
+        return await callback.answer(r["error"], show_alert=True)
+    await callback.answer("предупреждение снято")
+    await render_user_card(callback, r["uid"])
 
 @dp.callback_query(F.data.regexp(r"^ucard_unblock_\d+$"))
 async def ucard_unblock(callback: types.CallbackQuery):

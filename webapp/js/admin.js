@@ -627,6 +627,7 @@ function userCardActions(self, u, reload) {
       const v = await UI.sheet({ title: 'Сообщение', fields: [{ label: 'Текст', textarea: true, ph: 'текст сообщения…' }], action: 'Отправить' });
       if (v && v[0].trim()) userAction(u.id, 'message', { text: v[0] }, 'сообщение отправлено');
     },
+    ...warnVals(u, reload),
     blockText: u.blocked ? 'Разблокировать' : 'Заблокировать',
     async block() {
       if (u.blocked) { if (await UI.confirm('Разблокировать пользователя?') && await userAction(u.id, 'unblock', {}, 'разблокирован')) reload(); return; }
@@ -636,6 +637,37 @@ function userCardActions(self, u, reload) {
     async del() {
       if (!(await UI.confirm('Удалить аккаунт ' + u.name + '? Баланс ' + F.money(u.balance) + ' ₽ пропадёт, история заказов останется.'))) return;
       if (await userAction(u.id, 'delete', {}, 'аккаунт удалён')) App.back();
+    },
+  };
+}
+
+/* предупреждения: WARN_LIMIT действующих — бан (сервер блокирует сам) */
+function warnVals(u, reload) {
+  const all = u.warns || [], act = all.filter(w => !w.revoked), lim = u.warn_limit || 2;
+  const canW = can('clients_manage') && !u.is_admin && (!u.role || can('roles'));
+  return {
+    hasWarns: act.length > 0, canWarn: canW, blocked: !!u.blocked, blockReason: u.block_reason || 'без причины',
+    warnLine: 'Предупреждения ' + act.length + ' из ' + lim + ': ' + act.map(w => F.dm(w.ts) + ' — ' + w.reason).join('; '),
+    warnBtn: 'Предупреждения: ' + act.length + ' из ' + lim + (all.length > act.length ? ' · снято ' + (all.length - act.length) : ''),
+    async showWarns() {
+      const row = w => `<div style="border-radius:16px;padding:12px 14px;background:#1D1A21;display:flex;flex-direction:column;gap:6px;opacity:${w.revoked ? 0.55 : 1}">
+        <div style="font-size:12px;color:#9A949E">${F.esc(F.date(w.ts))} · ${F.esc(w.by_name)}${w.revoked ? ' · снято ' + F.esc(F.dm(w.revoked)) : ''}</div>
+        <div data-raw style="font-size:14px;line-height:1.4;color:#fff">${F.esc(w.reason)}</div>
+        ${!w.revoked && canW ? `<button type="button" data-unwarn="${w.id}" style="align-self:flex-start;border:0;border-radius:12px;height:34px;padding:0 14px;background:rgba(50,215,75,0.14);color:#4CE06A;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer">Снять</button>` : ''}</div>`;
+      const next = act.length + 1 >= lim ? 'Следующее предупреждение сразу заблокирует аккаунт.' : 'После ' + lim + ' предупреждений аккаунт блокируется автоматически.';
+      const html = '<div style="display:flex;flex-direction:column;gap:8px">' + (all.length ? all.slice().reverse().map(row).join('') : '<div style="color:#9A949E;font-size:14px">предупреждений не было</div>')
+        + (canW && !u.blocked ? '<button type="button" data-warnnew="1" style="margin-top:4px;border:0;border-radius:16px;height:46px;background:rgba(255,105,97,0.14);color:#FF8A84;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer">Выдать предупреждение</button>' : '') + '</div>';
+      const pick = await new Promise(resolve => {
+        UI.sheet({ title: 'Предупреждения · ' + u.name, text: (u.blocked ? 'Аккаунт заблокирован. Снятие предупреждения блокировку не снимает. ' : '') + next, html,
+          onMount(bg, close) { bg.addEventListener('click', e => { const b = e.target.closest('button[data-unwarn],button[data-warnnew]'); if (b) { resolve(b.dataset.unwarn ? { un: b.dataset.unwarn } : { add: 1 }); close(null); } }); } }).then(() => resolve(null));
+      });
+      if (!pick) return;
+      if (pick.un) {
+        if (await UI.confirm('Снять это предупреждение? Клиент получит сообщение.') && await userAction(u.id, 'unwarn', { id: pick.un }, 'предупреждение снято')) reload();
+        return;
+      }
+      const v = await UI.sheet({ title: 'Предупреждение', text: 'Причину увидит пользователь. ' + next, fields: [{ label: 'Причина', textarea: true, ph: 'например, накрутка рефералов — нарушение оферты' }], action: act.length + 1 >= lim ? 'Выдать и заблокировать' : 'Выдать', danger: true });
+      if (v && v[0].trim() && await userAction(u.id, 'warn', { reason: v[0] }, act.length + 1 >= lim ? 'выдано, аккаунт заблокирован' : 'предупреждение выдано')) reload();
     },
   };
 }

@@ -2620,7 +2620,7 @@ async def admin_user(request):
               sold_n=sold[0], sold_sum=sold[1], sold_stars=sold[2], last_buy=sold[3], topups_n=topups[0], topups_sum=topups[1],
               discount=discount or 0, discount_until=exp, streak=B.current_streak(uid), bonus=bonus or 0, spins=spins, last_spin=last_spin or 0,
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
-              plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid),
+              plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, warns=B.warns_of(uid, all_=True), warn_limit=B.WARN_LIMIT, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid),
               partner_bots=partners.admin_info(uid) if B.can(uid_of(request), "stats") else [],
               ref_link=B.ref_link(uid), ref_slugs=[r[0] for r in qa("SELECT slug FROM ref_slugs WHERE user_id = ? ORDER BY created_at DESC", (uid,))])
 
@@ -2634,9 +2634,9 @@ async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
     return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
 
-USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage",
+USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage", "warn": "clients_manage", "unwarn": "clients_manage",
                      "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles", "pb_block": "danger"}
-USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка",
+USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка", "warn": "предупреждение", "unwarn": "снятие предупреждения",
                       "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
                       "delete": "удаление аккаунта", "role": "роль в сервисе", "pb_block": "блокировка партнерского бота"}
 
@@ -2648,7 +2648,7 @@ async def admin_user_action(request):
     if need is None or not B.can(admin, need):
         return err("у вашей роли нет доступа: " + B.PERMS.get(need, "действие недоступно"), 403)
     # сотрудников и владельцев защищаем: блокировать и удалять их может только тот, кто выдает роли; владельцев — никто
-    if action in ("block", "delete") and B.role_of(uid) is not None and (uid in B.ADMIN_IDS or not B.can(admin, "roles")):
+    if action in ("block", "delete", "warn") and B.role_of(uid) is not None and (uid in B.ADMIN_IDS or not B.can(admin, "roles")):
         return err("аккаунт сотрудника или владельца блокировать и удалять нельзя", 403)
     if action == "pb_block":   # заблокировать / разблокировать партнерского бота этого клиента
         try: bid = int(d.get("bot"))
@@ -2734,6 +2734,14 @@ async def admin_user_action(request):
         except Exception: pass
         await B.log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> админ {admin} заблокировал пользователя {uid} (мини-апп). причина: {html.escape(reason)}", B.TOPIC_MAIN)
         return ok(done=True)
+    if action == "warn":
+        r = await B.warn_user(uid, d.get("reason") or "", admin, "мини-апп")
+        return err(r["error"]) if r.get("error") else ok(done=True, **r)
+    if action == "unwarn":
+        try: wid = int(d.get("id"))
+        except (TypeError, ValueError): return err("не указано предупреждение")
+        r = await B.unwarn(wid, admin, uid, "мини-апп")
+        return err(r["error"]) if r.get("error") else ok(done=True, count=r["count"])
     if action == "unblock":
         qc("UPDATE users SET blocked = 0, block_reason = NULL, blocked_at = NULL WHERE user_id = ?", (uid,))
         try: await B.bot.send_message(uid, "<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> доступ к боту восстановлен. нажмите /start.")
