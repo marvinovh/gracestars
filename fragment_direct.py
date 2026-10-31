@@ -236,13 +236,25 @@ class FragmentSite:
 
     async def _page(self, page: str = "stars/buy") -> dict:
         """открывает страницу: ключ api и состояние кошелька в сессии {address, logged_in, ton_proof}"""
-        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
-            async with s.get(f"https://fragment.com/{page}", headers=self._headers(), timeout=aiohttp.ClientTimeout(total=20)) as r:
-                self._keep_cookies(r)
-                text = await r.text()
-        m = re.search(r"api\?hash=([0-9a-f]+)", text)
+        # fragment иногда отдает страницу без ключа (сбой/заглушка; 31.10.2026 заказ #655 ушел из-за этого на медленный резерв) — до оплаты, повтор безопасен
+        for attempt in range(3):
+            status = 0
+            try:
+                async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
+                    async with s.get(f"https://fragment.com/{page}", headers=self._headers(), timeout=aiohttp.ClientTimeout(total=20)) as r:
+                        status = r.status
+                        self._keep_cookies(r)
+                        text = await r.text()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                text = f"{type(e).__name__}: {e}"
+            m = re.search(r"api\?hash=([0-9a-f]+)", text)
+            if m:
+                break
+            if attempt < 2:
+                await asyncio.sleep(1.0 + attempt)
         if not m:
-            raise DirectError("fragment: не нашел ключ api на странице", code="INVALID_COOKIES")
+            snip = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))[:100]
+            raise DirectError(f"fragment: не нашел ключ api на странице (http {status}: {snip})", code="INVALID_COOKIES")
         self._hash, self._hash_ts = m.group(1), time.time()
         if "login-link" in text and "logout-link" not in text:
             raise DirectError("fragment: вход через telegram не действует — нужны новые куки", code="INVALID_COOKIES")
