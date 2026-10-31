@@ -123,7 +123,7 @@ class DeskDashboard extends Screen {
     });
     const delta = per.prev_profit ? Math.round((per.profit - per.prev_profit) / Math.abs(per.prev_profit) * 100) : null;
     const prevName = { t: 'к вчера', y: 'к позавчера', '7': 'к прошлой неделе', m: 'к прошлому месяцу', '30': 'к прошлому месяцу', a: '' }[st.p];
-    const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
+    const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.weekend || 0) + Math.abs(d.hour) + Math.abs(d.surge));
     const dn = dl.n || 0, pc = x => dn ? Math.round(x / dn * 100) : 0;
     const now = F.msk();
     const days = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
@@ -157,7 +157,7 @@ class DeskDashboard extends Screen {
       ...deviceRows(per.devices),
       funnel, conv: c[0] ? (c[6] / c[0] * 100).toFixed(1).replace('.', ',') + '%' : '—', worst: worst ? names[worst.i - 1] + '» → «' + names[worst.i] : '—',
       price: F.num(d.price, 4), markup: F.num(d.markup), fb: (Math.abs(d.base) / tot * 100).toFixed(2), fh: (Math.abs(d.hour) / tot * 100).toFixed(2), fs: (Math.abs(d.surge) / tot * 100).toFixed(2),
-      chBase: 'база ' + F.num(d.base) + '%', chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge, chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp),
+      chBase: 'база ' + F.num(d.base) + '%', hasWeek: !!d.weekend, fw: (Math.abs(d.weekend || 0) / tot * 100).toFixed(2), chWeek: 'выходные ' + (d.weekend > 0 ? '+' : '') + F.num(d.weekend || 0), chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge, chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp),
       newbieText: 'Новичкам (0 заказов) — фиксированная ' + F.num(d.newbie) + '%', costRate: d.cost_rate ? F.num(d.cost_rate, 2) + ' ₽' : 'не указан (по рынку)', cost: F.num(d.cost, 4), frag: F.num(d.frag_total, 4) + ' TON' + (d.frag_comm ? ' + ' + F.num(d.frag_comm) + '%' : ''), tonRub: F.num(d.ton_rub, 2),
       days7: (() => { const a = d.days7 || [], mx = Math.max(1, ...a.map(x => x.rev)); return a.map(x => ({ label: x.today ? 'сегодня' : x.wd + ' ' + x.dm, sum: F.money0(x.rev) + ' ₽',
         w: (x.rev / mx * 100).toFixed(1), orders: x.orders + ' ' + F.plural(x.orders, 'заказ', 'заказа', 'заказов'), fg: x.today ? '#FFFFFF' : '#C9C3CC', lfg: x.today ? '#FFC46B' : '#9A949E', fw: x.today ? '700' : '600' })); })(),

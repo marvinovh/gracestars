@@ -1702,8 +1702,8 @@ async def admin_summary(request):
     sub_total = q1("SELECT COUNT(*) FROM sub_checks")[0] or 0
     sub_passed = q1("SELECT COUNT(*) FROM sub_checks WHERE status = 'passed'")[0] or 0
     price = await B.get_unit_price()
-    base = B.get_base_markup(); hour = B.markup_adjust_now(); surge = B.surge_adjust_now()
-    normal = max(1.0, base + hour + surge)
+    base = B.get_base_markup(); weekend = round(B.base_markup_now() - base, 2); hour = B.markup_adjust_now(); surge = B.surge_adjust_now()
+    normal = max(1.0, base + weekend + hour + surge)
     comp = B.comp_adjust_now(normal)
     cost_ton = B.get_star_cost_ton_db()
     ton_rub = (await B.get_rates())[0] or float(B._setting("last_ton_rub", 0) or 0)   # живой курс (кэш 30 с), сохраненный — запасной
@@ -1751,7 +1751,7 @@ async def admin_summary(request):
         profit_today=profit_today, profit_all=profit_all, users=users[0], balances=users[1], stars_total=sold_all[0], orders_total=sold_all[1],
         plus_active=(q1("SELECT COUNT(*) FROM plus_subs WHERE until > ?", (int(time.time()),)) or [0])[0], plus_all=B.plus_income()[1],
         hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2] + B.plus_income()[1], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
-        price=price, markup=B.get_markup_percent(), base=base, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
+        price=price, markup=B.get_markup_percent(), base=base, weekend=weekend, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * (B.ton_cost_rate() or ton_rub), frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, cost_rate=B.ton_cost_rate(), wallet=wallet, approx=approx, runway=run_days, rate=rate,
         bot_stars=await bot_star_balance(), stars_low=B.LOW_STARS_LIMIT,

@@ -113,7 +113,7 @@ class AdminHome extends Screen {
     const max = Math.max(1, ...vals), n = vals.length;
     const pts = vals.map((v, i) => [n > 1 ? i / (n - 1) * 350 : 0, 70 - Math.max(0, v) / max * 58]);
     const line = smoothPath(pts.length > 1 ? pts : [[0, 62], [350, 62]]);
-    const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.hour) + Math.abs(d.surge));
+    const tot = Math.max(0.0001, Math.abs(d.base) + Math.abs(d.weekend || 0) + Math.abs(d.hour) + Math.abs(d.surge));
     const prob = d.problems.length;
     const H = d.health || { items: [], errors: [], errors_24h: 0 }, hs = healthSummary(H.items);
     const runColor = d.runway == null ? '#9A949E' : d.runway < 3 ? '#FF8A84' : d.runway < 10 ? '#FFB340' : '#4CE06A';
@@ -143,7 +143,7 @@ class AdminHome extends Screen {
       subPct: Math.round(d.sub_pct) + '%', subN: F.int(d.sub_passed) + ' из ' + F.int(d.sub_total),
       price: F.num(d.price, 4), markup: F.num(d.markup),
       fb: (Math.abs(d.base) / tot * 100).toFixed(2), fh: (Math.abs(d.hour) / tot * 100).toFixed(2), fs: (Math.abs(d.surge) / tot * 100).toFixed(2),
-      chBase: 'база ' + F.num(d.base) + '%', chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge,
+      chBase: 'база ' + F.num(d.base) + '%', hasWeek: !!d.weekend, fw: (Math.abs(d.weekend || 0) / tot * 100).toFixed(2), chWeek: 'выходные ' + (d.weekend > 0 ? '+' : '') + F.num(d.weekend || 0), chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge,
       chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp), newbieText: 'Новичкам (0 заказов) всегда фиксированная ' + F.num(d.newbie) + '%',
       costRate: d.cost_rate ? F.num(d.cost_rate, 2) + ' ₽' : 'не указан (по рынку)', cost: F.num(d.cost, 4), frag: F.num(d.frag_total, 4) + ' TON' + (d.frag_comm ? ' + ' + F.num(d.frag_comm) + '%' : ''), tonRub: F.num(d.ton_rub, 2),
       wallet: F.num(d.wallet, 1), approx: F.int(d.approx), runway: d.runway == null ? 'нет продаж' : '~' + Math.round(d.runway) + ' ' + F.plural(Math.round(d.runway), 'день', 'дня', 'дней'),
@@ -821,6 +821,7 @@ const CFG_DEF = {
   VOL_BIG_MIN: { t: 'Крупный заказ: от скольки звёзд', step: 100, g: 'markup' },
   VOL_BIG_ADJ: { t: 'Крупный заказ: поправка к наценке', step: 0.5, g: 'markup' },
   PREMIUM_MARKUP: { t: 'Наценка на Telegram Premium', step: 0.5, g: 'markup' },
+  WEEKEND_ADD: { t: 'Надбавка к наценке в выходные (сб–вс, 0 — выкл)', step: 0.5, g: 'markup' },
   PRICE_BY_COST_RATE: { t: 'Цены клиентам по курсу закупки TON (выкл — по рыночному)', toggle: true, g: 'markup' },
   COMP_ADJ_ON: { t: 'Подстройка под конкурентов', toggle: true, g: 'comp' },
   COMP_UNDERCUT: { t: 'Быть дешевле самого дешёвого на', step: 0.01, g: 'comp' },

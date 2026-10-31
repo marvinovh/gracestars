@@ -1126,6 +1126,20 @@ def get_base_markup() -> float:
     res = db_query("SELECT value FROM settings WHERE key = 'markup_percent'", fetchone=True)
     return float(res[0]) if res and res[0] else 20.0
 
+WEEKEND_ADD = 7.0   # +п.п. к базовой наценке в субботу и воскресенье по мск (0 — выкл); владелец 31.10.2026
+
+def is_weekend_now() -> bool:
+    return datetime.datetime.now(MSK).weekday() >= 5
+
+def base_markup_now() -> float:
+    """базовая наценка, по которой считается цена прямо сейчас: в выходные — заданная админом + WEEKEND_ADD.
+    при низком балансе кошелька действует только защитная (без надбавки). get_base_markup() — значение из настроек, его не трогаем
+    (на нем держится сохранение/возврат наценки в режиме низкого баланса)"""
+    raw = get_base_markup()
+    if WEEKEND_ADD and is_weekend_now() and not get_low_balance_mode():
+        return raw + float(WEEKEND_ADD)
+    return raw
+
 def markup_adjust_now(user_id=None) -> int:
     if get_low_balance_mode():
         return 0  # при низком балансе кошелька действует фиксированная наценка
@@ -1240,7 +1254,7 @@ def get_markup_percent(user_id=None) -> float:
     для пользователей с 0 заказов — всегда фиксированная"""
     if has_fixed_markup(user_id):
         return newbie_markup() + newbie_test_extra()
-    normal = max(1.0, get_base_markup() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
+    normal = max(1.0, base_markup_now() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
     return max(1.0, normal + comp_adjust_now(normal))
 
 def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
@@ -1250,11 +1264,11 @@ def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
         if premium:
             return {"premium": True, "markup": float(PREMIUM_MARKUP), "ts": int(time.time())}
         cost = get_star_cost_ton_db() * price_rate_sync()
-        info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "low": get_low_balance_mode()}
+        info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "weekend": round(base_markup_now() - get_base_markup(), 2), "low": get_low_balance_mode()}
         if has_fixed_markup(user_id):
             info.update(newbie=True, newbie_markup=newbie_markup(), ab=newbie_test_extra(), markup=get_markup_percent(user_id))
             return info
-        normal = max(1.0, get_base_markup() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
+        normal = max(1.0, base_markup_now() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
         m = get_markup_percent(user_id)
         info.update(newbie=False, plus=is_plus(user_id), hour=markup_adjust_now(user_id), surge=surge_adjust_now(user_id), comp=comp_adjust_now(normal), vol=volume_adj(stars, user_id),
                     markup=round(max(1.0, m + volume_adj(stars, user_id)), 2))
@@ -1301,6 +1315,7 @@ def price_why(info_json, stars: int, price: float, disc_pct=None, disc_src=None,
             if info.get("ab"): lines.append(f"тест наценки новичков: {sg(info['ab'])} п.п.")
         else:
             lines.append(f"базовая наценка {pc(info.get('base', 0))}%")
+            if info.get("weekend"): lines.append(f"выходные: {sg(info['weekend'])} п.п.")
             if info.get("hour"): lines.append(f"время суток ({int(info.get('hour_msk', 0)):02d}:00 мск): {sg(info['hour'])} п.п.")
             if info.get("surge"): lines.append(f"всплеск спроса: {sg(info['surge'])} п.п.")
             if info.get("comp"): lines.append(f"подстройка под конкурентов: {sg(info['comp'])} п.п.")
@@ -3856,7 +3871,19 @@ def _deliver_guard(fn):
             _inflight["n"] -= 1
     return wrap
 
-async def wait_inflight(limit: float = 50.0):
+@dp.shutdown()
+async def _finish_running_updates():
+    """остановка: aiogram перестает брать апдейты, но уже начатые обработчики (ответ на /start, нажатие кнопки) — задачи,
+    которые при выходе процесса просто обрываются. telegram к этому моменту считает апдейт доставленным и повторно не пришлет —
+    человек видел, что его /start удалился, и не получал ничего. ждем их до 10 с (сессия бота еще открыта)"""
+    tasks = [t for t in getattr(dp, "_handle_update_tasks", ()) if not t.done()]
+    if tasks:
+        logging.warning(f"остановка: дожидаюсь ответов на {len(tasks)} апдейт(ов)")
+        _, left = await asyncio.wait(tasks, timeout=10)
+        if left:
+            logging.error(f"остановка: не дождался {len(left)} апдейт(ов)")
+
+async def wait_inflight(limit: float = 45.0):
     """вызывается при остановке: бот перестает брать новые оплаты и ждет текущие выдачи (иначе звезды уходят, а продажа не записывается)"""
     _stopping["on"] = True
     t0 = time.time()
@@ -4704,13 +4731,15 @@ async def cmd_start(message: types.Message, state: FSMContext):
     try: await message.delete()
     except Exception: pass
     # /start, присланные пока бот был выключен: каждому юзеру отвечаем один раз
-    if message.date.timestamp() < STARTUP_TS:
+    late = message.date.timestamp() < STARTUP_TS
+    if late:
         if message.from_user.id in caught_up_start and not (message.text or "").split()[1:]:
             return
         caught_up_start.add(message.from_user.id)
     await state.clear()
     args = message.text.split()
-    await maybe_auto_lite(message.from_user.id)
+    if not late:   # /start, присланный пока бот лежал, и повтор после старта — это «бот молчит», а не падение клиента: в упрощенный режим не переводим
+        await maybe_auto_lite(message.from_user.id)
     if len(args) > 1 and args[1].startswith("sl_"):   # вход клиента на сайт grace.eande.dev
         return await webapp_api.approve_site_login(message, args[1][3:])
     if len(args) > 1 and args[1] == "partner":   # «создать своего бота» из мини-аппа/сайта
@@ -8937,6 +8966,7 @@ CFG_FIELDS = {
     "RUNWAY_ALERT_DAYS": ("алерт, если запаса кошелька не больше", int, 1, 60, 1, "дн", "limits"),
     "LOW_WALLET_STARS": ("наценка 30%, если кошелька хватает меньше чем на", int, 50, 100000, 1, "⭐", "limits"),   # 5-е поле — множитель, не шаг (было 50: поле показывало 14 вместо 700)
     "PREMIUM_MARKUP": ("наценка на telegram premium", float, 0, 60, 1, "%", "markup"),
+    "WEEKEND_ADD": ("надбавка к наценке в выходные (сб–вс мск, 0 — выкл)", float, 0, 30, 1, "п.п.", "markup"),
     "VOL_SMALL_MAX": ("мелкий заказ: до скольки звезд", int, 50, 1000, 1, "⭐", "markup"),
     "VOL_SMALL_ADJ": ("мелкий заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
     "VOL_BIG_MIN": ("крупный заказ: от скольки звезд", int, 100, 100000, 1, "⭐", "markup"),
@@ -10602,7 +10632,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
         f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{profit_all:.2f} руб.</b> (сегодня: {profit_today:.2f} руб.)\n"
         f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> конверсия подписки: <b>{sub_conv_rate:.1f}% ({passed_sub_checks} из {total_sub_checks})</b>\n\n"
         f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> текущий курс продажи: <b>{current_price:.4f} руб. / 1 ⭐</b>\n"
-        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> текущая наценка: <b>{current_markup:g}%</b> (базовая {get_base_markup():g}%, по времени суток {markup_adjust_now():+d} п.п.{(', всплеск спроса +' + str(surge_adjust_now()) + ' п.п.') if surge_adjust_now() else ''}{(', по конкурентам ' + format(comp_adjust_now(max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())), '+g') + ' п.п.') if comp_adjust_now(max(1.0, get_base_markup() + markup_adjust_now() + surge_adjust_now())) else ''}); у пользователей с 0 заказов всегда фиксированная {NEWBIE_MARKUP:g}%\n"
+        f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> текущая наценка: <b>{current_markup:g}%</b> (базовая {get_base_markup():g}%{(', выходные +' + format(base_markup_now() - get_base_markup(), 'g') + ' п.п.') if base_markup_now() != get_base_markup() else ''}, по времени суток {markup_adjust_now():+d} п.п.{(', всплеск спроса +' + str(surge_adjust_now()) + ' п.п.') if surge_adjust_now() else ''}{(', по конкурентам ' + format(comp_adjust_now(max(1.0, base_markup_now() + markup_adjust_now() + surge_adjust_now())), '+g') + ' п.п.') if comp_adjust_now(max(1.0, base_markup_now() + markup_adjust_now() + surge_adjust_now())) else ''}); у пользователей с 0 заказов всегда фиксированная {NEWBIE_MARKUP:g}%\n"
         f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость 1 ⭐ (fragment): <b>{star_cost_rub:.4f} руб.</b>\n"
         f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> цена на fragment: <b>{fragment_price_text(base_ton, current_star_cost_ton, comm_pct)}</b>\n"
         f"<tg-emoji emoji-id='5323458882167676451'>🏳</tg-emoji> курс TON: <b>{ton_rub_rate:.2f} руб.</b>\n"
