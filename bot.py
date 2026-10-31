@@ -1782,6 +1782,10 @@ def record_gift_cost(user_id: int, stars: int, reason: str = "", ts: int | None 
     except Exception as e:
         logging.error(f"record_gift_cost: {e}")
 
+def gift_closed(err) -> bool:
+    """человек запретил принимать подарки (настройки приватности telegram) — повторять бессмысленно"""
+    return "USER_DISALLOWED_STARGIFTS" in str(err or "").upper()
+
 async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str = "") -> str:
     """подарок от бота пользователю. возвращает:
     'sent' — отправлен; 'queued' — звезд на балансе бота не хватает, подарок в pending_gifts
@@ -1809,6 +1813,11 @@ async def send_telegram_gift(user_id: int, gift_id: str, text: str, reason: str 
     except Exception as e:
         logging.error(f"send_telegram_gift {user_id}: {e}")
         err_text = f"{type(e).__name__}: {e}"
+    if gift_closed(err_text):
+        await log_to_group(
+            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> подарок пользователю <code>{user_id}</code>{why} не отправили: "
+            f"у человека закрыт приём подарков в настройках telegram. звёзды не списаны", TOPIC_GIFT)
+        return "failed"
     await log_to_group(
         f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> подарок пользователю <code>{user_id}</code>{why} не отправлен: "
         f"{html.escape(err_text[:200])}. баланс бота: {have if have is not None else 'не узнали'} ⭐",
@@ -1874,6 +1883,12 @@ async def flush_gift_queue():
             await log_to_group(f"<tg-emoji emoji-id='5323350541617637482'>💍</tg-emoji> отправлен подарок из очереди пользователю <code>{uid}</code>. в очереди осталось: {gift_queue_len()}", TOPIC_GIFT)
         else:
             attempts += 1
+            if gift_closed(err):   # приём подарков закрыт — больше не пробуем
+                db_query("UPDATE pending_gifts SET attempts = ?, last_err = ?, status = 'failed' WHERE id = ?", (attempts, str(err)[:200], rid), commit=True)
+                await log_to_group(
+                    f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> подарок из очереди пользователю <code>{uid}</code> не отправили: "
+                    f"у человека закрыт приём подарков в настройках telegram. звёзды не списаны, из очереди убран", TOPIC_GIFT)
+                continue
             status = "failed" if attempts >= GIFT_QUEUE_MAX_TRIES else "pending"
             db_query("UPDATE pending_gifts SET attempts = ?, last_err = ?, status = ? WHERE id = ?", (attempts, str(err)[:200], status, rid), commit=True)
             await log_to_group(
