@@ -984,7 +984,10 @@ def discount_min_of(src) -> int:
 
 def current_discount_info(user_id: int, amount: int | None = None):
     """(процент, источник) итоговой скидки: большая из личной и акции.
-    личная скидка с условием на объем действует только когда объем известен и он не меньше условия (в таблицах цен без объема ее не показываем)"""
+    личная скидка с условием на объем действует только когда объем известен и он не меньше условия (в таблицах цен без объема ее не показываем).
+    владельцу скидки не действуют — он и так покупает по себестоимости (иначе ниже нее)"""
+    if at_cost(user_id):
+        return 0, None
     ppct, psrc = personal_discount_info(user_id)
     mn = discount_min_of(psrc) if ppct else 0
     if mn and (amount is None or int(amount) < mn):
@@ -1182,6 +1185,13 @@ def newbie_test_extra() -> float:
         return 0.0
     return AB_NEWBIE_EXTRA
 
+OWNER_AT_COST = 1   # 1 — владельцы (ADMIN_IDS) покупают по себестоимости: без наценки, надбавок и скидок (владелец 31.10.2026)
+
+def at_cost(user_id) -> bool:
+    """владелец покупает по себестоимости (звезды и premium)"""
+    try: return bool(OWNER_AT_COST) and bool(user_id) and int(user_id) in ADMIN_IDS
+    except (TypeError, ValueError): return False
+
 def has_fixed_markup(user_id) -> bool:
     """у тех, кто еще ни разу не покупал (0 заказов), наценка всегда фиксированная — без поправок по времени и надбавок за спрос"""
     if not user_id:
@@ -1246,12 +1256,16 @@ def volume_adj(amount: int, user_id=None) -> float:
 
 def volume_factor(amount: int, user_id=None) -> float:
     """во сколько раз цена N звезд отличается от N × базовая цена 1 ⭐ (из таблицы/get_unit_price)"""
+    if at_cost(user_id):
+        return 1.0
     m = get_markup_percent(user_id)
     return (1 + max(1.0, m + volume_adj(amount, user_id)) / 100.0) / (1 + m / 100.0)
 
 def get_markup_percent(user_id=None) -> float:
     """фактическая наценка = базовая + поправка по времени суток + надбавка за всплеск спроса + подстройка под конкурентов.
-    для пользователей с 0 заказов — всегда фиксированная"""
+    для пользователей с 0 заказов — всегда фиксированная; владельцам — 0 (по себестоимости)"""
+    if at_cost(user_id):
+        return 0.0
     if has_fixed_markup(user_id):
         return newbie_markup() + newbie_test_extra()
     normal = max(1.0, base_markup_now() + markup_adjust_now(user_id) + surge_adjust_now(user_id))
@@ -1264,6 +1278,8 @@ def price_breakdown(user_id, stars: int, premium: bool = False) -> dict:
         if premium:
             return {"premium": True, "markup": float(PREMIUM_MARKUP), "ts": int(time.time())}
         cost = get_star_cost_ton_db() * price_rate_sync()
+        if at_cost(user_id):
+            return {"ts": int(time.time()), "cost": round(cost, 5), "at_cost": True, "markup": 0}
         info = {"ts": int(time.time()), "hour_msk": datetime.datetime.now(MSK).hour, "cost": round(cost, 5), "base": get_base_markup(), "weekend": round(base_markup_now() - get_base_markup(), 2), "low": get_low_balance_mode()}
         if has_fixed_markup(user_id):
             info.update(newbie=True, newbie_markup=newbie_markup(), ab=newbie_test_extra(), markup=get_markup_percent(user_id))
@@ -1307,6 +1323,8 @@ def price_why(info_json, stars: int, price: float, disc_pct=None, disc_src=None,
         lines.append(f"telegram premium: наценка {pc(info.get('markup', PREMIUM_MARKUP))}% к цене fragment, скидки и поправки не действуют")
     elif not info:
         lines.append("состав наценки для этого заказа не сохранялся (записывается с 13.10.2026)")
+    elif info.get("at_cost"):
+        lines.append("покупка владельца: по себестоимости, без наценки и скидок")
     else:
         if info.get("low"):
             lines.append("кошелек почти пуст: действовала защитная наценка")
@@ -2326,6 +2344,9 @@ _unit_price_cache = {"ts": 0.0, "val": 0.0, "fixed_val": 0.0}
 async def get_unit_price(user_id=None) -> float:
     """цена 1 звезды в рублях (та же формула, что при покупке), с кэшем на 8 секунд.
     для пользователей с 0 заказов — по фиксированной наценке"""
+    if at_cost(user_id):   # владелец — по себестоимости, мимо общего кэша
+        ton_rub = await price_rate_rub()
+        return get_star_cost_ton_db() * ton_rub if ton_rub > 0 else await get_dynamic_star_price()
     key = "fixed_val" if has_fixed_markup(user_id) else "val"
     if time.time() - _unit_price_cache["ts"] < 8 and _unit_price_cache[key] > 0:
         return _unit_price_cache[key]
@@ -5313,7 +5334,7 @@ def plus_info(user_id: int) -> dict:
 def plus_cashback(user_id: int, amount_rub: float):
     """кэшбэк % с покупки звезд на баланс; вызывается из update_user_stats (все выдачи звезд). в прибыли считается расходом (FREE_BALANCE_REASONS)"""
     try:
-        if PLUS_CASHBACK_PCT > 0 and amount_rub > 0 and is_plus(user_id):
+        if PLUS_CASHBACK_PCT > 0 and amount_rub > 0 and is_plus(user_id) and not at_cost(user_id):   # владелец берет по себестоимости — кэшбэк был бы в минус
             cb = round(amount_rub * PLUS_CASHBACK_PCT / 100.0, 2)
             if cb >= 0.01:
                 balance_change(user_id, cb, "cashback", f"grace plus {PLUS_CASHBACK_PCT:g}% с {amount_rub:.2f} ₽")
@@ -6384,7 +6405,7 @@ PREMIUM_NAMES = {3: "3 месяца", 6: "6 месяцев", 12: "12 месяц�
 def premium_ton(months: int) -> float:
     return float(_setting(f"premium_ton_{months}", 0) or 0)
 
-async def premium_price_rub(months: int):
+async def premium_price_rub(months: int, uid=None):
     """цена premium для клиента в рублях (целые, округление вверх); None — цена fragment еще неизвестна"""
     ton = premium_ton(months)
     if ton <= 0:
@@ -6394,7 +6415,8 @@ async def premium_price_rub(months: int):
     if ton <= 0 or ton_rub <= 0:
         return None
     fee = await get_network_fee_ton()
-    return float(math.ceil((ton + fee) * ton_rub * (1 + PREMIUM_MARKUP / 100.0) * pb_mult()))   # pb_mult — наценка партнерского бота (вне его — 1)
+    mk = 0.0 if at_cost(uid) else PREMIUM_MARKUP   # владелец — по себестоимости
+    return float(math.ceil((ton + fee) * ton_rub * (1 + mk / 100.0) * pb_mult()))   # pb_mult — наценка партнерского бота (вне его — 1)
 
 async def premium_eligible(username: str):
     """(можно ли подарить premium этому @username, причина). при сбое проверки не блокируем покупку"""
@@ -6669,7 +6691,7 @@ async def premium_menu(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.clear()
     track(callback.from_user.id, "premium_open")
-    prices = {m: await premium_price_rub(m) for m in PREMIUM_MONTHS}
+    prices = {m: await premium_price_rub(m, callback.from_user.id) for m in PREMIUM_MONTHS}
     if not all(prices.values()):
         return await render_screen(callback, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> цены на premium сейчас обновляются. попробуйте через минуту.", _back_kb(), anim=False)
     lines = "".join(f"• <b>{PREMIUM_NAMES[m]}</b> — {prices[m]:.0f} ₽\n" for m in PREMIUM_MONTHS)
@@ -6743,7 +6765,7 @@ async def premium_check_and_choose(event, state: FSMContext, recipient: str):
 async def premium_choose_payment(event, state: FSMContext, user_id: int):
     data = await state.get_data()
     months = data["prem_months"]
-    price = await premium_price_rub(months)
+    price = await premium_price_rub(months, user_id)
     if not price:
         return await render_screen(event, "<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> цена premium сейчас обновляется. попробуйте через минуту.", _back_kb("premium_menu"), anim=False)
     await state.update_data(prem_price=price, prem_use_balance=False)
@@ -8946,6 +8968,7 @@ async def admin_delivery(callback: types.CallbackQuery):
 # имя глобальной переменной: (название, тип, мин, макс, множитель ui→значение, единица, группа)
 CFG_FIELDS = {
     "NEWBIE_MARKUP": ("наценка новичков (0 заказов)", float, 1, 60, 1, "%", "markup"),
+    "OWNER_AT_COST": ("владельцы покупают по себестоимости (1 — да, 0 — как все)", int, 0, 1, 1, "", "markup"),
     "SURGE_MIN_ORDERS": ("всплеск спроса: заказов за окно", int, 2, 200, 1, "шт", "markup"),
     "SURGE_WINDOW": ("всплеск спроса: размер окна", int, 5, 240, 60, "мин", "markup"),
     "SURGE_HOLD": ("всплеск спроса: сколько держится надбавка", int, 10, 720, 60, "мин", "markup"),

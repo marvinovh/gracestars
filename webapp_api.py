@@ -507,7 +507,7 @@ async def avatar_handler(request):
 def pricing_params(uid: int) -> dict:
     """параметры для расчета цены N звезд на клиенте (как volume_factor в боте); сервер все равно пересчитывает при оплате"""
     m = B.get_markup_percent(uid)
-    fixed = B.has_fixed_markup(uid) or B.get_low_balance_mode()
+    fixed = B.has_fixed_markup(uid) or B.get_low_balance_mode() or B.at_cost(uid)   # владельцу поправки за объем не действуют
     return {"m": m, "vol": not fixed, "small_max": B.VOL_SMALL_MAX, "small_adj": B.VOL_SMALL_ADJ, "big_min": B.VOL_BIG_MIN, "big_adj": B.VOL_BIG_ADJ}
 
 async def stars_price(uid: int, amount: int):
@@ -591,7 +591,7 @@ async def _again_and_recents(uid: int, username):
             other = bool(recip) and str(recip).lower() != own
             to = str(recip).lstrip("@") if other else "self"
             if pm:
-                price = await B.premium_price_rub(pm)
+                price = await B.premium_price_rub(pm, uid)
                 if price:
                     again = {"kind": "premium", "months": pm, "to": to, "price": round(price, 2), "item": f"premium {pm} мес"}
             elif B.MIN_STARS <= (stars or 0) <= B.MAX_STARS:
@@ -636,7 +636,7 @@ async def shop(request):
         packs.append({"n": n, "price": round(price, 2), "disc": pd, "old": round(price / (1 - pd / 100.0), 2) if 0 < pd < 100 else None})
     prem = []
     for m in B.PREMIUM_MONTHS:
-        p = await B.premium_price_rub(m)
+        p = await B.premium_price_rub(m, uid)
         prem.append({"m": m, "price": p})
     fl = B.flash_best(uid)
     row = B.get_user(uid)
@@ -726,7 +726,7 @@ async def checkout(request):
             if "already" in low:
                 return err(f"у {recipient} уже есть активный Telegram Premium")
             return err(f"premium сейчас нельзя подключить на {recipient}")
-        price = await B.premium_price_rub(months)
+        price = await B.premium_price_rub(months, uid)
         if not price:
             return err("цена premium обновляется, попробуйте через минуту")
         B.track(uid, "premium_open", via=request.get("via", "miniapp"))
@@ -758,7 +758,7 @@ async def pay(request):
         months = int(data.get("months") or 0)
         if months not in B.PREMIUM_MONTHS:
             return err("неверный срок")
-        price = await B.premium_price_rub(months)
+        price = await B.premium_price_rub(months, uid)
         if not price:
             return err("цена premium обновляется, попробуйте через минуту")
         amount = months

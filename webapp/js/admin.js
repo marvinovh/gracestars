@@ -812,6 +812,7 @@ class AdminMarketing extends Screen {
 /* ---------------- настройки ---------------- */
 const CFG_DEF = {
   NEWBIE_MARKUP: { t: 'Наценка новичков (0 заказов)', step: 0.5, g: 'markup' },
+  OWNER_AT_COST: { t: 'Владельцы покупают по себестоимости', toggle: true, g: 'markup' },
   SURGE_MIN_ORDERS: { t: 'Всплеск: заказов за окно', step: 1, g: 'markup' },
   SURGE_WINDOW: { t: 'Всплеск: размер окна', step: 5, g: 'markup' },
   SURGE_HOLD: { t: 'Всплеск: сколько держится надбавка', step: 10, g: 'markup' },
