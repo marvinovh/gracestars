@@ -22,6 +22,7 @@ import bot, webapp_api as W
 W.B = bot
 bot.init_db()
 bot.cfg_apply_all()
+bot.RICH_BOT_TOKEN = ""   # рассылка радара в RICH VPN ходит в чужой бот — в тесте выключена
 bot.balance_log_start()
 bot._set_setting("fragment_direct", "0")   # в копии базы прямой путь выключаем: его переключение проверяется отдельно, с подменой
 

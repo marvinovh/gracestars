@@ -1621,7 +1621,9 @@ def start_source(args: list[str]) -> str:
         if a.startswith("ref_"): return "реферал"
         if a.startswith("promo_"): return "промокод " + a[6:]
         if a.startswith("src_"): return "реклама " + a[4:]
-        if a.startswith("buy_"): return "карточка inline"
+        if a.startswith("buy_"):   # buy_N_метка — ссылка из рекламы (buy_100_rv — радар подарков в RICH VPN)
+            tag = a[4:].partition("_")[2]
+            return ("реклама " + ("richvpn" if tag == RICH_SRC else tag)) if tag else "карточка inline"
     return "напрямую"
 
 def create_sub_check(user_id: int, stars: int, amount_rub: float, recipient: str, pay_type: str):
@@ -4825,9 +4827,9 @@ async def cmd_start(message: types.Message, state: FSMContext):
         promo_msg = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> " if okp else f"<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> ") + text + "\n\n"
     
     if len(args) > 1 and args[1].startswith("buy_"):
-        n = parse_int(args[1][4:], MIN_STARS, MAX_STARS)
+        n = parse_int(args[1][4:].partition("_")[0], MIN_STARS, MAX_STARS)
         if n and not await deny_if_paused(message):
-            track(message.from_user.id, "buy_open", "inline"); track(message.from_user.id, "amount", str(n))
+            track(message.from_user.id, "buy_open", "inline" if "_" not in args[1][4:] else args[1][4:].partition("_")[2]); track(message.from_user.id, "amount", str(n))
             await state.update_data(amount=n)
             return await ask_recipient(message, state)
     await show_home(message, promo_msg)
@@ -8426,14 +8428,14 @@ async def _gift_alert_text(g: dict) -> tuple[str, "InlineKeyboardMarkup"]:
     ])
     return text, kb
 
-async def send_gift_alerts(new_gifts: list) -> tuple[int, int]:
+async def send_gift_alerts(new_gifts: list, pngs: dict | None = None) -> tuple[int, int]:
     """рассылка ВСЕМ пользователям бота (кроме заблокированных нами); возвращает (отправлено, всего)"""
     rows = db_query("SELECT user_id FROM users WHERE COALESCE(blocked, 0) = 0", fetchall=True) or []
     ids = [r[0] for r in rows]
     sent = 0
     for g in new_gifts:
         text, kb = await _gift_alert_text(g)
-        png = await gift_image(g)
+        png = pngs.get(str(g["id"])) if pngs is not None else await gift_image(g)
         photo_id = None   # после первой отправки используем file_id — картинка заливается один раз
         async def one(uid):
             nonlocal photo_id
@@ -8453,6 +8455,108 @@ async def send_gift_alerts(new_gifts: list) -> tuple[int, int]:
             sent += sum(res)
             await asyncio.sleep(1)
     return sent, len(ids)
+
+# --- радар подарков в RICH VPN (бот bedolaga на этом же сервере): то же оповещение, но купить — в grace ---
+# список людей — из API RICH VPN (/users?status=active), шлём сами токеном бота RICH VPN:
+# у API рассылок bedolaga кнопки только встроенные (баланс, партнерка), ссылку на grace туда не поставить.
+RICH_BOT_TOKEN = os.getenv("RICH_BOT_TOKEN", "").strip()
+RICH_API_URL = os.getenv("RICH_API_URL", "https://hooks.richvpn.fun").rstrip("/")
+RICH_API_TOKEN = os.getenv("RICH_API_TOKEN", "").strip()
+RICH_SRC = "rv"   # метка источника в ссылке: ?start=buy_N_rv → «реклама rv» (из RICH VPN)
+_rich_bot = None
+
+def rich_on() -> bool:
+    return bool(RICH_BOT_TOKEN and RICH_API_TOKEN) and _setting("rich_gift_radar", "1") == "1"
+
+def rich_bot():
+    global _rich_bot
+    if _rich_bot is None:
+        _rich_bot = Bot(token=RICH_BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
+    return _rich_bot
+
+async def rich_user_ids() -> list[int]:
+    """telegram id активных пользователей RICH VPN (по страницам по 200)"""
+    ids, off = [], 0
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as sess:
+        while True:
+            async with sess.get(f"{RICH_API_URL}/users", params={"status": "active", "limit": 200, "offset": off},
+                                headers={"X-API-Key": RICH_API_TOKEN}) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"RICH VPN /users ответил {r.status}")
+                j = await r.json()
+            items = j.get("items") or []
+            ids += [int(u["telegram_id"]) for u in items if u.get("telegram_id")]
+            off += len(items)
+            if not items or off >= int(j.get("total") or 0):
+                break
+    return list(dict.fromkeys(ids))
+
+def _rich_gift_text(g: dict) -> tuple[str, "InlineKeyboardMarkup"]:
+    """тот же текст, что в grace, но обычные эмодзи (пак grace у бота RICH VPN не отрисуется) и «купить можно в grace»"""
+    price = int(g.get("star_count") or 0)
+    amt = gift_amount(price)
+    limit = ""
+    if g.get("total_count"):
+        limit = f"\nлимитированный: всего {g['total_count']}" + (f", осталось {g['remaining_count']}" if g.get("remaining_count") is not None else "")
+    note = f"\n(минимальная покупка в grace — {MIN_STARS} ⭐)" if price < MIN_STARS else ""
+    text = ("🎁 <b>вышел новый подарок в Telegram!</b>\n\n"
+            f"💰 цена: <b>{price} ⭐</b>{limit}{note}\n"
+            "новые подарки раскупают за минуты — успейте пополнить звезды.\n\n"
+            "⭐ купить звезды можно в нашем боте <b>grace</b>: дешевле, чем в Telegram, звезды приходят за секунды после оплаты.")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"купить {amt}⭐ в grace", url=f"https://t.me/{BOT_USERNAME}?start=buy_{amt}_{RICH_SRC}", style="success")],
+    ])
+    return text, kb
+
+async def send_gift_alerts_rich(new_gifts: list, pngs: dict) -> tuple[int, int, int]:
+    """рассылка пользователям RICH VPN; кто уже есть в grace, получил оповещение там — им не шлём.
+    возвращает (отправлено, получателей, пропущено как клиенты grace)"""
+    ids = await rich_user_ids()
+    ours = {r[0] for r in db_query("SELECT user_id FROM users", fetchall=True) or []}
+    to = [u for u in ids if u not in ours]
+    rb = rich_bot()
+    sent = 0
+    for g in new_gifts:
+        text, kb = _rich_gift_text(g)
+        png = pngs.get(str(g["id"]))
+        photo_id = None
+        async def one(uid):
+            nonlocal photo_id
+            for _ in range(2):
+                try:
+                    if png:
+                        m = await rb.send_photo(uid, photo_id or BufferedInputFile(png, filename="gift.png"), caption=text, reply_markup=kb)
+                        if not photo_id and m.photo:
+                            photo_id = m.photo[-1].file_id
+                    else:
+                        await rb.send_message(uid, text, reply_markup=kb)
+                    return True
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(min(e.retry_after, 30) + 1)
+                except Exception as e:
+                    logging.info(f"rich gift alert {uid}: {e}")
+                    return False
+            return False
+        if png and to:   # первая отправка заливает картинку — дальше file_id параллельно
+            sent += await one(to[0])
+            rest = to[1:]
+        else:
+            rest = to
+        for i in range(0, len(rest), 20):
+            res = await asyncio.gather(*(one(u) for u in rest[i:i + 20]))
+            sent += sum(res)
+            await asyncio.sleep(1)
+    return sent, len(to), len(ids) - len(to)
+
+async def _rich_radar(new: list, pngs: dict) -> str:
+    if not rich_on():
+        return ""
+    try:
+        s, t, skip = await send_gift_alerts_rich(new, pngs)
+        return f"\nв RICH VPN: оповещено {s} из {t} (ещё {skip} уже клиенты grace — им пришло тут)."
+    except Exception as e:
+        logging.error(f"rich gift radar: {e}")
+        return f"\nв RICH VPN не разослано: {html.escape(str(e))[:200]} @cakewatch"
 
 async def check_gift_upgrades(gifts: list):
     """апгрейд подарка в nft: telegram отдает upgrade_star_count у подарков, которые можно апгрейдить.
@@ -8493,9 +8597,10 @@ async def check_new_gifts():
     if not new:
         return
     _set_setting("known_gifts", json.dumps(sorted(known | set(ids))))
-    sent, total = await send_gift_alerts(new)
+    pngs = {str(g["id"]): await gift_image(g) for g in new}   # картинка рендерится один раз на оба бота
+    (sent, total), rich = await asyncio.gather(send_gift_alerts(new, pngs), _rich_radar(new, pngs))
     names = ", ".join(f"{g.get('star_count')} ⭐" for g in new)
-    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> вышло новых подарков: {len(new)} ({names}). оповещено {sent} из {total} подписанных.", TOPIC_MAIN)
+    await log_to_group(f"<tg-emoji emoji-id='5323617336396130060'>🎟</tg-emoji> <b>радар подарков:</b> вышло новых подарков: {len(new)} ({names}). оповещено {sent} из {total} подписанных.{rich}", TOPIC_MAIN)
 
 async def gift_radar_scheduler():
     while True:
