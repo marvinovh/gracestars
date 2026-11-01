@@ -2980,9 +2980,10 @@ async def direct_alive() -> tuple:
     """прямой путь жив: fragment.com отвечает (любой http-ответ, кроме 5xx — 403 у них на «голый» запрос это нормально) и toncenter отдаёт баланс кошелька"""
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as sess:
-            async with sess.get("https://fragment.com/", allow_redirects=False) as r:
+            # 01.11.2026: главная fragment.com/ отдавала 500 часами, а покупка (stars/buy + api) работала — проверяем ту же страницу, что выдача
+            async with sess.get("https://fragment.com/stars/buy", allow_redirects=False) as r:
                 if r.status >= 500:
-                    return False, f"fragment.com ответил {r.status}"
+                    return False, f"fragment.com/stars/buy ответил {r.status}"
     except Exception as e:
         return False, f"нет связи с fragment.com: {type(e).__name__}: {str(e)[:120]}"
     if WALLET_ADDRESS and await get_ton_balance_raw(WALLET_ADDRESS) is None:
