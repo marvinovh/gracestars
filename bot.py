@@ -768,6 +768,12 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_pledger_bot ON partner_ledger (bot_id, ts)")
     cursor.execute("CREATE TABLE IF NOT EXISTS partner_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, owner_id INTEGER, amount REAL, details TEXT, "
                    "status TEXT DEFAULT 'pending', created_at INTEGER, decided_at INTEGER, decided_by INTEGER)")
+    # рассылки владельцев партнерских ботов по своим людям (01.11.2026); кому отправлено — до отправки, чтобы после рестарта продолжить без повторов
+    cursor.execute("CREATE TABLE IF NOT EXISTS pb_broadcasts (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, owner_id INTEGER, msg_id INTEGER, kind TEXT, "
+                   "preview TEXT, total INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, "
+                   "status TEXT DEFAULT 'running', created_at INTEGER, done_at INTEGER)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_pbbc_bot ON pb_broadcasts (bot_id, created_at)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS pb_bcast_sent (bc_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (bc_id, user_id))")
     for col in ("pb_id INTEGER", "pb_cut REAL", "pb_credited INTEGER DEFAULT 0"):
         try: cursor.execute(f"ALTER TABLE orders ADD COLUMN {col}")
         except Exception: pass

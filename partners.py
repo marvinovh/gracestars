@@ -28,6 +28,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup as KM, InlineKeyboardButton as KB, WebAppInfo
 
 B = None                     # модуль бота, задается в setup()
@@ -36,6 +37,7 @@ PB_MIN_PAYOUT = 300          # минимальная сумма вывода, �
 PB_MAX_MARKUP = 25           # наценка партнера, % сверху нашей цены
 PB_DEFAULT_MARKUP = 5
 PB_MAX_PER_OWNER = 3         # ботов на одного человека
+PB_BCAST_GAP = 12 * 3600     # рассылка владельца партнерского бота — не чаще раза в 12 ч
 TOKEN_RX = re.compile(r"^\d{6,12}:[A-Za-z0-9_-]{30,50}$")
 
 router = Router()
@@ -51,6 +53,7 @@ class PbStates(StatesGroup):
     name = State()
     welcome = State()
     payout = State()
+    bcast = State()
 
 
 # ---------------------------------------------------------------- токены
@@ -121,6 +124,12 @@ async def start_all():
         await activate(bid)
         await asyncio.sleep(0.2)
     logging.info(f"partners: запущено ботов {len(B._pb_bots)}")
+    for bc_id, bid in B.db_query("SELECT id, bot_id FROM pb_broadcasts WHERE status = 'running'", fetchall=True) or []:
+        pbot = B._pb_bots.get(bid)
+        if pbot:   # бот перезапускался посреди рассылки — продолжаем с места остановки
+            asyncio.create_task(_run_bcast(pbot, bc_id))
+        else:
+            B.db_query("UPDATE pb_broadcasts SET status = 'stopped', done_at = ? WHERE id = ?", (int(time.time()), bc_id), commit=True)
 
 async def register(owner_id: int, token: str) -> tuple[bool, str]:
     """подключить бота партнера по токену из @BotFather"""
@@ -393,7 +402,7 @@ THEME_NAMES = {"classic": "оранжевая", "gold": "золото", "neon": 
 
 def _panel_kb(r: dict) -> KM:
     return KM(inline_keyboard=[
-        [KB(text="💸 вывести", callback_data="pb_payout")],
+        [KB(text="💸 вывести", callback_data="pb_payout"), KB(text="📢 рассылка", callback_data="pb_bcast")],
         [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
         [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
         [KB(text=f"🎨 цвет: {THEME_NAMES.get(r.get('theme'), 'оранжевая')}", callback_data="pb_theme"), KB(text="🖼 картинка в меню", callback_data="pb_set_photo")],
@@ -608,6 +617,164 @@ async def pb_payout_details(message: types.Message, state: FSMContext, bot: Bot)
         await B._main_bot.send_message(B.LOG_GROUP_ID, text, message_thread_id=B.TOPIC_MAIN, reply_markup=kb)
     except Exception as e:
         logging.error(f"partners: заявка на вывод не ушла в инфо: {e}")
+
+# ---------------------------------------------------------------- рассылка владельца по людям своего бота
+
+_bcast_busy: set = set()   # боты, у которых сейчас идет рассылка
+
+class _BcastLost(Exception):
+    pass
+
+def _bcast_ids(bid: int, owner: int) -> list:
+    """все, кто запускал этого бота (user_bots), кроме владельца и заблокированных в grace"""
+    ids = [u for (u,) in B.db_query("SELECT user_id FROM user_bots WHERE bot_id = ? ORDER BY first_at", (bid,), fetchall=True) or []]
+    return [u for u in ids if u != owner and u > 0 and B.block_reason(u) is None]
+
+def _bcast_kb(bid: int) -> KM:
+    return KM(inline_keyboard=[[KB(text="⭐ купить звёзды", web_app=WebAppInfo(url=app_url(bid)))]])
+
+def _bcast_wait(bid: int) -> int:
+    """сколько секунд до следующей разрешенной рассылки (0 — можно)"""
+    last = B.db_query("SELECT MAX(created_at) FROM pb_broadcasts WHERE bot_id = ?", (bid,), fetchone=True)[0]
+    return max(0, int(last + PB_BCAST_GAP - time.time())) if last else 0
+
+def _bcast_kind(m: types.Message) -> str:
+    for k in ("photo", "video", "animation", "document", "audio", "voice", "video_note", "sticker"):
+        if getattr(m, k, None):
+            return k
+    return "text"
+
+async def _bcast_check(callback, bot) -> int | None:
+    """можно ли начать рассылку: возвращает число получателей или None (причину уже показали)"""
+    if not _owner(callback, bot):
+        await callback.answer("только для владельца", show_alert=True)
+        return None
+    if bot.id in _bcast_busy:
+        await callback.answer("рассылка уже идёт — дождитесь отчёта", show_alert=True)
+        return None
+    w = _bcast_wait(bot.id)
+    if w:
+        await callback.answer(f"рассылка — не чаще раза в {PB_BCAST_GAP // 3600} ч. следующая через {B.left_text(time.time() + w)}", show_alert=True)
+        return None
+    n = len(_bcast_ids(bot.id, callback.from_user.id))
+    if not n:
+        await callback.answer("пока некому отправлять — бота ещё никто не запускал", show_alert=True)
+        return None
+    return n
+
+@router.callback_query(F.data == "pb_bcast")
+async def pb_bcast(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    n = await _bcast_check(callback, bot)
+    if n is None:
+        return
+    await state.set_state(PbStates.bcast)
+    await callback.message.answer(
+        f"пришлите сообщение для рассылки — текст, фото, видео или файл с подписью. получат <b>{n}</b> чел. — все, кто запускал бота.\n\n"
+        f"под сообщением будет кнопка «⭐ купить звёзды». сначала покажу, как оно выглядит, и спрошу подтверждение.\n"
+        f"рассылка — не чаще раза в {PB_BCAST_GAP // 3600} ч. не присылайте спам и чужую рекламу — за это бота заблокируют.",
+        reply_markup=KM(inline_keyboard=[[KB(text="отмена", callback_data="pb_panel")]]))
+    await callback.answer()
+
+@router.message(PbStates.bcast)
+async def pb_bcast_msg(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    if (message.text or "").startswith("/"):
+        await state.clear()
+        return await show_home(message, bot)
+    if message.poll or message.contact or message.location or message.dice:
+        return await message.answer("такое не разослать — пришлите текст, фото, видео или файл")
+    uid = message.from_user.id
+    n = len(_bcast_ids(bot.id, uid))
+    try:
+        await bot.copy_message(uid, uid, message.message_id, reply_markup=_bcast_kb(bot.id))
+    except Exception as e:
+        return await message.answer(f"не получилось подготовить сообщение: {html.escape(str(e)[:120])}")
+    await state.update_data(bc_mid=message.message_id, bc_kind=_bcast_kind(message),
+                            bc_prev=(message.text or message.caption or "")[:400])
+    await message.answer(f"👆 так его увидят <b>{n}</b> чел. отправляем?\nчтобы заменить — просто пришлите другое сообщение.",
+                         reply_markup=KM(inline_keyboard=[[KB(text=f"✅ отправить {n} чел.", callback_data="pb_bcast_go")],
+                                                          [KB(text="отмена", callback_data="pb_panel")]]))
+
+@router.callback_query(F.data == "pb_bcast_go")
+async def pb_bcast_go(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    d = await state.get_data()
+    if await state.get_state() != PbStates.bcast.state or not d.get("bc_mid"):
+        return await callback.answer("сообщение не найдено — начните заново из панели", show_alert=True)
+    if await _bcast_check(callback, bot) is None:
+        return
+    await state.clear()
+    uid = callback.from_user.id
+    ids = _bcast_ids(bot.id, uid)
+    bc_id = B.db_insert("INSERT INTO pb_broadcasts (bot_id, owner_id, msg_id, kind, preview, total, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)",
+                        (bot.id, uid, d["bc_mid"], d.get("bc_kind"), d.get("bc_prev"), len(ids), int(time.time())))
+    try:
+        await callback.message.edit_text(f"📢 рассылка пошла: {len(ids)} чел. пришлю отчёт, когда закончится.")
+    except Exception:
+        pass
+    await callback.answer()
+    r = _row(bot)
+    kind = {"text": "текст", "photo": "фото", "video": "видео", "animation": "гиф", "document": "файл"}.get(d.get("bc_kind"), d.get("bc_kind"))
+    await B.log_to_group(f"📢 <b>рассылка в партнерском боте</b> @{html.escape(r.get('username') or '')}\nвладелец: {uid}\nполучателей: {len(ids)} · {kind}\n\n"
+                         f"<blockquote>{html.escape(d.get('bc_prev') or '(без текста)')}</blockquote>", B.TOPIC_MAIN)
+    asyncio.create_task(_run_bcast(bot, bc_id))
+
+async def _run_bcast(bot: Bot, bc_id: int):
+    """рассылка копией сообщения владельца. кому отправлено — пишется до отправки (после рестарта не повторяем, возможен один пропуск)"""
+    row = B.db_query("SELECT bot_id, owner_id, msg_id, sent, blocked, failed FROM pb_broadcasts WHERE id = ?", (bc_id,), fetchone=True)
+    if not row or row[0] in _bcast_busy:
+        return
+    bid, owner, mid, sent, blocked, failed = row
+    _bcast_busy.add(bid)
+    kb = _bcast_kb(bid)
+    try:
+        done = {u for (u,) in B.db_query("SELECT user_id FROM pb_bcast_sent WHERE bc_id = ?", (bc_id,), fetchall=True) or []}
+        todo = [u for u in _bcast_ids(bid, owner) if u not in done]
+        for i, u in enumerate(todo):
+            B.db_query("INSERT OR IGNORE INTO pb_bcast_sent (bc_id, user_id) VALUES (?, ?)", (bc_id, u), commit=True)
+            for _ in range(3):
+                try:
+                    await bot.copy_message(u, owner, mid, reply_markup=kb)
+                    sent += 1
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(e.retry_after + 1)
+                    continue
+                except TelegramForbiddenError:
+                    blocked += 1
+                except TelegramBadRequest as e:
+                    if "message to copy not found" in str(e).lower():   # владелец удалил исходное сообщение — дальше смысла нет
+                        failed += len(todo) - i
+                        raise _BcastLost
+                    if "chat not found" in str(e).lower() or "deactivated" in str(e).lower():
+                        blocked += 1
+                    else:
+                        failed += 1
+                except Exception as e:
+                    failed += 1
+                    logging.warning(f"partners: рассылка {bc_id} → {u}: {e}")
+                break
+            if i % 25 == 24:
+                B.db_query("UPDATE pb_broadcasts SET sent = ?, blocked = ?, failed = ? WHERE id = ?", (sent, blocked, failed, bc_id), commit=True)
+            await asyncio.sleep(0.05)   # ~20 в секунду, ниже лимита telegram
+        status = "done"
+    except _BcastLost:
+        status = "lost"
+    except Exception as e:
+        logging.exception(f"partners: рассылка {bc_id} упала: {e}")
+        status = "error"
+    finally:
+        _bcast_busy.discard(bid)
+    B.db_query("UPDATE pb_broadcasts SET sent = ?, blocked = ?, failed = ?, status = ?, done_at = ? WHERE id = ?",
+               (sent, blocked, failed, status, int(time.time()), bc_id), commit=True)
+    note = {"lost": "\n\nисходное сообщение удалено — остальным не отправлено.", "error": "\n\nрассылка прервалась из-за ошибки."}.get(status, "")
+    try:
+        await bot.send_message(owner, f"📢 рассылка готова\n\nдоставлено: <b>{sent}</b>\nзаблокировали бота: {blocked}" + (f"\nошибки: {failed}" if failed else "") + note)
+    except Exception:
+        pass
+    un = (B.pb_row(bid) or {}).get("username") or ""
+    await B.log_to_group(f"📢 рассылка в @{html.escape(un)} закончилась: доставлено {sent}, заблокировали {blocked}, ошибки {failed}"
+                         + (f" ({status})" if status != "done" else ""), B.TOPIC_MAIN)
+
 
 @router.callback_query()
 async def pb_any_cb(callback: types.CallbackQuery, state: FSMContext, bot: Bot):

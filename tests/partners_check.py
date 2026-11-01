@@ -127,6 +127,33 @@ async def main():
     await partners.handle_update(PB, sec, sec, upd3); await asyncio.sleep(0.3)
     check("панель не владельцу — не показывается", not any("панель партнера" in (s[3] or "") for s in SENT))
 
+    print("=== рассылка владельца")
+    def cbu(i, uid, data):
+        return {"update_id": i, "callback_query": {"id": str(i), "from": {"id": uid, "is_bot": False, "first_name": "x"}, "chat_instance": "c", "data": data,
+                "message": {"message_id": 50 + i, "date": int(time.time()), "chat": {"id": uid, "type": "private"}, "text": "x"}}}
+    SENT.clear()
+    await partners.handle_update(PB, sec, sec, cbu(20, 777001, "pb_bcast")); await asyncio.sleep(0.3)
+    check("рассылка не владельцу — отказ", not any(s[1] == "SendMessage" and "пришлите сообщение для рассылки" in (s[3] or "") for s in SENT))
+    SENT.clear()
+    await partners.handle_update(PB, sec, sec, cbu(21, OWNER, "pb_bcast")); await asyncio.sleep(0.3)
+    check("рассылка: просим сообщение", any(s[0] == PB and s[2] == OWNER and "пришлите сообщение для рассылки" in (s[3] or "") for s in SENT), SENT[-2:])
+    SENT.clear()
+    m = {"update_id": 22, "message": {"message_id": 222, "date": int(time.time()), "chat": {"id": OWNER, "type": "private"},
+         "from": {"id": OWNER, "is_bot": False, "first_name": "own"}, "text": "скидки сегодня!"}}
+    await partners.handle_update(PB, sec, sec, m); await asyncio.sleep(0.3)
+    prev = [s for s in SENT if s[1] == "CopyMessage"]
+    check("превью владельцу с кнопкой мини-аппа", prev and prev[0][2] == OWNER and f"pb={PB}" in prev[0][4].inline_keyboard[0][0].web_app.url, SENT)
+    check("спрашиваем подтверждение", any("отправляем?" in (s[3] or "") for s in SENT))
+    SENT.clear()
+    await partners.handle_update(PB, sec, sec, cbu(23, OWNER, "pb_bcast_go")); await asyncio.sleep(1.0)
+    cp = [s for s in SENT if s[1] == "CopyMessage"]
+    check("разослано людям бота (не владельцу)", cp and all(s[2] != OWNER for s in cp) and any(s[2] == 777001 for s in cp), cp)
+    check("отчёт владельцу", any(s[2] == OWNER and "рассылка готова" in (s[3] or "") for s in SENT))
+    check("лог в инфо с текстом", any(s[0] == "log" and "скидки сегодня" in (s[3] or "") for s in SENT))
+    SENT.clear()
+    await partners.handle_update(PB, sec, sec, cbu(24, OWNER, "pb_bcast")); await asyncio.sleep(0.3)
+    check("вторая рассылка сразу — нельзя (раз в 12 ч)", any(s[1] == "AnswerCallbackQuery" and "не чаще" in (s[3] or "") for s in SENT), SENT)
+
     print("=== вход в мини-апп партнера")
     data = {"auth_date": str(int(time.time())), "user": json.dumps({"id": 777001, "first_name": "x"})}
     dcs = "\n".join(f"{k}={v}" for k, v in sorted(data.items()))
