@@ -1,0 +1,68 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+input::placeholder,textarea::placeholder{color:#6F6A73}input:focus,textarea:focus{outline:none;border-color:rgba(255,165,58,0.6)}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+</style>
+<div style="width: 100%; height: 100%; position: relative; overflow: hidden; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+<div style="position: absolute; left: -120px; top: -120px; width: 420px; height: 420px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.22), rgba(255,140,39,0) 68%)"></div>
+<div style="position: absolute; inset: 0; overflow-y: auto; padding: 16px 16px 120px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+
+<div style="display: flex; flex-direction: column; gap: 2px; padding: 8px 4px 0">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700">Партнёры</h1>
+<span style="font-size: 14px; color: #9A949E">{{headLine}}</span>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<template data-for="tiles" data-as="t"><div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0">
+<span style="font-size: 11px; font-weight: 700; color: #9A949E">{{t.label}}</span>
+<span style="font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: {{t.fg}}">{{t.value}}</span>
+<span style="font-size: 11px; color: #9A949E; line-height: 1.3">{{t.sub}}</span>
+</div></template>
+</div>
+
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 16px; font-weight: 700">Заявки на вывод</span><span style="font-size: 13px; font-weight: 700; color: {{payFg}}">{{payHead}}</span></div>
+<template data-for="pays" data-as="p"><div style="border-radius: 16px; background: {{p.bg}}; border: 0.5px solid {{p.border}}; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 14px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">#{{p.id}} · @{{p.bot}}</span><span style="font-size: 16px; font-weight: 800; color: #FFC46B; white-space: nowrap">{{p.amount}}</span></div>
+<span style="font-size: 12px; color: #9A949E; line-height: 1.4">{{p.who}} · {{p.when}}</span>
+<code data-raw style="font-size: 13px; color: #FFFFFF; background: #1D1A21; border-radius: 10px; padding: 7px 10px; word-break: break-all">{{p.details}}</code>
+<template data-if="p.canAct"><div style="display: flex; gap: 8px"><button type="button" onClick="{{p.ok}}" style="flex: 1; height: 42px; border-radius: 12px; border: 0; background: rgba(50,215,75,0.16); color: #4CE06A; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Выплачено</button><button type="button" onClick="{{p.no}}" style="flex: 1; height: 42px; border-radius: 12px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Отклонить</button></div></template>
+<template data-if="p.done"><span style="font-size: 12px; font-weight: 700; color: {{p.stFg}}">{{p.stText}}</span></template>
+</div></template>
+<template data-if="noPays"><div style="padding: 6px 2px; font-size: 14px; color: #9A949E">Заявок пока не было</div></template>
+</div>
+
+<div style="display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px">
+<template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="flex: none; height: 38px; padding: 0 14px; border-radius: 19px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">{{c.label}}</button></template>
+</div>
+<label style="height: 46px; border-radius: 23px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); display: flex; align-items: center; gap: 8px; padding: 0 16px; flex: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+<input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="@бот или владелец" aria-label="Поиск партнёрского бота" style="flex: 1; min-width: 0; height: 42px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 15px">
+</label>
+
+<template data-for="bots" data-as="b"><div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: center; gap: 10px">
+<span style="width: 40px; height: 40px; border-radius: 13px; background: {{b.bg}}; color: #FFFFFF; font-size: 17px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex: none">{{b.initial}}</span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="display: flex; align-items: center; gap: 6px; min-width: 0"><a href="{{b.link}}" target="_blank" rel="noopener" style="font-size: 16px; font-weight: 800; color: #FFFFFF; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{b.title}}</a><span style="flex: none; height: 20px; padding: 0 8px; border-radius: 10px; background: {{b.stBg}}; color: {{b.stFg}}; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center">{{b.status}}</span></span><span style="font-size: 12px; color: #9A949E; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{b.sub}}</span></span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<template data-for="b.cells" data-as="x"><div style="border-radius: 14px; background: #1D1A21; padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="font-size: 11px; font-weight: 700; color: #9A949E">{{x.k}}</span><span style="font-size: 15px; font-weight: 800; color: {{x.fg}}">{{x.v}}</span><span style="font-size: 11px; color: #9A949E; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{x.s}}</span></div></template>
+</div>
+<button type="button" onClick="{{b.open}}" style="height: 40px; border-radius: 12px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Владелец {{b.owner}}</button>
+</div></template>
+<template data-if="empty"><div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 28px 14px; text-align: center; font-size: 14px; color: #9A949E">Партнёрских ботов нет</div></template>
+
+<div style="border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 12px; font-weight: 700; color: #9A949E">оборот по дням</span><span style="font-size: 13px; font-weight: 800; color: #FFC46B">{{daysSum}}</span></div>
+<template data-for="days" data-as="x"><div style="display: flex; flex-direction: column; gap: 5px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-weight: {{x.fw}}; color: {{x.fg}}">{{x.label}}</span><span style="font-weight: 700; color: {{x.lfg}}">{{x.sum}}</span></div>
+<div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{x.w}}%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div>
+</div></template>
+</div>
+
+</div>
+<nav aria-label="Разделы админки" style="display: none"></nav>
+</div>

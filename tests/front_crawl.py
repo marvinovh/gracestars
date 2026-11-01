@@ -79,12 +79,13 @@ async def main():
         clients = await api_get(page, "/admin/clients")
         oid = next((r["id"] for r in orders.get("rows", []) if isinstance(r["id"], int)), None)   # карточка заказа открывается только у обычных заказов (оплаты grace plus — «P…»)
         uid = clients["rows"][0]["id"] if clients.get("rows") else None
-        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Plus"):
+        for n in ("admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Partners"):
             await visit(page, w, n, wait=2000)
+        await visit(page, w, "admin/Clients", {"f": "plus"}, need="подписчиков сейчас")
         tks = await api_get(page, "/admin/tickets")
         if tks.get("rows"): await visit(page, w, "admin/Ticket", {"id": tks["rows"][0]["id"]})
         print("=== мини-апп: повторное открытие (из кэша)")
-        for n in ("Main", "Profile", "Referrals", "Roulette", "Plus", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Plus"):
+        for n in ("Main", "Profile", "Referrals", "Roulette", "Plus", "admin/Home", "admin/Orders", "admin/Clients", "admin/Funnel", "admin/Delivery", "admin/Marketing", "admin/Settings", "admin/Support", "admin/Competitors", "admin/Audit", "admin/Partners"):
             await visit(page, w, n, wait=700)
         if oid: await visit(page, w, "admin/Order", {"id": oid})
         if uid:
@@ -105,11 +106,12 @@ async def main():
         page = await ctx.new_page(); w = Watch(page)
         await page.route("**/api/**", guard)
         await page.goto(BASE); await page.evaluate("t => localStorage.setItem('grace_session', t)", token); await page.goto(BASE); await page.wait_for_timeout(3500)
-        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit", "desk/Plus")
+        DESK = ("desk/Dashboard", "desk/Orders", "desk/Clients", "desk/Marketing", "desk/Settings", "desk/Competitors", "desk/Support", "desk/Audit", "desk/Partners")
         for n in DESK:
             await visit(page, w, n, wait=2200)
+        await visit(page, w, "desk/Clients", {"f": "plus"}, wait=2200, need="подписчиков сейчас")
         print("=== десктоп: у каждой страницы свой адрес")
-        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/payments", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit", "desk/Plus": "/plus"}
+        PATHS = {"desk/Dashboard": "/dashboard", "desk/Orders": "/payments", "desk/Clients": "/clients", "desk/Marketing": "/marketing", "desk/Settings": "/settings", "desk/Competitors": "/competitors", "desk/Support": "/support", "desk/Audit": "/audit", "desk/Partners": "/partners"}
         errs = []
         for n, pth in PATHS.items():
             await page.evaluate("n => App.go(n, {})", n); await page.wait_for_timeout(500)
@@ -119,6 +121,10 @@ async def main():
         await page.go_back(); await page.wait_for_timeout(1500)
         got = await page.evaluate("() => [location.pathname, App.curName]")
         if got != ["/audit", "desk/Audit"]: errs.append(f"«назад»: {got}")
+        # grace plus теперь фильтр в клиентах: старый адрес /plus открывает клиентов с этим фильтром
+        await page.goto(BASE + "plus"); await page.wait_for_timeout(3000)
+        got = await page.evaluate("() => [App.curName, App.cur && App.cur.state.f, location.pathname]")
+        if got != ["desk/Clients", "plus", "/clients"]: errs.append(f"старый адрес /plus: {got}")
         # прямой заход по адресу и обновление страницы
         await page.goto(BASE + "payments"); await page.wait_for_timeout(3000)
         got = await page.evaluate("() => [location.pathname, App.curName]")

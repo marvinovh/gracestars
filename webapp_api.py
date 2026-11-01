@@ -1886,12 +1886,8 @@ async def admin_hours_suggest(request):
 
 PLUS_FILTERS = ("active", "auto", "manual", "ended", "all")
 
-async def admin_plus(request):
-    """grace plus для админа: сводка (сколько подписчиков, сколько платят, регулярный доход, оттоки, кэшбэк) и список подписчиков с поиском, фильтром и страницами"""
-    f = request.query.get("f", "active")
-    f = f if f in PLUS_FILTERS else "active"
-    qtext = (request.query.get("q") or "").strip().lower().lstrip("@")
-    page, per = _page_args(request)
+def plus_stats():
+    """сводка grace plus (подписчики, доход, оттоки, кэшбэк) + сырой список подписок и оплат — для фильтра «Grace Plus» в клиентах"""
     now = int(time.time())
     day = 86400
     subs = qa("SELECT s.user_id, u.username, s.until, s.auto, s.pm_id, s.card, s.price, s.started_at, s.renewals, s.fails, s.cancelled_at FROM plus_subs s LEFT JOIN users u ON u.user_id = s.user_id")
@@ -1933,6 +1929,17 @@ async def admin_plus(request):
         "cashback_all": round(cb_all, 2), "cashback_30": round(cb30, 2), "buy30_n": buy30[0], "buy30_sum": round(buy30[1], 2),
         "avg_paid": round(sum_all / len(subs), 2) if subs else 0,
         "ref_first": B.PLUS_REF_FIRST_PCT, "ref_next": B.PLUS_REF_NEXT_PCT, "cashback_pct": B.PLUS_CASHBACK_PCT, "days14": days14}
+    return stats, subs, paid
+
+async def admin_plus(request):
+    """grace plus для админа (старый экран; теперь это фильтр «Grace Plus» в клиентах): сводка и список подписчиков"""
+    f = request.query.get("f", "active")
+    f = f if f in PLUS_FILTERS else "active"
+    qtext = (request.query.get("q") or "").strip().lower().lstrip("@")
+    page, per = _page_args(request)
+    now = int(time.time())
+    day = 86400
+    stats, subs, paid = plus_stats()
     def row(r):
         uid, un, until, auto, pm, card, price, started, renewals, fails, cancelled = r
         pn, ps = paid.get(uid, (0, 0))
@@ -1952,6 +1959,20 @@ async def admin_plus(request):
     found = len(rows)
     pages = max(1, -(-found // per)); page = min(page, pages)
     return ok(stats=stats, rows=rows[(page - 1) * per: page * per], found=found, page=page, pages=pages, per=per, counts=counts, f=f)
+
+async def admin_partners(request):
+    """партнерские боты для админки: итоги, боты с аналитикой, заявки на вывод"""
+    return ok(**partners.overview())
+
+async def admin_partner_payout(request):
+    """решение по заявке партнера на вывод: {id, approve}"""
+    b = await body(request)
+    try:
+        pid = int(b.get("id"))
+    except (TypeError, ValueError):
+        return err("нет заявки")
+    e = await partners.decide_payout(pid, bool(b.get("approve")), uid_of(request), src="админка")
+    return err(e) if e else ok(done=True)
 
 async def admin_funnel_toggle(request):
     on = B._setting("funnel_nudges", "1") == "1"
@@ -2423,6 +2444,15 @@ async def admin_clients(request):
     else:
         rows = qa("SELECT user_id, username, balance, orders_count, stars_bought, total_spent, COALESCE(source, ''), created_at, COALESCE(blocked, 0) FROM users")
         pown = partners.owners() if f == "partners" else set()
+        psub = {}
+        if f == "plus":   # фильтр «Grace Plus»: только действующие подписчики + сводка по подпискам сверху
+            st_, subs_, paid_ = plus_stats()
+            nw = time.time()
+            psub = {r[0]: {"until": r[2] or 0, "auto": bool(r[3] and r[4]), "card": r[5] or "", "days_left": round(((r[2] or 0) - nw) / 86400, 1),
+                           "renewals": r[8] or 0, "paid_n": paid_.get(r[0], (0, 0))[0], "paid_sum": round(paid_.get(r[0], (0, 0))[1], 2)}
+                    for r in subs_ if (r[2] or 0) > nw}
+            if B.can(uid_of(request), "stats"):
+                extra["plus"] = st_
         out = []
         for uid, un, bal, oc, sb, spent, src, created, blocked in rows:
             name = uname_of(un, uid)
@@ -2434,10 +2464,13 @@ async def admin_clients(request):
                 continue
             if f == "partners" and uid not in pown:
                 continue
+            if f == "plus" and uid not in psub:
+                continue
             if qtext and qtext not in (name + str(uid)).lower():
                 continue
             out.append({"id": uid, "name": name, "bal": bal or 0, "orders": oc or 0, "stars": sb or 0, "spent": spent or 0, "src": src or "не определен",
-                        "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid), "role": B.role_of(uid)})
+                        "since": created or 0, "susp": uid in susp_ids, "blocked": bool(blocked), "av": avatar_url(uid), "role": B.role_of(uid),
+                        **({"plus": psub[uid]} if uid in psub else {})})
         if sort == "new":
             out.sort(key=lambda r: (r["since"], r["id"]), reverse=True)
         else:
@@ -3351,12 +3384,12 @@ def make_app() -> web.Application:
     r = app.router
     r.add_post("/yk-hook", yk_hook)   # уведомления юkassa (зеркало из nginx хука RICH VPN)
     r.add_get("/", index)
-    for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
+    for _p in ("dashboard", "payments", "orders", "plus", "partners", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):   # адреса страниц десктопа (main.js DESK_PATH)
         r.add_get("/" + _p, index)
     # админка на сайте: grace.eande.dev/admin и /admin/<страница> (на сайте всё, кроме «/» и «/s/…», идет сюда)
     r.add_get("/admin", index)
     r.add_get("/admin/", index)
-    for _p in ("dashboard", "payments", "orders", "plus", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):
+    for _p in ("dashboard", "payments", "orders", "plus", "partners", "clients", "marketing", "settings", "support", "competitors", "audit", "login"):
         r.add_get("/admin/" + _p, index)
     r.add_post("/api/weblogin", weblogin_start)
     r.add_get("/api/weblogin/{nonce}", weblogin_poll)
@@ -3413,6 +3446,8 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/events_plan", A(admin_events_plan, "marketing"))
     r.add_post("/api/admin/events_plan", A(admin_events_action, "marketing", "календарь событий"))
     r.add_get("/api/admin/plus", A(admin_plus, "stats", "просмотр grace plus"))
+    r.add_get("/api/admin/partners", A(admin_partners, "stats", "просмотр партнёров"))
+    r.add_post("/api/admin/partners/payout", A(admin_partner_payout, "danger", "выплата партнёру"))
     r.add_get("/api/admin/funnel", A(admin_funnel, "stats"))
     r.add_get("/api/admin/heatmap", A(admin_heatmap, "stats"))
     r.add_get("/api/admin/hours_suggest", A(admin_hours_suggest, "settings"))

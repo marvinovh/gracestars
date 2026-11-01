@@ -1,0 +1,99 @@
+<style>
+
+a{color:#FFA53A}a:hover{color:#FFC46B}
+.nv:hover{background:rgba(255,255,255,0.05);color:#FFFFFF}
+.tr:hover{background:rgba(255,255,255,0.03)}
+input::placeholder,textarea::placeholder{color:#6F6A73}input:focus,textarea:focus{outline:none;border-color:rgba(255,165,58,0.6)}
+button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2px}
+@keyframes sh{0%{transform:translateX(-150%) skewX(-20deg)}55%,100%{transform:translateX(700%) skewX(-20deg)}}
+@keyframes pl{0%,100%{opacity:.45}50%{opacity:1}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.sh{animation:sh 4.5s ease-in-out infinite}
+.pl{animation:pl 1.6s ease-in-out infinite}
+.grow{transform-origin:left center;animation:grow .9s cubic-bezier(.2,.9,.3,1) both}
+@media (prefers-reduced-motion:reduce){.sh,.pl,.grow{animation:none}}
+</style>
+<div style="min-height: 100vh; display: flex; flex-wrap: wrap; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true"><defs><linearGradient id="gsg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF8C27"/><stop offset="1" stop-color="#FCB825"/></linearGradient></defs></svg>
+
+<aside style="flex: 1 1 248px; max-width: 100%; box-sizing: border-box; padding: 20px 16px; border-right: 0.5px solid rgba(255,255,255,0.06); background: #0C0B0E; display: flex; flex-direction: column; gap: 22px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 4px">
+<span style="width: 38px; height: 36px; border-radius: 11px; overflow: hidden; flex: none; box-shadow: 0 6px 18px rgba(255,140,39,0.45)"><img src="/assets/logo.png" alt="Grace" style="width: 100%; height: 100%; object-fit: contain"></span>
+<span style="display: flex; flex-direction: column; line-height: 1.15"><span style="font-size: 16px; font-weight: 700">Grace Stars</span><span style="font-size: 12px; color: #FFA53A; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em">админ-панель</span></span>
+</div>
+<nav aria-label="Разделы админки" style="display: flex; flex-direction: column; gap: 4px">
+<a class="nv" href="Dashboard.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="12" width="4" height="8" rx="1.2"/><rect x="10" y="7" width="4" height="13" rx="1.2"/><rect x="16" y="4" width="4" height="16" rx="1.2"/></svg>Сводка</a>
+<a class="nv" href="Orders.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Оплаты<template data-if="sbHasProb"><span style="margin-left: auto; min-width: 22px; height: 22px; padding: 0 7px; box-sizing: border-box; border-radius: 11px; background: rgba(255,105,97,0.2); color: #FF8A84; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{sbProb}}</span></template></a>
+<a class="nv" href="Clients.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c1-3.2 3.5-5 6.5-5s5.5 1.8 6.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M17 14.5c2.3 0 4 1.4 4.6 4"/></svg>Клиенты</a>
+<a class="nv" href="Marketing.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l7 4V6L7 10z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>Маркетинг</a>
+<a class="nv" href="Settings.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Настройки</a>
+<a class="nv" href="Competitors.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15l4-5 3 3 5-7"/></svg>Конкуренты</a>
+<a class="nv" href="Support.dc.html" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; color: #C9C3CC; text-decoration: none; font-size: 15px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>Поддержка</a>
+<a href="Partners.dc.html" aria-current="page" style="height: 44px; border-radius: 14px; padding: 0 12px; display: flex; align-items: center; gap: 12px; background: linear-gradient(135deg, rgba(255,140,39,0.22), rgba(252,184,37,0.08)); box-shadow: inset 0 0 0 0.5px rgba(255,190,110,0.4); color: #FFC46B; text-decoration: none; font-size: 15px; font-weight: 700"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13v1M15 13v1M9.5 17h5"/></svg>Партнёры</a>
+</nav>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<span style="display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: {{sbSalesFg}}"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: {{sbSalesDot}}"></span>{{sbSalesText}}</span>
+<span style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Кошелёк</span><span style="font-weight: 700">{{sbWallet}} TON</span></span>
+<span style="height: 5px; border-radius: 3px; background: #221F26; overflow: hidden"><span style="display: block; width: {{sbWalletPct}}; transition: width .6s; height: 100%; background: linear-gradient(90deg, #FF8C27, #FCB825)"></span></span>
+<span style="font-size: 12px; color: {{sbRunColor}}; display: flex; justify-content: space-between; gap: 8px"><span>{{sbRunway}}</span><span style="font-weight: 700; color: #fff">{{sbApprox}}</span></span>
+</div>
+<div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<span style="display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; color: {{sbGiftFg}}"><span class="pl" style="width: 7px; height: 7px; border-radius: 4px; background: {{sbGiftDot}}"></span>{{sbGiftStatus}}</span>
+<span style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #9A949E">Звёзды для подарков</span><span style="font-weight: 700">{{sbStars}} ★</span></span>
+<span style="height: 5px; border-radius: 3px; background: #221F26; overflow: hidden"><span style="display: block; width: {{sbStarsPct}}; transition: width .6s; height: 100%; background: linear-gradient(90deg, #FF8C27, #FCB825)"></span></span>
+<span style="font-size: 12px; color: {{sbGiftFg}}">{{sbGiftSub}}</span>
+</div>
+</aside>
+<main style="flex: 999 1 560px; min-width: 0; position: relative; overflow: hidden; padding: 28px 32px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+<div style="position: absolute; right: -160px; top: -220px; width: 560px; height: 560px; border-radius: 50%; background: radial-gradient(circle, rgba(255,140,39,0.13), rgba(255,140,39,0) 68%); pointer-events: none"></div>
+
+<div style="position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap"><div style="display: flex; flex-direction: column; gap: 2px"><h1 style="margin: 0; font-size: 30px; font-weight: 700">Партнёры</h1><span style="font-size: 14px; color: #9A949E">{{headLine}}</span></div></div>
+
+<div style="position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px">
+<template data-for="tiles" data-as="t"><div style="border-radius: 20px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; font-weight: 700; color: #9A949E">{{t.label}}</span>
+<span style="font-size: 26px; font-weight: 800; letter-spacing: -0.02em; color: {{t.fg}}">{{t.value}}</span>
+<span style="font-size: 12px; color: #9A949E; line-height: 1.35">{{t.sub}}</span>
+</div></template>
+</div>
+
+<div style="position: relative; display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap">
+<section style="flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
+<label style="flex: 1 1 240px; max-width: 360px; height: 44px; border-radius: 22px; background: #141217; border: 0.5px solid rgba(255,255,255,0.08); display: flex; align-items: center; gap: 8px; padding: 0 16px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A949E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="@бот или владелец" aria-label="Поиск партнёрского бота" style="flex: 1; min-width: 0; height: 40px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 15px"></label>
+<template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="height: 40px; padding: 0 14px; border-radius: 20px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">{{c.label}}</button></template>
+</div>
+<template data-for="bots" data-as="b"><div style="border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<span style="width: 42px; height: 42px; border-radius: 14px; background: {{b.bg}}; color: #FFFFFF; font-size: 18px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex: none">{{b.initial}}</span>
+<span style="flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><a href="{{b.link}}" target="_blank" rel="noopener" style="font-size: 17px; font-weight: 800; color: #FFFFFF; text-decoration: none">{{b.title}}</a><span style="height: 22px; padding: 0 9px; border-radius: 11px; background: {{b.stBg}}; color: {{b.stFg}}; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center">{{b.status}}</span></span><span style="font-size: 13px; color: #9A949E">{{b.sub}}</span></span>
+<button type="button" onClick="{{b.open}}" style="height: 36px; padding: 0 14px; border-radius: 18px; border: 0; background: #221F26; color: #FFFFFF; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap">Владелец {{b.owner}}</button>
+</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px">
+<template data-for="b.cells" data-as="x"><div style="border-radius: 14px; background: #1D1A21; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="font-size: 11px; font-weight: 700; color: #9A949E">{{x.k}}</span><span style="font-size: 16px; font-weight: 800; color: {{x.fg}}">{{x.v}}</span><span style="font-size: 11px; color: #9A949E">{{x.s}}</span></div></template>
+</div>
+</div></template>
+<template data-if="empty"><div style="border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 32px 18px; text-align: center; font-size: 14px; color: #9A949E">Партнёрских ботов нет</div></template>
+</section>
+<div style="flex: 1 1 300px; min-width: 280px; display: flex; flex-direction: column; gap: 18px">
+<section style="border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 18px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">Заявки на вывод</h2><span style="font-size: 13px; font-weight: 700; color: {{payFg}}">{{payHead}}</span></div>
+<template data-for="pays" data-as="p"><div style="border-radius: 16px; background: {{p.bg}}; border: 0.5px solid {{p.border}}; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><span style="font-size: 14px; font-weight: 700">#{{p.id}} · @{{p.bot}}</span><span style="font-size: 16px; font-weight: 800; color: #FFC46B; white-space: nowrap">{{p.amount}}</span></div>
+<span style="font-size: 12px; color: #9A949E; line-height: 1.4">{{p.who}} · {{p.when}}</span>
+<code data-raw style="font-size: 13px; color: #FFFFFF; background: #1D1A21; border-radius: 10px; padding: 7px 10px; word-break: break-all">{{p.details}}</code>
+<template data-if="p.canAct"><div style="display: flex; gap: 8px"><button type="button" onClick="{{p.ok}}" style="flex: 1; height: 40px; border-radius: 12px; border: 0; background: rgba(50,215,75,0.16); color: #4CE06A; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Выплачено</button><button type="button" onClick="{{p.no}}" style="flex: 1; height: 40px; border-radius: 12px; border: 0; background: #221F26; color: #C9C3CC; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">Отклонить</button></div></template>
+<template data-if="p.done"><span style="font-size: 12px; font-weight: 700; color: {{p.stFg}}">{{p.stText}}</span></template>
+</div></template>
+<template data-if="noPays"><div style="padding: 14px 4px; font-size: 14px; color: #9A949E">Заявок пока не было</div></template>
+</section>
+<section style="border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 18px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px"><h2 style="margin: 0; font-size: 18px; font-weight: 700">Оборот по дням</h2><span style="font-size: 13px; font-weight: 700; color: #FFC46B">{{daysSum}}</span></div>
+<template data-for="days" data-as="x"><div style="display: flex; flex-direction: column; gap: 5px"><div style="display: flex; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-weight: {{x.fw}}; color: {{x.fg}}">{{x.label}}</span><span style="font-weight: 700; color: {{x.lfg}}">{{x.sum}}</span></div><div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{x.w}}%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div></div></template>
+</section>
+</div>
+</div>
+</main>
+
+</div>

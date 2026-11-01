@@ -293,7 +293,7 @@ class AdminOrder extends Screen {
 }
 
 class AdminClients extends Screen {
-  constructor(p) { super(p); this.state = { f: 'all', q: '', sort: 'new', page: 1 }; }
+  constructor(p) { super(p); this.state = { f: p.f || 'all', q: '', sort: p.f && p.f !== 'all' ? 'spent' : 'new', page: 1 }; }
   url(st) { st = st || this.state; return '/admin/clients?f=' + st.f + '&sort=' + st.sort + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
   async load() { this.d = await api(this.url()); }
   async go(patch) {
@@ -311,8 +311,10 @@ class AdminClients extends Screen {
   }
   renderVals() {
     const self = this, st = this.state, d = this.d, isRefs = st.f === 'refs';
-    const F_ = [['all', 'Все'], ['top', 'Топ'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
+    const F_ = [['all', 'Все'], ['top', 'Топ'], ['plus', 'Grace Plus'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
+    const ps = st.f === 'plus' && d.plus;
     return Object.assign({
+      hasPlus: !!ps, plusTiles: ps ? plusTiles(ps) : [], plusDays: ps ? plusDays(ps) : [], plusDaysSum: ps ? F.money0(ps.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.' : '',
       totalText: F.int(d.total) + ' всего' + (String(st.q).trim() || st.f !== 'all' ? ' · найдено ' + F.int(d.found) : ''),
       chips: F_.map(([k, l]) => {
         const on = k === st.f, red = k === 'susp';
@@ -324,6 +326,8 @@ class AdminClients extends Screen {
       users: d.rows.map(u => isRefs
         ? { name: u.name, initial: F.initial(u.name), orders: u.refs + ' ' + F.plural(u.refs, 'приглашённый', 'приглашённых', 'приглашённых') + ' · купили ' + u.buyers, sinceText: '', spent: '+' + F.money0(u.earned),
             stars: 'оборот ' + F.money0(u.rev) + ' ₽', photo: u.av, bg: avatarBg(u.id), href: 'User.dc.html?id=' + u.id }
+        : u.plus ? { name: u.name, initial: F.initial(u.name), orders: 'plus до ' + F.dm(u.plus.until) + ' · ' + (u.plus.days_left < 1 ? 'меньше дня' : F.int(u.plus.days_left) + ' дн.'),
+            sinceText: ' · ' + (u.plus.auto ? 'автопродление' : 'без автопродления'), spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: avatarBg(u.id), href: 'User.dc.html?id=' + u.id }
         : { name: u.name, initial: F.initial(u.name), orders: u.orders + ' ' + F.plural(u.orders, 'заказ', 'заказа', 'заказов'),
             sinceText: ' · с ' + (u.since ? MONTHS[F.msk(u.since).getUTCMonth()] : '—'), spent: F.money(u.spent), stars: F.int(u.stars), photo: u.av, bg: u.susp ? '#7A3B38' : avatarBg(u.id), href: 'User.dc.html?id=' + u.id }),
       empty: !d.rows.length,
@@ -1113,6 +1117,89 @@ class AdminPlus extends Screen {
       rows: plusRows(d, r => App.go('admin/User', { id: r.id })), empty: !d.rows.length,
     }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
+}
+
+/* ---------------- партнёрские боты: итоги, боты, заявки на вывод (общие для мини-аппа и десктопа) ---------------- */
+function partnerTiles(s) {
+  const t = (label, value, sub, fg) => ({ label, value, sub, fg: fg || '#FFFFFF' });
+  return [
+    t('Партнёрских ботов', F.int(s.active) + ' из ' + F.int(s.bots), F.int(s.owners) + ' ' + F.plural(s.owners, 'владелец', 'владельца', 'владельцев') + (s.off ? ' · отключено ' + s.off : '') + (s.blocked ? ' · заблокировано ' + s.blocked : ''), '#FFC46B'),
+    t('Оборот за 30 дней', F.money0(s.turnover30) + ' ₽', F.int(s.orders30) + ' ' + F.plural(s.orders30, 'покупка', 'покупки', 'покупок') + ' · всего ' + F.money0(s.turnover) + ' ₽'),
+    t('Наш доход', F.money0(s.our_profit) + ' ₽', 'оборот − себестоимость − доля партнёров', s.our_profit >= 0 ? '#4CE06A' : '#FF8A84'),
+    t('Начислено партнёрам', F.money0(s.partner_earn) + ' ₽', 'выплачено ' + F.money0(s.paid) + ' ₽ · в заявках ' + F.money0(s.pending) + ' ₽'),
+    t('К выплате сейчас', F.money0(s.pend_sum) + ' ₽', s.pend_n ? F.int(s.pend_n) + ' ' + F.plural(s.pend_n, 'заявка ждёт', 'заявки ждут', 'заявок ждут') + ' перевода' : 'новых заявок нет', s.pend_n ? '#FFC46B' : '#FFFFFF'),
+    t('Доступно партнёрам', F.money0(s.avail) + ' ₽', 'ещё не выведено · вывод от ' + F.int(s.min_payout) + ' ₽'),
+    t('Пользователей', F.int(s.users), F.int(s.buyers) + ' ' + F.plural(s.buyers, 'покупатель', 'покупателя', 'покупателей')),
+    t('Продают', F.int(s.selling30) + ' ' + F.plural(s.selling30, 'бот', 'бота', 'ботов'), 'с покупками за 30 дней'),
+    t('Средняя наценка', F.num(s.avg_markup) + '%', 'наценка партнёра сверху нашей цены, до ' + F.int(s.max_markup) + '%'),
+    t('Рассылок', F.int(s.bcasts), 'отправили владельцы ботов'),
+  ];
+}
+function pbAgo(ts) { const m = Math.max(0, (Date.now() / 1000 - ts) / 60); return m < 60 ? Math.round(m) + ' мин назад' : m < 2880 ? Math.round(m / 60) + ' ч назад' : Math.round(m / 1440) + ' дн. назад'; }
+const PB_ST = { active: ['работает', 'rgba(50,215,75,0.16)', '#4CE06A'], off: ['отключён', 'rgba(142,142,147,0.16)', '#9A949E'], blocked: ['заблокирован', 'rgba(255,105,97,0.16)', '#FF8A84'] };
+function partnerChips(self, d, st) {
+  const n = { all: d.bots.length, active: d.bots.filter(b => b.status === 'active').length, selling: d.bots.filter(b => b.orders30).length, off: d.bots.filter(b => b.status !== 'active').length };
+  return [['all', 'Все'], ['active', 'Работают'], ['selling', 'Продают'], ['off', 'Отключены']].map(([k, l]) => ({ label: l + ' · ' + n[k], bg: k === st.f ? GRAD : '#141217', fg: k === st.f ? '#1A0E00' : '#FFFFFF', pick() { UI.haptic('select'); self.setState({ f: k }); } }));
+}
+function partnerBots(d, st, open) {
+  const q = String(st.q || '').trim().toLowerCase().replace(/^@/, '');
+  return d.bots.filter(b => (st.f === 'all' || (st.f === 'active' && b.status === 'active') || (st.f === 'selling' && b.orders30) || (st.f === 'off' && b.status !== 'active'))
+      && (!q || ((b.username || '') + ' ' + (b.name || '') + ' ' + (b.owner_name || '') + ' ' + b.owner).toLowerCase().includes(q)))
+    .map(b => {
+      const s = PB_ST[b.status] || [b.status, '#221F26', '#C9C3CC'];
+      const c = (k, v, sub, fg) => ({ k, v, s: sub, fg: fg || '#FFFFFF' });
+      return {
+        title: '@' + (b.username || b.id), initial: F.initial(b.name || b.username || '?'), bg: avatarBg(b.id), link: 'https://t.me/' + (b.username || ''),
+        status: s[0], stBg: s[1], stFg: s[2], owner: b.owner_name,
+        sub: (b.name ? b.name + ' · ' : '') + 'с ' + F.dm(b.created) + ' · рулетка ' + (b.roulette ? 'вкл' : 'выкл') + (b.channel ? ' · канал ' + b.channel : ''),
+        cells: [
+          c('Пользователи', F.int(b.users), F.int(b.buyers) + ' ' + F.plural(b.buyers, 'покупатель', 'покупателя', 'покупателей')),
+          c('Покупки', F.int(b.orders), 'за 30 дн. ' + F.int(b.orders30)),
+          c('Оборот', F.money0(b.turnover) + ' ₽', 'за 30 дн. ' + F.money0(b.turnover30) + ' ₽', '#FFC46B'),
+          c('Наценка партнёра', F.num(b.markup) + '%', 'сверху нашей цены'),
+          c('Партнёру', F.money0(b.partner_earn) + ' ₽', 'доступно ' + F.money0(b.avail) + (b.pending ? ' · в заявке ' + F.money0(b.pending) : '') + ' ₽'),
+          c('Наш доход', F.money0(b.our_profit) + ' ₽', 'без рефбонусов', b.our_profit >= 0 ? '#4CE06A' : '#FF8A84'),
+          c('Последняя продажа', b.last_sale ? pbAgo(b.last_sale) : '—', b.last_sale ? F.time(b.last_sale) : 'продаж не было'),
+          c('Рассылки', F.int(b.bcasts), b.bcast_last ? 'последняя ' + F.dm(b.bcast_last) + ' · дошло ' + F.int(b.bcast_sent) : 'не делали'),
+        ],
+        open() { open(b); },
+      };
+    });
+}
+async function partnerPayout(p, approve, reload) {
+  const sum = F.money(p.amount) + ' ₽';
+  const ok = await UI.confirm(approve ? 'Отметить заявку #' + p.id + ' выплаченной? Сначала переведите ' + sum + ' по СБП: ' + p.details + '. Партнёру придёт сообщение «выплата отправлена».'
+    : 'Отклонить заявку #' + p.id + '? ' + sum + ' снова станут доступны партнёру к выводу, ему придёт сообщение.');
+  if (!ok) return;
+  try { await api('/admin/partners/payout', { body: { id: p.id, approve } }); UI.toast(approve ? 'отмечено: выплачено' : 'заявка отклонена'); reload(); } catch (e) { UI.err(e); }
+}
+function partnerPays(d, reload) {
+  return d.payouts.map(p => {
+    const pend = p.status === 'pending';
+    return { id: p.id, bot: p.bot, amount: F.money(p.amount) + ' ₽', details: p.details, who: 'владелец ' + p.owner_name, when: F.time(p.created),
+      bg: pend ? 'rgba(255,140,39,0.08)' : '#1D1A21', border: pend ? 'rgba(255,165,58,0.4)' : 'rgba(255,255,255,0.04)',
+      canAct: pend && can('danger'), done: !pend || !can('danger'),
+      stText: pend ? 'ждёт решения владельца' : p.status === 'paid' ? 'выплачено ' + F.dm(p.decided) : 'отклонено ' + F.dm(p.decided),
+      stFg: pend ? '#FFC46B' : p.status === 'paid' ? '#4CE06A' : '#9A949E',
+      ok() { partnerPayout(p, true, reload); }, no() { partnerPayout(p, false, reload); } };
+  });
+}
+function partnerVals(self, open) {
+  const d = self.d, st = self.state, s = d.stats;
+  const bots = partnerBots(d, st, open);
+  return {
+    headLine: F.int(s.bots) + ' ' + F.plural(s.bots, 'бот', 'бота', 'ботов') + ' · оборот ' + F.money0(s.turnover) + ' ₽ · наш доход ' + F.money0(s.our_profit) + ' ₽',
+    tiles: partnerTiles(s), days: plusDays(s), daysSum: F.money0(s.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.',
+    chips: partnerChips(self, d, st), q: st.q, onQ(e) { const v = e.target.value; clearTimeout(self.qt); self.qt = setTimeout(() => self.setState({ q: v }), 250); },
+    bots, empty: !bots.length, pays: partnerPays(d, () => self.reload()), noPays: !d.payouts.length,
+    payHead: s.pend_n ? 'к выплате ' + F.money0(s.pend_sum) + ' ₽' : 'новых нет', payFg: s.pend_n ? '#FFC46B' : '#9A949E',
+  };
+}
+class AdminPartners extends Screen {
+  constructor(p) { super(p); this.state = { f: 'all', q: '' }; }
+  async load() { this.d = await api('/admin/partners'); }
+  async reload() { try { const d = await api('/admin/partners'); if (!this.alive) return; this.d = d; this.setState({}); } catch (e) { UI.err(e); } }
+  renderVals() { return partnerVals(this, b => App.go('admin/User', { id: b.owner })); }
 }
 
 class AdminAudit extends Screen {

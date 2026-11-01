@@ -27,9 +27,23 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFA53A;outline-offset:2p
 <input type="search" value="{{q}}" onInput="{{onQ}}" placeholder="@username или user_id" aria-label="Поиск клиентов" style="flex: 1; height: 36px; border: 0; background: transparent; color: #FFFFFF; font-family: inherit; font-size: 16px; padding: 0">
 </label>
 
-<div style="display: flex; gap: 8px; flex-wrap: nowrap">
+<div style="display: flex; gap: 8px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; flex: none">
 <template data-for="chips" data-as="c"><button type="button" onClick="{{c.pick}}" style="flex: none; white-space: nowrap; height: 36px; padding: {{c.pad}}; border-radius: 18px; border: 0; background: {{c.bg}}; color: {{c.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 8px; transition: background .2s">{{c.label}}<template data-if="c.count"><span style="min-width: 24px; height: 24px; padding: 0 6px; box-sizing: border-box; border-radius: 12px; background: {{c.cbg}}; font-size: 12px; display: flex; align-items: center; justify-content: center">{{c.count}}</span></template></button></template>
 </div>
+
+<template data-if="hasPlus"><div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<template data-for="plusTiles" data-as="t"><div style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0">
+<span style="font-size: 11px; font-weight: 700; color: #9A949E">{{t.label}}</span>
+<span style="font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: {{t.fg}}">{{t.value}}</span>
+<span style="font-size: 11px; color: #9A949E; line-height: 1.3">{{t.sub}}</span>
+</div></template>
+</div>
+<details style="border-radius: 18px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 12px 14px">
+<summary style="cursor: pointer; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; list-style: none"><span style="font-size: 14px; font-weight: 700">Оплаты по дням</span><span style="font-size: 13px; font-weight: 800; color: #FFC46B">{{plusDaysSum}}</span></summary>
+<div style="display: flex; flex-direction: column; gap: 10px; margin-top: 12px">
+<template data-for="plusDays" data-as="x"><div style="display: flex; flex-direction: column; gap: 5px"><div style="display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-weight: {{x.fw}}; color: {{x.fg}}">{{x.label}}</span><span style="font-weight: 700; color: {{x.lfg}}">{{x.sum}}</span></div><div style="height: 6px; border-radius: 3px; background: #221F26; overflow: hidden"><div style="height: 100%; width: {{x.w}}%; border-radius: 3px; background: linear-gradient(90deg, #FF8C27, #FCB825)"></div></div></div></template>
+</div>
+</details></template>
 
 <template data-if="showSort"><div style="display: flex; align-items: center; justify-content: space-between; padding: 4px 16px 0">
 <span style="font-size: 13px; color: #9A949E; text-transform: uppercase; letter-spacing: 0.02em">{{sortLabel}}</span>

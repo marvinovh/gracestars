@@ -788,19 +788,13 @@ async def pb_any_msg(message: types.Message, state: FSMContext, bot: Bot):
 
 # ---------------------------------------------------------------- решение по выплате (кнопки в инфо, основной бот)
 
-async def payout_decide(callback: types.CallbackQuery):
-    if callback.from_user.id not in B.ADMIN_IDS:
-        return await callback.answer("только владелец", show_alert=True)
-    _, act, pid = callback.data.split("_")
+async def decide_payout(pid: int, approve: bool, admin: int, src: str = "инфо") -> str | None:
+    """выплата партнеру: «выплачено» или «отклонить» (сумма снова доступна). None — готово, иначе причина отказа"""
     row = B.db_query("SELECT id, bot_id, owner_id, amount, status FROM partner_payouts WHERE id = ?", (int(pid),), fetchone=True)
     if not row or row[4] != "pending":
-        return await callback.answer("заявка уже обработана", show_alert=True)
-    st = "paid" if act == "ok" else "rejected"
-    B.db_query("UPDATE partner_payouts SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?", (st, int(time.time()), callback.from_user.id, row[0]), commit=True)
-    try:
-        await callback.message.edit_text((callback.message.html_text or "") + ("\n\n✅ выплачено" if st == "paid" else "\n\n✖️ отклонено, сумма вернулась партнеру"))
-    except Exception:
-        pass
+        return "заявка уже обработана"
+    st = "paid" if approve else "rejected"
+    B.db_query("UPDATE partner_payouts SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'", (st, int(time.time()), admin, row[0]), commit=True)
     pbot = B._pb_bots.get(row[1])
     if pbot:
         try:
@@ -808,7 +802,64 @@ async def payout_decide(callback: types.CallbackQuery):
                                     else f"заявка #{row[0]} отклонена — {row[3]:.2f} ₽ снова доступны к выводу. если есть вопросы — напишите в поддержку grace")
         except Exception:
             pass
+    if src != "инфо":
+        un = (B.pb_row(row[1]) or {}).get("username") or ""
+        await B.log_to_group(f"💸 заявка партнера #{row[0]} (@{html.escape(un)}, {row[3]:.2f} ₽): " + ("выплачено" if st == "paid" else "отклонено") + f" — {src}, админ {admin}", B.TOPIC_MAIN)
+    return None
+
+async def payout_decide(callback: types.CallbackQuery):
+    if callback.from_user.id not in B.ADMIN_IDS:
+        return await callback.answer("только владелец", show_alert=True)
+    _, act, pid = callback.data.split("_")
+    e = await decide_payout(int(pid), act == "ok", callback.from_user.id)
+    if e:
+        return await callback.answer(e, show_alert=True)
+    try:
+        await callback.message.edit_text((callback.message.html_text or "") + ("\n\n✅ выплачено" if act == "ok" else "\n\n✖️ отклонено, сумма вернулась партнеру"))
+    except Exception:
+        pass
     await callback.answer("готово")
+
+
+def overview() -> dict:
+    """все партнерские боты для админки grace: итоги, боты с аналитикой, заявки на вывод, оборот по дням, рассылки"""
+    now = int(time.time())
+    bots = []
+    for oid in sorted(owners()):
+        oname = B.db_query("SELECT username FROM users WHERE user_id = ?", (oid,), fetchone=True)
+        for b in admin_info(oid):
+            last = B.db_query("SELECT MAX(created_at) FROM transactions WHERE pb_id = ?", (b["id"],), fetchone=True)[0]
+            bc = B.db_query("SELECT COUNT(*), MAX(created_at), COALESCE(SUM(sent), 0) FROM pb_broadcasts WHERE bot_id = ?", (b["id"],), fetchone=True)
+            b.update(owner=oid, owner_name=(oname[0] if oname and oname[0] else str(oid)), last_sale=last or 0,
+                     bcasts=bc[0] or 0, bcast_last=bc[1] or 0, bcast_sent=bc[2] or 0)
+            bots.append(b)
+    bots.sort(key=lambda b: (b["status"] != "active", -b["turnover30"], -b["turnover"]))
+    tot = lambda k: round(sum(b[k] for b in bots), 2)
+    pays = []
+    for pid, bid, oid, amount, details, status, created, decided, by in B.db_query(
+            "SELECT id, bot_id, owner_id, amount, details, status, created_at, decided_at, decided_by FROM partner_payouts "
+            "ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 60", fetchall=True) or []:
+        un = (B.pb_row(bid) or {}).get("username") or ""
+        oname = B.db_query("SELECT username FROM users WHERE user_id = ?", (oid,), fetchone=True)
+        pays.append({"id": pid, "bot": un, "owner": oid, "owner_name": (oname[0] if oname and oname[0] else str(oid)), "amount": round(amount or 0, 2),
+                     "details": details or "", "status": status, "created": created or 0, "decided": decided or 0, "by": by})
+    import datetime as _dt
+    d0 = _dt.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0)
+    days14 = []
+    for i in range(14):
+        a = int((d0 - _dt.timedelta(days=i)).timestamp())
+        n, sm = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id IS NOT NULL AND created_at >= ? AND created_at < ?", (a, a + 86400), fetchone=True)
+        days14.append({"dm": (d0 - _dt.timedelta(days=i)).strftime("%d.%m"), "n": n, "sum": round(sm or 0, 2), "today": i == 0})
+    pend = [p for p in pays if p["status"] == "pending"]
+    stats = {"bots": len(bots), "active": sum(1 for b in bots if b["status"] == "active"), "blocked": sum(1 for b in bots if b["status"] == "blocked"),
+             "off": sum(1 for b in bots if b["status"] == "off"), "owners": len({b["owner"] for b in bots}),
+             "users": sum(b["users"] for b in bots), "buyers": sum(b["buyers"] for b in bots), "orders": sum(b["orders"] for b in bots),
+             "orders30": sum(b["orders30"] for b in bots), "turnover": tot("turnover"), "turnover30": tot("turnover30"),
+             "partner_earn": tot("partner_earn"), "paid": tot("paid"), "pending": tot("pending"), "avail": tot("avail"), "our_profit": tot("our_profit"),
+             "pend_n": len(pend), "pend_sum": round(sum(p["amount"] for p in pend), 2), "min_payout": PB_MIN_PAYOUT, "max_markup": PB_MAX_MARKUP,
+             "avg_markup": round(sum(b["markup"] for b in bots) / len(bots), 1) if bots else 0,
+             "bcasts": sum(b["bcasts"] for b in bots), "selling30": sum(1 for b in bots if b["orders30"]), "days14": days14}
+    return {"stats": stats, "bots": bots, "payouts": pays}
 
 
 def setup(bot_module):

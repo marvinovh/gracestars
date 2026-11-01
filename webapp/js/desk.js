@@ -237,7 +237,7 @@ class DeskOrders extends Screen {
 }
 
 class DeskClients extends Screen {
-  constructor(p) { super(p); this.state = { f: 'all', sel: p.sel ? Number(p.sel) : null, q: '', page: 1 }; this.cards = {}; }
+  constructor(p) { super(p); this.state = { f: p.f || 'all', sel: p.sel ? Number(p.sel) : null, q: '', page: 1 }; this.cards = {}; }
   url(st) { st = st || this.state; return '/admin/clients?f=' + st.f + '&sort=' + (st.f === 'all' ? 'new' : 'spent') + '&q=' + encodeURIComponent(String(st.q).trim()) + '&page=' + st.page; }
   async load() {
     const [r] = await Promise.all([api(this.url()), loadSidebar()]); this.d = r; this.state.page = r.page; if (this.state.sel == null && r.rows[0]) this.state.sel = r.rows[0].id; this.fetchCard(this.state.sel);
@@ -261,7 +261,7 @@ class DeskClients extends Screen {
     const isRefs = st.f === 'refs';
     const rows = list.map((u, i) => {
       const on = u.id === st.sel;
-      return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, photo: u.av, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.src, since: F.dm(u.since),
+      return { colDisp: this.cards[st.sel] ? 'none' : '', id: u.id, name: u.name, photo: u.av, initial: F.initial(u.name), bal: F.money0(u.bal), orders: u.orders, stars: F.int(u.stars), spent: F.money0(u.spent), src: u.plus ? 'до ' + F.dm(u.plus.until) + ' · ' + (u.plus.auto ? 'автопродление' + (u.plus.card ? ' ' + u.plus.card : '') : 'без автопродления') : u.src, since: F.dm(u.since),
         refs: F.int(u.refs), buyers: F.int(u.buyers), rev: F.money0(u.rev), earned: F.money0(u.earned), earned30: F.money0(u.earned30),
         av: u.susp ? '#7A3B38' : avatarBg(u.id), selBg: on ? 'rgba(255,140,39,0.08)' : 'transparent', selShadow: on ? 'inset 3px 0 0 #FF8C27' : 'none',
         pick() { self.setState({ sel: u.id }); self.fetchCard(u.id); } };
@@ -272,8 +272,11 @@ class DeskClients extends Screen {
       roul: u.spins + ' ' + F.plural(u.spins, 'спин', 'спина', 'спинов') + ' · ' + (u.promos.length ? u.promos.map(p => p.toUpperCase()).join(', ') : 'нет'),
       ref: u.ref ? u.ref.name : u.src, refs: u.refs ? u.refs + ' · заработал ' + F.money0(u.refs_income) + ' ₽' : '0',
       refsBuy: (u.refs_buyers || 0) + ' · оборот ' + F.money0(u.refs_rev) + ' ₽', earned30: F.money0(u.refs_earned30) + ' ₽' } : {};
-    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
+    const F_ = [['all', 'Все'], ['top', 'Топ покупателей'], ['plus', 'Grace Plus'], ['refs', 'Рефоводы'], ['susp', 'Подозрительные'], ['staff', 'Команда'], ['partners', 'Партнёры']];
+    const ps = st.f === 'plus' && d.plus;
     return Object.assign(sidebarVals(), u ? userCardActions(this, u, () => this.fetchCard(u.id, true)) : {}, {
+      hasPlus: !!ps, plusTiles: ps ? plusTiles(ps) : [], plusDays: ps ? plusDays(ps) : [], plusDaysSum: ps ? F.money0(ps.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.' : '',
+      srcHead: st.f === 'plus' ? 'Grace Plus' : 'Источник',
       headLine: F.int(d.total) + ' ' + F.plural(d.total, 'пользователь', 'пользователя', 'пользователей') + ' · на балансах ' + F.money0(d.balances) + ' ₽',
       chips: F_.map(([k, l]) => { const on = k === st.f, red = k === 'susp'; return { label: l, bg: on ? GRAD : (red ? 'rgba(255,105,97,0.12)' : '#141217'), fg: on ? '#1A0E00' : (red ? '#FF8A84' : '#FFFFFF'), pick() { self.pickF(k); } }; }),
       rows: isRefs ? [] : rows, rrows: isRefs ? rows : [], isRefs, tblDisp: isRefs ? 'none' : '', refsDisp: isRefs ? '' : 'none',
@@ -718,6 +721,16 @@ class DeskPlus extends Screen {
       rows: plusRows(d, r => App.go('desk/Clients', { sel: r.id })), empty: !d.rows.length,
     }, pagerVals(d.page, d.pages, d.found, d.per, n => self.go({ page: n })));
   }
+}
+
+class DeskPartners extends Screen {
+  constructor(p) { super(p); this.state = { f: 'all', q: '' }; }
+  async load() {
+    const [d] = await Promise.all([api('/admin/partners'), loadSidebar()]); this.d = d;
+    deskLive(this, async () => { const [d] = await Promise.all([api('/admin/partners'), loadSidebar(true)]); if (!document.querySelector('.g-sheet')) this.d = d; });
+  }
+  async reload() { try { const d = await api('/admin/partners'); if (!this.alive) return; this.d = d; this.setState({}); } catch (e) { UI.err(e); } }
+  renderVals() { return Object.assign(sidebarVals(), partnerVals(this, b => App.go('desk/Clients', { f: 'partners', sel: b.owner }))); }
 }
 
 class DeskAudit extends Screen {
