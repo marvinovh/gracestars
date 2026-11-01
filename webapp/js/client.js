@@ -79,6 +79,7 @@ class MainScreen extends Screen {
       toOther() { UI.haptic('select'); self.setState({ to: 'other' }); },
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
       who: (isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе') + (d.bonus_stars && !prem ? ' · +' + d.bonus_stars + ' ★ бонусом' : ''),
+      hasHigh: !!d.high_price, highTitle: d.high_price ? d.high_price.title : '', highText: d.high_price ? (d.high_price.short || d.high_price.text) : '',
       hasBest: !!d.best_time, bestText: d.best_time ? d.best_time.text : '', bestFg: d.best_time && d.best_time.good ? '#4CE06A' : '#FFC46B',
       bestBg: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.08)' : 'rgba(255,140,39,0.08)', bestBorder: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.35)' : 'rgba(255,165,58,0.3)',
       hasDisc: d.discount > 0 || !!d.cond_discount, discPct: d.discount > 0 ? F.num(d.discount) : (d.cond_discount ? F.num(d.cond_discount.pct) : ''),

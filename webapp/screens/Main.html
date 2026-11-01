@@ -85,6 +85,14 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <span style="flex: none; height: 38px; padding: 0 14px; border-radius: 19px; background: linear-gradient(135deg, #32D74B, #23A93A); color: #04210A; font-size: 14px; font-weight: 800; display: flex; align-items: center; white-space: nowrap">{{againPrice}} ₽</span>
 </button></template>
 
+<template data-if="hasHigh"><div style="position: relative; overflow: hidden; flex: none; min-height: 68px; border-radius: 20px; background: linear-gradient(120deg, rgba(255,69,58,0.24), rgba(20,18,23,0.9) 60%); border: 0.5px solid rgba(255,105,90,0.5); padding: 10px 12px; box-sizing: border-box; display: flex; align-items: center; gap: 12px; color: #FFFFFF">
+<span class="sh" style="position: absolute; top: 0; bottom: 0; left: 0; width: 50px; background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.14), rgba(255,255,255,0))"></span>
+<span style="position: relative; width: 46px; height: 46px; flex: none; border-radius: 23px; background: #1F0B09; border: 2px solid #FF6A55; display: flex; align-items: center; justify-content: center">
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FF8A70" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+</span>
+<span style="position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 15px; font-weight: 700; word-spacing: -0.14em">{{highTitle}}</span><span style="font-size: 12px; line-height: 1.35; color: #D9CFCF">{{highText}}</span></span>
+</div></template>
+
 <template data-if="hasBest"><div style="flex: none; display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 16px; background: {{bestBg}}; border: 0.5px solid {{bestBorder}}">
 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{bestFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
 <span style="flex: 1; min-width: 0; font-size: 13px; line-height: 1.35; color: #E7E2E9"><b style="color: {{bestFg}}">grace plus · </b>{{bestText}}</span>

@@ -644,7 +644,7 @@ async def shop(request):
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
     cst = B.catch_state(uid)
-    return ok(catch={"left": cst["left"], "total": cst["total"], "best24": cst["best24"], "top": max(v for _, k, v in B.CATCH_PRIZES if k == "disc")}, roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    return ok(catch={"left": cst["left"], "total": cst["total"], "best24": cst["best24"], "top": max(v for _, k, v in B.CATCH_PRIZES if k == "disc")}, roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), high_price=B.high_price_note(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -1049,7 +1049,7 @@ async def site_shop(request):
     prem = [{"m": m, "price": await B.premium_price_rub(m)} for m in B.PREMIUM_MONTHS]
     avg, cnt = B.reviews_summary()
     dlv = B.delivery_avg_sec()
-    return ok(packs=packs, premium=prem, unit=round(await guest_price(250) / 250, 4), hit=hit_pack(), min=B.MIN_STARS, max=B.MAX_STARS,
+    return ok(packs=packs, premium=prem, unit=round(await guest_price(250) / 250, 4), hit=hit_pack(), high_price=B.high_price_note(), min=B.MIN_STARS, max=B.MAX_STARS,
               rating=f"{avg:.1f}" if cnt >= B.REVIEWS_MIN_SHOW else None, reviews_n=cnt, delivery=round(dlv, 1) if dlv else None,
               reviews=site_reviews(), paused=B.fragment_paused(), bot=B.BOT_USERNAME, offer=B.OFFER_URL, policy=B.POLICY_URL, channel=B.CHANNEL_URL)
 

@@ -199,6 +199,7 @@ function renderTicket() {
     if (dl) L.push(['выдача', `<span style="color:var(--ok)">≈ ${secTxt(dl)}</span>`]);
   }
   $('lines').innerHTML = L.map(([a, b]) => `<div class="ln"><span>${a}</span><span>${b}</span></div>`).join('')
+    + ((S.pshop || S.guest || {}).high_price ? `<div class="best high"><b>${esc((S.pshop || S.guest).high_price.title)} · </b>${esc((S.pshop || S.guest).high_price.text)}</div>` : '')
     + (S.pshop && S.pshop.best_time ? `<div class="best ${S.pshop.best_time.good ? 'good' : ''}"><b>grace plus · </b>${esc(S.pshop.best_time.text)}</div>` : '');
   $('pay-p').textContent = price != null ? money(price) + ' ₽' : '—';
   $('pay-t').textContent = logged ? 'оплатить' : 'войти и оплатить';

@@ -10678,6 +10678,18 @@ async def golden_team_scheduler():
 
 PLUS_HINT_AHEAD = 2 * 3600
 
+def high_price_note(uid: int | None = None) -> dict | None:
+    """баннер «цена сейчас завышена» на главной мини-аппа и в кассе сайта: включен режим низкого баланса кошелька
+    (защитная наценка вместо обычной). pct — на сколько дороже обычного (обычная — сохраненная наценка)"""
+    if not get_low_balance_mode() or (uid and at_cost(uid)):
+        return None
+    now, usual = get_base_markup(), get_saved_markup_percent()
+    pct = round(((1 + now / 100) / (1 + usual / 100) - 1) * 100)
+    if pct < 1:
+        return None
+    return {"pct": pct, "title": "цена сейчас завышена", "short": "лучше купить чуть позже",
+            "text": "если не срочно, лучше купить чуть позже — когда цена вернется к обычной"}
+
 def plus_best_time(uid: int) -> dict | None:
     """подсказка для grace plus: когда звезда дешевле. у plus действуют только понижения наценки по часам (вечерней надбавки нет)"""
     if not is_plus(uid):
