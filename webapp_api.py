@@ -2671,7 +2671,7 @@ USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gif
                      "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles", "pb_block": "danger"}
 USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка", "warn": "предупреждение", "unwarn": "снятие предупреждения",
                       "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
-                      "delete": "удаление аккаунта", "role": "роль в сервисе", "pb_block": "блокировка партнерского бота"}
+                      "delete": "удаление аккаунта", "role": "роль в сервисе", "pb_block": "блокировка/удаление партнерского бота"}
 
 async def admin_user_action(request):
     uid = int(request.match_info["uid"]); action = request.match_info["action"]
@@ -2686,7 +2686,10 @@ async def admin_user_action(request):
     if action == "pb_block":   # заблокировать / разблокировать партнерского бота этого клиента
         try: bid = int(d.get("bot"))
         except (TypeError, ValueError): return err("не указан бот")
-        e = await partners.set_blocked(bid, uid, bool(d.get("on")), admin)
+        if d.get("delete"):
+            e = await partners.delete_bot(bid, uid, admin, str(d.get("reason") or ""))
+        else:
+            e = await partners.set_blocked(bid, uid, bool(d.get("on")), admin, str(d.get("reason") or ""))
         return err(e) if e else ok(done=True)
     if action == "role":
         role = d.get("role") or None

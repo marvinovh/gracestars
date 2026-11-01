@@ -558,7 +558,22 @@ async function showApiPartners() {
 }
 
 /* партнерские боты клиента: оборот, заработок партнера, наш доход, настройки */
-function showUserPartners(u) {
+/* блокировка с причиной, разблокировка, удаление партнёрского бота (карточка клиента и вкладка «Партнёры») */
+async function pbAction(b, owner, kind, done) {
+  let reason = '';
+  if (kind === 'block' || kind === 'delete') {
+    const warn = kind === 'delete' ? 'Бот остановится, токен сотрётся, в списках его не будет, подключить его снова нельзя. История продаж и выплат останется.'
+      + (b.avail > 0 ? ' Невыведенный заработок партнёра ' + F.money(b.avail) + ' ₽ сгорит.' : '') : 'Бот перестанет отвечать и продавать, мини-апп с его меткой не откроется. Разблокировать можно в любой момент.';
+    const v = await UI.sheet({ title: (kind === 'delete' ? 'Удалить' : 'Заблокировать') + ' @' + b.username, text: warn + ' Причину увидит владелец бота.',
+      fields: [{ label: 'Причина', ph: 'например, спам в рассылке' }], action: kind === 'delete' ? 'Удалить бота' : 'Заблокировать' });
+    if (!v) return;
+    reason = String(v[0] || '').trim();
+    if (!reason) { UI.toast('укажите причину'); return; }
+  } else if (!(await UI.confirm('Разблокировать @' + b.username + '? Бот снова начнёт работать, владельцу придёт сообщение.'))) return;
+  const body = kind === 'delete' ? { bot: b.id, delete: true, reason } : { bot: b.id, on: kind === 'block', reason };
+  if (await userAction(owner, 'pb_block', body, kind === 'delete' ? 'бот удалён' : kind === 'block' ? 'бот заблокирован' : 'бот разблокирован')) done();
+}
+function showUserPartners(u, reload) {
   const list = u.partner_bots || []; if (!list.length) return;
   const row = (a, b, c) => `<div style="display:flex;align-items:baseline;gap:10px;padding:8px 2px;box-shadow:inset 0 -0.5px 0 rgba(255,255,255,0.06);font-size:14px;line-height:1.4"><span style="flex:1;min-width:0;color:#9A949E">${a}</span><b style="text-align:right;color:${c || '#FFFFFF'}">${b}</b></div>`;
   let h = '';
@@ -570,19 +585,16 @@ function showUserPartners(u) {
     h += row('Заработал партнёр', F.money(b.partner_earn) + ' ₽', '#FFC46B') + row('Выплачено · в заявках', F.money(b.paid) + ' · ' + F.money(b.pending) + ' ₽') + row('Доступно к выводу', F.money(b.avail) + ' ₽');
     h += row('Наш доход с бота', (b.our_profit >= 0 ? '+' : '') + F.money(b.our_profit) + ' ₽', b.our_profit >= 0 ? '#4CE06A' : '#FF8A84');
     h += row('Рулетка · копилка', (b.roulette ? 'вкл' : 'выкл') + ' · ' + (b.team ? 'вкл' : 'выкл')) + row('Канал', b.channel ? F.esc(b.channel) : 'не задан');
-    if (can('danger')) h += `<button type="button" data-pbblock="${b.id}" data-on="${b.status === 'blocked' ? 0 : 1}" style="margin-top:10px;width:100%;height:44px;border:0;border-radius:14px;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;background:${b.status === 'blocked' ? 'rgba(50,215,75,0.14)' : 'rgba(255,105,97,0.14)'};color:${b.status === 'blocked' ? '#4CE06A' : '#FF8A84'}">${b.status === 'blocked' ? 'Разблокировать бота' : 'Заблокировать бота'}</button>`;
+    if (b.status === 'blocked' && b.block_reason) h += row('Причина блокировки', F.esc(b.block_reason), '#FF8A84');
+    if (can('danger')) h += `<div style="display:flex;gap:8px;margin-top:10px"><button type="button" data-pbact="${b.status === 'blocked' ? 'unblock' : 'block'}" data-bot="${b.id}" style="flex:1;height:44px;border:0;border-radius:14px;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;background:${b.status === 'blocked' ? 'rgba(50,215,75,0.14)' : 'rgba(255,140,39,0.16)'};color:${b.status === 'blocked' ? '#4CE06A' : '#FFC46B'}">${b.status === 'blocked' ? 'Разблокировать' : 'Заблокировать'}</button><button type="button" data-pbact="delete" data-bot="${b.id}" style="flex:1;height:44px;border:0;border-radius:14px;font-family:inherit;font-size:15px;font-weight:700;cursor:pointer;background:rgba(255,105,97,0.14);color:#FF8A84">Удалить бота</button></div>`;
   }
   h += '<div style="font-size:12px;color:#6F6A73;margin-top:10px;line-height:1.4">наш доход = оборот − себестоимость звёзд − заработок партнёра (без рефбонусов и комиссии платёжки, как в карточке заказа)</div>';
-  UI.sheet({ title: 'Партнёрские боты · ' + u.name, html: h });
-  setTimeout(() => document.querySelectorAll('[data-pbblock]').forEach(btn => btn.onclick = async () => {
-    const on = btn.dataset.on === '1';
-    if (!(await UI.confirm(on ? 'заблокировать бота? он перестанет отвечать и продавать' : 'разблокировать бота?'))) return;
-    if (await userAction(u.id, 'pb_block', { bot: btn.dataset.pbblock, on }, on ? 'бот заблокирован' : 'бот разблокирован')) {
-      const b = (u.partner_bots || []).find(x => String(x.id) === btn.dataset.pbblock); if (b) b.status = on ? 'blocked' : 'active';
-      btn.dataset.on = on ? '0' : '1'; btn.textContent = on ? 'разблокировать бота' : 'заблокировать бота';
-      btn.style.background = on ? 'rgba(50,215,75,0.14)' : 'rgba(255,105,97,0.14)'; btn.style.color = on ? '#4CE06A' : '#FF8A84';
-    }
-  }), 60);
+  UI.sheet({ title: 'Партнёрские боты · ' + u.name, html: h, onMount(bg, close) {
+    bg.querySelectorAll('[data-pbact]').forEach(btn => btn.addEventListener('click', () => {
+      const b = list.find(x => String(x.id) === btn.dataset.bot); if (!b) return;
+      pbAction(b, u.id, btn.dataset.pbact, () => { close(null); if (reload) reload(); });
+    }));
+  } });
 }
 function userCardActions(self, u, reload) {
   const rk = u.risk || { level: 'none', score: 0, holds: [], reasons: [] };
@@ -592,7 +604,7 @@ function userCardActions(self, u, reload) {
     riskFg: rk.level === 'high' ? '#FF8A84' : rk.level === 'mid' || rk.holds.length ? '#FFC46B' : '#FFFFFF',
     showRisk() { showUserRisk(u, reload); },
     showIns() { showUserInsights(u); },
-    hasPb: !!(u.partner_bots && u.partner_bots.length), showPb() { showUserPartners(u); },
+    hasPb: !!(u.partner_bots && u.partner_bots.length), showPb() { showUserPartners(u, reload); },
     hasRef: !!u.ref_link, refText: 'Реф. ссылка: ' + String(u.ref_link || '').replace('https://', '') + ((u.ref_slugs || []).length > 1 ? ' · прежние: ' + u.ref_slugs.slice(1).join(', ') : ''),
     copyRef() { UI.copy(u.ref_link, 'реф. ссылка скопирована'); },
     pbText: (() => { const l = u.partner_bots || []; if (!l.length) return ''; const e = l.reduce((a, b) => a + b.partner_earn, 0), t = l.reduce((a, b) => a + b.turnover, 0);
@@ -1141,7 +1153,7 @@ function partnerChips(self, d, st) {
   const n = { all: d.bots.length, active: d.bots.filter(b => b.status === 'active').length, selling: d.bots.filter(b => b.orders30).length, off: d.bots.filter(b => b.status !== 'active').length };
   return [['all', 'Все'], ['active', 'Работают'], ['selling', 'Продают'], ['off', 'Отключены']].map(([k, l]) => ({ label: l + ' · ' + n[k], bg: k === st.f ? GRAD : '#141217', fg: k === st.f ? '#1A0E00' : '#FFFFFF', pick() { UI.haptic('select'); self.setState({ f: k }); } }));
 }
-function partnerBots(d, st, open) {
+function partnerBots(d, st, open, reload) {
   const q = String(st.q || '').trim().toLowerCase().replace(/^@/, '');
   return d.bots.filter(b => (st.f === 'all' || (st.f === 'active' && b.status === 'active') || (st.f === 'selling' && b.orders30) || (st.f === 'off' && b.status !== 'active'))
       && (!q || ((b.username || '') + ' ' + (b.name || '') + ' ' + (b.owner_name || '') + ' ' + b.owner).toLowerCase().includes(q)))
@@ -1151,6 +1163,9 @@ function partnerBots(d, st, open) {
       return {
         title: '@' + (b.username || b.id), initial: F.initial(b.name || b.username || '?'), bg: avatarBg(b.id), link: 'https://t.me/' + (b.username || ''),
         status: s[0], stBg: s[1], stFg: s[2], owner: b.owner_name,
+        hasReason: b.status === 'blocked' && !!b.block_reason, reason: 'причина блокировки: ' + (b.block_reason || ''),
+        canDanger: can('danger'), blockText: b.status === 'blocked' ? 'Разблокировать' : 'Заблокировать', blockFg: b.status === 'blocked' ? '#4CE06A' : '#FFC46B', blockBg: b.status === 'blocked' ? 'rgba(50,215,75,0.14)' : 'rgba(255,140,39,0.16)',
+        block() { pbAction(b, b.owner, b.status === 'blocked' ? 'unblock' : 'block', reload); }, del() { pbAction(b, b.owner, 'delete', reload); },
         sub: (b.name ? b.name + ' · ' : '') + 'с ' + F.dm(b.created) + ' · рулетка ' + (b.roulette ? 'вкл' : 'выкл') + (b.channel ? ' · канал ' + b.channel : ''),
         cells: [
           c('Пользователи', F.int(b.users), F.int(b.buyers) + ' ' + F.plural(b.buyers, 'покупатель', 'покупателя', 'покупателей')),
@@ -1186,7 +1201,7 @@ function partnerPays(d, reload) {
 }
 function partnerVals(self, open) {
   const d = self.d, st = self.state, s = d.stats;
-  const bots = partnerBots(d, st, open);
+  const bots = partnerBots(d, st, open, () => self.reload());
   return {
     headLine: F.int(s.bots) + ' ' + F.plural(s.bots, 'бот', 'бота', 'ботов') + ' · оборот ' + F.money0(s.turnover) + ' ₽ · наш доход ' + F.money0(s.our_profit) + ' ₽',
     tiles: partnerTiles(s), days: plusDays(s), daysSum: F.money0(s.days14.reduce((a, x) => a + x.sum, 0)) + ' ₽ за 14 дн.',

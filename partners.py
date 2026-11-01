@@ -81,7 +81,7 @@ def dec(blob: str) -> str:
 def token_of(bid: int) -> str | None:
     r = B.db_query("SELECT token_enc FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
     try:
-        return dec(r[0]) if r else None
+        return dec(r[0]) if r and r[0] else None
     except Exception:
         logging.error(f"partners: не удалось расшифровать токен бота {bid}")
         return None
@@ -149,6 +149,8 @@ async def register(owner_id: int, token: str) -> tuple[bool, str]:
         return False, "этот бот уже подключен другим человеком"
     if row and row[1] == "blocked":
         return False, "этот бот заблокирован администрацией grace"
+    if row and row[1] == "deleted":
+        return False, "этот бот удалён администрацией grace — подключить его снова нельзя"
     if not row:
         n = B.db_query("SELECT COUNT(*) FROM partner_bots WHERE owner_id = ? AND status = 'active'", (owner_id,), fetchone=True)[0]
         if n >= PB_MAX_PER_OWNER:
@@ -238,7 +240,7 @@ def admin_info(owner_id: int) -> list:
     out = []
     for bid, un, name, markup, status, created, theme, rl, tm, ch in B.db_query(
             "SELECT id, username, name, markup, status, created_at, COALESCE(theme, 'classic'), COALESCE(roulette_on, 1), COALESCE(team_on, 0), channel "
-            "FROM partner_bots WHERE owner_id = ? ORDER BY created_at", (owner_id,), fetchall=True) or []:
+            "FROM partner_bots WHERE owner_id = ? AND status != 'deleted' ORDER BY created_at", (owner_id,), fetchall=True) or []:
         txs = B.db_query("SELECT amount_rub, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), created_at FROM transactions WHERE pb_id = ?", (bid,), fetchall=True) or []
         turnover = sum(t[0] or 0 for t in txs)
         cost = sum((B.tx_real_cost(t[1], t[2], t[3], t[4]) or 0) for t in txs)
@@ -254,42 +256,92 @@ def admin_info(owner_id: int) -> list:
         d30 = int(time.time()) - 30 * 86400
         t30 = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id = ? AND created_at >= ?", (bid, d30), fetchone=True)
         out.append({"id": bid, "username": un, "name": name, "markup": markup, "status": status, "created": created, "theme": theme,
+                    "block_reason": (B.db_query("SELECT block_reason FROM partner_bots WHERE id = ?", (bid,), fetchone=True) or [None])[0] if status == "blocked" else None,
                     "roulette": bool(rl), "team": bool(tm), "channel": ch, "users": users, "regs": regs, "buyers": buyers,
                     "orders": len(txs), "turnover": round(turnover, 2), "orders30": t30[0], "turnover30": round(t30[1] or 0, 2),
                     "partner_earn": b["earn"], "paid": b["paid"], "pending": b["pending"], "avail": b["avail"],
                     "our_profit": round(turnover - cost - b["earn"], 2)})   # без рефбонусов и комиссии, как карточка заказа
     return out
 
-async def set_blocked(bid: int, owner_id: int, on: bool, admin: int) -> str | None:
-    """блокировка партнерского бота владельцем grace: вебхук снимается, бот не отвечает, мини-апп с его меткой не пускает.
+async def _owner_note(bid: int, owner_id: int, text: str, pbot=None):
+    """сообщение владельцу от его бота (если бот выгружен — поднимаем его ненадолго по токену)"""
+    tmp = None
+    if pbot is None:
+        tok = token_of(bid)
+        if not tok:
+            return
+        pbot = tmp = make_bot(tok)
+    try:
+        await pbot.send_message(owner_id, text)
+    except Exception:
+        pass
+    finally:
+        if tmp:
+            try: await tmp.session.close()
+            except Exception: pass
+
+async def _unload(bid: int):
+    """остановить бота: снять вебхук и выгрузить из памяти. возвращает выгруженный экземпляр (сессия уже закрыта)"""
+    pbot = B._pb_bots.pop(bid, None)
+    if pbot:
+        try:
+            await pbot.delete_webhook()
+        except Exception:
+            pass
+    return pbot
+
+async def set_blocked(bid: int, owner_id: int, on: bool, admin: int, reason: str = "") -> str | None:
+    """блокировка партнерского бота владельцем grace (с причиной): вебхук снимается, бот не отвечает, мини-апп с его меткой не пускает.
     уже оплаченные заказы выдаются как обычно (сообщения о них — от grace). разблокировка — бот снова работает"""
     r = B.db_query("SELECT owner_id, username, status FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
-    if not r or r[0] != owner_id:
+    if not r or r[0] != owner_id or r[2] == "deleted":
         return "бот не найден"
+    reason = (reason or "").strip()[:300]
     if on:
-        B.db_query("UPDATE partner_bots SET status = 'blocked' WHERE id = ?", (bid,), commit=True)
-        pbot = B._pb_bots.pop(bid, None)
+        if not reason:
+            return "укажите причину блокировки"
+        B.db_query("UPDATE partner_bots SET status = 'blocked', block_reason = ? WHERE id = ?", (reason, bid), commit=True)
+        pbot = await _unload(bid)
+        await _owner_note(bid, owner_id, f"⛔ ваш бот заблокирован администрацией grace — продажи в нём остановлены.\n\nпричина: {html.escape(reason)}\n\nвопросы — в поддержку grace.", pbot)
         if pbot:
-            try:
-                await pbot.send_message(owner_id, "ваш бот заблокирован администрацией grace — продажи в нём остановлены. вопросы — в поддержку grace.")
-            except Exception:
-                pass
-            try:
-                await pbot.delete_webhook()
-                await pbot.session.close()
-            except Exception:
-                pass
-        await B.log_to_group(f"⛔ партнерский бот @{r[1]} заблокирован (админ {admin}, владелец {owner_id})", B.TOPIC_MAIN)
+            try: await pbot.session.close()
+            except Exception: pass
+        await B.log_to_group(f"⛔ партнерский бот @{r[1]} заблокирован (админ {admin}, владелец {owner_id})\nпричина: {html.escape(reason)}", B.TOPIC_MAIN)
         return None
-    B.db_query("UPDATE partner_bots SET status = 'active' WHERE id = ?", (bid,), commit=True)
+    B.db_query("UPDATE partner_bots SET status = 'active', block_reason = NULL WHERE id = ?", (bid,), commit=True)
     e = await activate(bid)
     if e:
         return f"разблокирован, но не запустился: {e}"
+    await _owner_note(bid, owner_id, "✅ ваш бот снова работает — блокировка снята администрацией grace.", B._pb_bots.get(bid))
     await B.log_to_group(f"✅ партнерский бот @{r[1]} разблокирован (админ {admin})", B.TOPIC_MAIN)
     return None
 
+async def delete_bot(bid: int, owner_id: int, admin: int, reason: str = "") -> str | None:
+    """удалить партнерского бота: останавливается, токен стирается, из списков пропадает, снова подключить его нельзя.
+    история (продажи, начисления, выплаты, люди бота) остается в базе — прибыль grace не меняется.
+    нельзя, пока есть заявка на вывод, которая ждет решения"""
+    r = B.db_query("SELECT owner_id, username, status FROM partner_bots WHERE id = ?", (bid,), fetchone=True)
+    if not r or r[0] != owner_id or r[2] == "deleted":
+        return "бот не найден"
+    reason = (reason or "").strip()[:300]
+    if not reason:
+        return "укажите причину удаления"
+    if B.db_query("SELECT COUNT(*) FROM partner_payouts WHERE bot_id = ? AND status = 'pending'", (bid,), fetchone=True)[0]:
+        return "у бота есть заявка на вывод — сначала выплатите или отклоните её"
+    left = balance(bid)["avail"]
+    pbot = await _unload(bid)
+    await _owner_note(bid, owner_id, f"🗑 ваш бот удалён из grace администрацией — он больше не продаёт и не отвечает.\n\nпричина: {html.escape(reason)}\n\nвопросы — в поддержку grace.", pbot)
+    if pbot:
+        try: await pbot.session.close()
+        except Exception: pass
+    B.db_query("UPDATE partner_bots SET status = 'deleted', token_enc = '', secret = ?, block_reason = ?, deleted_at = ?, deleted_by = ? WHERE id = ?",
+               (secrets.token_hex(16), reason, int(time.time()), admin, bid), commit=True)
+    await B.log_to_group(f"🗑 партнерский бот @{r[1]} удалён (админ {admin}, владелец {owner_id})\nпричина: {html.escape(reason)}"
+                         + (f"\nневыведенный заработок партнера {left:.2f} ₽ сгорел" if left > 0 else ""), B.TOPIC_MAIN)
+    return None
+
 def owners() -> set:
-    return {r[0] for r in B.db_query("SELECT DISTINCT owner_id FROM partner_bots", fetchall=True) or []}
+    return {r[0] for r in B.db_query("SELECT DISTINCT owner_id FROM partner_bots WHERE status != 'deleted'", fetchall=True) or []}
 
 
 # ---------------------------------------------------------------- оболочка партнерского бота
