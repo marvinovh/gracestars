@@ -807,6 +807,8 @@ def init_db():
                    "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
     try: cursor.execute("ALTER TABLE transactions ADD COLUMN own_fund INTEGER DEFAULT 0")   # 30.10.2026: покупка владельца на пополнение звезд бота — не выручка
     except Exception: pass
+    try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN answered_by INTEGER")   # 02.11.2026: кто указал сумму (он и платил) — бот E&E tasks ставит концепту задачу «перевести»
+    except Exception: pass
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN asset TEXT DEFAULT 'TON'")   # 02.11.2026: пополнения кошелька в USDT тоже спрашиваем (TON | USDT)
     except Exception: pass
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN rub REAL")   # сколько рублей потрачено на пополнение (29.10.2026: спрашиваем сумму, курс = rub / ton)
@@ -12561,7 +12563,7 @@ async def _ton_rate_done(lot_id: int, rate: float | None, by: int, rub: float | 
     avg = ton_lot_apply(lot_id, rate)
     if rate is not None:
         rub = rub if rub is not None else rate * lot["ton"]
-        db_query("UPDATE ton_lots SET rub = ? WHERE id = ?", (round(rub, 2), lot_id), commit=True)
+        db_query("UPDATE ton_lots SET rub = ?, answered_by = ? WHERE id = ?", (round(rub, 2), by, lot_id), commit=True)
     a = lot["asset"]
     what = ("не учитывается (не покупка)" if rate is None else
             f"за {rub:,.2f}".replace(",", " ").replace(".", ",") + f" ₽ → курс {rate:.2f}".replace(".", ",") + " ₽")
