@@ -13,6 +13,8 @@
 .wjump{animation:wljump .5s ease-out both}
 .wlin{animation:wlin .3s ease-out both}
 .wlc{position:absolute;top:0;width:8px;height:12px;border-radius:2px;animation:wldrop 2.6s ease-in forwards}
+.wk:active>span{transform:scale(.92);filter:brightness(1.35)}
+.wk>span{transition:transform .06s,filter .06s}
 @media (prefers-reduced-motion:reduce){.wlpl,.wpop,.wflip,.wshake,.wjump,.wlin,.wlc{animation:none}}
 </style>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; background: #08070A; color: #FFFFFF; font-family: 'Evolventa', -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow: hidden">
@@ -39,12 +41,13 @@
 </div>
 </div>
 
-<template data-if="showKeys"><div style="flex: none; position: relative; padding: 4px 6px {{kbPad}}; display: flex; flex-direction: column; gap: 7px">
-<template data-for="keys" data-as="row"><div style="display: flex; gap: 5px; justify-content: center">
-<template data-for="row" data-as="k"><button type="button" onClick="{{k.press}}" aria-label="{{k.aria}}" style="flex: {{k.flex}} 1 0; min-width: 0; height: {{keyH}}px; border-radius: 9px; border: 0; padding: 0; background: {{k.bg}}; color: {{k.fg}}; font-family: inherit; font-size: {{k.fs}}px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent">
+<template data-if="showKeys"><div style="flex: none; position: relative; padding: 2px 3px {{kbPad}}; display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none">
+<template data-for="keys" data-as="row"><div style="display: flex; justify-content: center">
+<template data-for="row" data-as="k"><button type="button" class="wk" onPointerDown="{{k.press}}" aria-label="{{k.aria}}" style="flex: {{k.flex}} 1 0; min-width: 0; height: {{keyCell}}px; padding: 3px 2.5px; border: 0; background: transparent; font-family: inherit; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent">
+<span style="width: 100%; height: 100%; border-radius: 9px; background: {{k.bg}}; color: {{k.fg}}; font-size: {{k.fs}}px; font-weight: 700; display: flex; align-items: center; justify-content: center; pointer-events: none">
 <template data-if="k.isBack"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5H8l-6 7 6 7h13z"/><path d="M17 9l-6 6M11 9l6 6"/></svg></template>
 <template data-if="k.isText">{{k.t}}</template>
-</button></template>
+</span></button></template>
 </div></template>
 </div></template>
 

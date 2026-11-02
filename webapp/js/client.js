@@ -1089,10 +1089,11 @@ class WordleScreen extends Screen {
     // на телефоне клавиатура выше: снизу полоска жестов и пальцу неудобно у самого края (владелец, 02.11.2026)
     const mobile = !(IN_TG && TG && ['tdesktop', 'macos', 'unigram', 'weba', 'webk', 'web'].indexOf(TG.platform) >= 0) && W < 700;
     const kbBottom = mobile ? 40 : 16;
-    const keysH = st.showRes ? 230 : 3 * 52 + 2 * 7 + 6 + kbBottom;
+    // клавиши: кнопка занимает всю ячейку (зазоры между нарисованными клавишами тоже нажимаются), высота — по экрану
+    const keyH = H >= 760 ? 54 : H >= 640 ? 50 : 44, keyCell = keyH + 6;
+    const keysH = st.showRes ? 230 : 3 * keyCell + 2 + kbBottom;
     const gap = W < 360 ? 5 : 6;
     const tile = Math.max(30, Math.floor(Math.min(62, (W - 32 - gap * 4) / 5, (H - 76 - keysH - 24 - gap * (N - 1)) / N)));
-    const keyH = H < 620 ? 44 : 52;
     const playing = !!(g && !g.done);
     const rows = [];
     const keyMark = {};
@@ -1118,7 +1119,7 @@ class WordleScreen extends Screen {
       return { t, isBack: t === '⌫', isText: t !== '⌫', aria: t === '⌫' ? 'стереть' : t, flex: wide ? 1.55 : 1, fs: t === 'ввод' ? 13 : W < 360 ? 15 : 17,
         bg: m ? WL_BG[m] : t === 'ввод' ? (st.cur.length === 5 ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#3A3540') : '#2A2630',
         fg: t === 'ввод' && st.cur.length === 5 ? '#1A0E00' : m === 'b' ? '#8A848F' : '#FFFFFF',
-        press() { if (t === 'ввод') self.submit(); else if (t === '⌫') self.del(); else self.type(t); } };
+        press(e) { if (e && e.preventDefault) e.preventDefault(); if (e && e.button > 0) return; if (t === 'ввод') self.submit(); else if (t === '⌫') self.del(); else self.type(t); } };   // по касанию (pointerdown), а не по click: при быстром наборе click терялся
     }));
     const next = d.next_at ? 'новая игра через ' + F.left(Math.max(0, d.next_at - Date.now() / 1000)) : '';
     const n = g ? g.n : 0;
@@ -1127,7 +1128,7 @@ class WordleScreen extends Screen {
     const isTest = !!(g && g.test);
     return {
       sub: 'у каждого своё слово',
-      isTest, showLeft: !isTest, left: d.left, msg: st.msg, gap, tile, font: Math.round(tile * 0.5), keyH, rows, keys,
+      isTest, showLeft: !isTest, left: d.left, msg: st.msg, gap, tile, font: Math.round(tile * 0.5), keyCell, rows, keys,
       kbPad: 'calc(' + kbBottom + 'px + env(safe-area-inset-bottom, 0px))',
       showKeys: !st.showRes && !st.intro, showIntro: !!st.intro, showRes: !!st.showRes && !!g, attempts: N,
       prizes: (d.prizes || []).map(p => ({ when: prizeWhen(p) + ' попытки', text: p.text })),
