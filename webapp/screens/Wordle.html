@@ -29,7 +29,7 @@
 </div>
 
 <div style="flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px 16px">
-<template data-if="msg"><div class="wlin" style="position: absolute; top: 4px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 9px 16px; border-radius: 14px; background: #FFFFFF; color: #141217; font-size: 14px; font-weight: 700; white-space: nowrap; box-shadow: 0 10px 30px rgba(0,0,0,0.5)">{{msg}}</div></template>
+<template data-if="msg"><div style="position: absolute; top: 4px; left: 16px; right: 16px; z-index: 3; display: flex; justify-content: center; pointer-events: none"><div class="wlin" style="max-width: 100%; box-sizing: border-box; padding: 9px 16px; border-radius: 14px; background: #FFFFFF; color: #141217; font-size: 14px; font-weight: 700; line-height: 1.3; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5)">{{msg}}</div></div></template>
 <div style="display: flex; flex-direction: column; gap: {{gap}}px; perspective: 600px">
 <template data-for="rows" data-as="r">
 <div class="{{r.cls}}" style="display: flex; gap: {{gap}}px">
