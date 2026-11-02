@@ -694,6 +694,10 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_sent (post_id INTEGER, user_id INTEGER, PRIMARY KEY (post_id, user_id))")
     # подарки от бота (мишка за первую покупку, призы рулетки, ручные): справочный учет стоимости (звезды с баланса бота); в чистую прибыль не входят
     cursor.execute("CREATE TABLE IF NOT EXISTS gift_costs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, stars INTEGER, cost_rub REAL, created_at INTEGER, reason TEXT)")
+    # пополнения звёзд бота (на подарки) владельцами из своего кармана: eande.dev пишет их в ДДС расходом (sync_grace_gifts),
+    # бот задач E&E ставит @whokoncept задачу «перевести сумму» тому, кто платил (02.11.2026). rub_src: purchase — по его покупке в grace, estimate — оценка
+    cursor.execute("CREATE TABLE IF NOT EXISTS bot_fundings (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, payer_id INTEGER, payer TEXT, stars INTEGER, "
+                   "rub REAL, rub_src TEXT, purchase_stars INTEGER, charge_id TEXT UNIQUE)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_gift_costs_ts ON gift_costs (created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_status ON plus_payments (status, created_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_plus_pay_user ON plus_payments (user_id, created_at)")
@@ -3280,6 +3284,30 @@ def owner_funding_mark(owner: int, ts: int) -> list:
             out.append(n)
         db_query("UPDATE transactions SET own_fund = 1 WHERE id = ?", (tid,), commit=True)   # не выручка
     return out
+
+def record_bot_funding(payer_id: int, payer: str, stars: int, ts: int, charge_id: str | None = None):
+    """владелец пополнил звёзды бота своими деньгами → строка bot_fundings (её забирают ДДС eande.dev и бот задач E&E).
+    сумма — что он заплатил за эти звёзды в grace за OWN_FUND_SEC до пополнения (own_fund покупки; если купил больше — пропорционально),
+    чего не хватило — по себестоимости звезды (купил вне grace). возвращает (рубли, 'purchase'|'estimate'|'mixed') или None"""
+    try:
+        rows = db_query("SELECT stars + COALESCE(bonus_stars, 0), amount_rub FROM transactions WHERE user_id = ? AND stars > 0 AND COALESCE(own_fund, 0) = 1 "
+                        "AND created_at BETWEEN ? AND ?", (payer_id, ts - OWN_FUND_SEC, ts), fetchall=True) or []
+        got = sum(int(r[0] or 0) for r in rows)
+        paid = sum(float(r[1] or 0) for r in rows)
+        unit = get_star_cost_ton_db() * (ton_cost_rate() or float(_setting("last_ton_rub", 0) or 0))
+        if got >= stars and got > 0:
+            rub, src = paid * stars / got, "purchase"
+        else:
+            rub, src = paid + (stars - got) * unit, ("mixed" if got else "estimate")
+        rub = round(rub, 2)
+        if rub <= 0:
+            return None
+        db_query("INSERT OR IGNORE INTO bot_fundings (ts, payer_id, payer, stars, rub, rub_src, purchase_stars, charge_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (ts, payer_id, str(payer), int(stars), rub, src, got, charge_id or f"{payer_id}:{ts}"), commit=True)
+        return rub, src
+    except Exception as e:
+        logging.error(f"record_bot_funding: {e}")
+        return None
 
 def own_fund_backfill():
     """разово (30.10.2026): прошлые покупки владельцев на пополнение звезд бота (уже помечены star_costs.free) → не выручка"""
@@ -11108,9 +11136,12 @@ async def successful_payment_handler(message: types.Message):
         if requester != payer_id:
             try: await bot.send_message(requester, f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> {payer} оплатил счет: баланс бота пополнен на <b>{amount} ⭐</b>.")
             except Exception: pass
-    marked = owner_funding_mark(payer_id, int(time.time())) if payer_id in ADMIN_IDS else []
+    now = int(time.time())
+    marked = owner_funding_mark(payer_id, now) if payer_id in ADMIN_IDS else []
+    fund = record_bot_funding(payer_id, payer, amount, now, message.successful_payment.telegram_payment_charge_id) if payer_id in ADMIN_IDS else None
     await log_to_group(f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> {payer} (id {payer_id}) пополнил баланс бота на {amount} ⭐ для подарков (счет выставил админ {requester})."
-                       + (f"\nего покупка {', '.join(f'{n} ⭐' for n in marked)} за последние 5 минут — на подарки: себестоимость считается расходом на подарки, не продажей" if marked else ""), TOPIC_GIFT)
+                       + (f"\nего покупка {', '.join(f'{n} ⭐' for n in marked)} за последние 5 минут — на подарки: себестоимость считается расходом на подарки, не продажей" if marked else "")
+                       + (f"\nв ДДС: расход {fund[0]:.2f} ₽{' (оценка по себестоимости звезды)' if fund[1] == 'estimate' else ''}, задача концепту на перевод — в E&E tasks" if fund else ""), TOPIC_GIFT)
     asyncio.create_task(check_bot_star_balance())
 
 @dp.callback_query(F.data == "admin_change_markup")
