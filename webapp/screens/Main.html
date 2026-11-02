@@ -91,6 +91,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FF8A70" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
 </span>
 <span style="position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 15px; font-weight: 700; word-spacing: -0.14em">{{highTitle}}</span><span style="font-size: 12px; line-height: 1.35; color: #D9CFCF">{{highText}}</span></span>
+<button type="button" onClick="{{highBack}}" data-fit-box style="position: relative; flex: none; max-width: 42%; height: 36px; padding: 0 12px; border-radius: 18px; border: 0.5px solid {{highBtnBorder}}; background: {{highBtnBg}}; color: {{highBtnFg}}; font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center"><span data-fit style="white-space: nowrap; font-size: 13px">{{highBtn}}</span></button>
 </div></template>
 
 <template data-if="hasBest"><div style="flex: none; display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 16px; background: {{bestBg}}; border: 0.5px solid {{bestBorder}}">

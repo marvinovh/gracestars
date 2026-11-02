@@ -807,6 +807,8 @@ def init_db():
                    "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
     try: cursor.execute("ALTER TABLE transactions ADD COLUMN own_fund INTEGER DEFAULT 0")   # 30.10.2026: покупка владельца на пополнение звезд бота — не выручка
     except Exception: pass
+    # «сообщить, когда цена вернётся» (02.11.2026): подписка с баннера «цена сейчас завышена», одно сообщение при выходе из режима 30%
+    cursor.execute("CREATE TABLE IF NOT EXISTS price_back (user_id INTEGER, pb_id INTEGER DEFAULT 0, created_at INTEGER, PRIMARY KEY (user_id, pb_id))")
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN answered_by INTEGER")   # 02.11.2026: кто указал сумму (он и платил) — бот E&E tasks ставит концепту задачу «перевести»
     except Exception: pass
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN asset TEXT DEFAULT 'TON'")   # 02.11.2026: пополнения кошелька в USDT тоже спрашиваем (TON | USDT)
@@ -2343,6 +2345,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
             saved_m = get_saved_markup_percent()
             set_markup_percent(saved_m)
             set_low_balance_mode(False)
+            asyncio.create_task(notify_price_back())   # подписавшимся «сообщить, когда цена вернётся»
             await log_to_group(
                 f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> @cakewatch <b>баланс кошелька восстановлен!</b>\n\n"
                 f"хватит примерно на: <b>{approx_stars} ⭐️</b> ({wallet_text(wallet_balance)}).\n"
@@ -11023,7 +11026,73 @@ def high_price_note(uid: int | None = None) -> dict | None:
     if pct < 1:
         return None
     return {"pct": pct, "title": "цена сейчас завышена", "short": "лучше купить чуть позже",
-            "text": "если не срочно, лучше купить чуть позже — когда цена вернется к обычной"}
+            "text": "если не срочно, лучше купить чуть позже — когда цена вернется к обычной",
+            "sub": bool(uid) and price_back_on(uid)}
+
+# --- «сообщить, когда цена вернётся» (02.11.2026, владелец): кнопка на баннере «цена сейчас завышена» (мини-апп, сайт).
+# одно сообщение, когда режим низкого баланса выключится; после отправки подписка удаляется. в партнерском боте — от его бота
+
+def price_back_on(uid: int, pb: int | None = None) -> bool:
+    pb = CUR_PB.get() if pb is None else pb
+    return bool(db_query("SELECT 1 FROM price_back WHERE user_id = ? AND pb_id = ?", (uid, int(pb or 0)), fetchone=True))
+
+def price_back_set(uid: int, on: bool, pb: int | None = None) -> bool:
+    pb = int((CUR_PB.get() if pb is None else pb) or 0)
+    if on:
+        db_query("INSERT OR IGNORE INTO price_back (user_id, pb_id, created_at) VALUES (?, ?, ?)", (uid, pb, int(time.time())), commit=True)
+    else:
+        db_query("DELETE FROM price_back WHERE user_id = ? AND pb_id = ?", (uid, pb), commit=True)
+    return on
+
+_price_back_busy = False
+
+async def notify_price_back():
+    """режим 30% выключился — пишем всем подписавшимся «цена снова в норме». подписка удаляется до отправки (разово, без повторов)"""
+    global _price_back_busy
+    if _price_back_busy:
+        return
+    _price_back_busy = True
+    try:
+        await asyncio.sleep(3)   # сначала пересчитается цена (refresh_star_price)
+        if get_low_balance_mode():
+            return
+        rows = db_query("SELECT user_id, pb_id FROM price_back ORDER BY created_at", fetchall=True) or []
+        sent = blocked = failed = 0
+        for uid, pb in rows:
+            db_query("DELETE FROM price_back WHERE user_id = ? AND pb_id = ?", (uid, pb), commit=True)
+            if block_reason(uid):
+                continue
+            tok = CUR_PB.set(pb or None)
+            try:
+                if pb and pb not in _pb_bots:
+                    failed += 1
+                    continue
+                try:
+                    price = await get_unit_price(uid)
+                except Exception:
+                    price = 0
+                text = ("<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> <b>цена на звезды снова в норме</b>\n\n"
+                        + (f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> сейчас 1 ⭐ — <b>{price:.2f} руб.</b>\n" if price else "")
+                        + "вы просили сообщить — можно покупать.")
+                btn = (InlineKeyboardButton(text="купить звезды", web_app=WebAppInfo(url=f"{WEBAPP_URL}/"), style="success", icon_custom_emoji_id="5323490746530050167")
+                       if WEBAPP_URL else InlineKeyboardButton(text="купить звезды", callback_data="buy_menu", style="success", icon_custom_emoji_id="5323490746530050167"))
+                await bot.send_message(uid, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[btn]]))
+                sent += 1
+            except TelegramForbiddenError:
+                blocked += 1
+            except Exception as e:
+                failed += 1
+                logging.warning(f"price_back {uid}: {e}")
+            finally:
+                CUR_PB.reset(tok)
+            await asyncio.sleep(0.05)
+        if rows:
+            await log_to_group(f"<tg-emoji emoji-id='5323795899661463954'>📉</tg-emoji> цена вернулась в норму — «сообщить, когда цена вернётся»: "
+                               f"отправлено {sent} из {len(rows)}" + (f" · заблокировали бота {blocked}" if blocked else "") + (f" · ошибки {failed}" if failed else ""), TOPIC_MAIN)
+    except Exception as e:
+        logging.error(f"notify_price_back: {e}")
+    finally:
+        _price_back_busy = False
 
 def plus_best_time(uid: int) -> dict | None:
     """подсказка для grace plus: когда звезда дешевле. у plus действуют только понижения наценки по часам (вечерней надбавки нет)"""

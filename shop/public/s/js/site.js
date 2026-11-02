@@ -199,7 +199,7 @@ function renderTicket() {
     if (dl) L.push(['выдача', `<span style="color:var(--ok)">≈ ${secTxt(dl)}</span>`]);
   }
   $('lines').innerHTML = L.map(([a, b]) => `<div class="ln"><span>${a}</span><span>${b}</span></div>`).join('')
-    + ((S.pshop || S.guest || {}).high_price ? `<div class="best high"><b>${esc((S.pshop || S.guest).high_price.title)} · </b>${esc((S.pshop || S.guest).high_price.text)}</div>` : '')
+    + ((S.pshop || S.guest || {}).high_price ? highPlate((S.pshop || S.guest).high_price) : '')
     + (S.pshop && S.pshop.best_time ? `<div class="best ${S.pshop.best_time.good ? 'good' : ''}"><b>grace plus · </b>${esc(S.pshop.best_time.text)}</div>` : '');
   $('pay-p').textContent = price != null ? money(price) + ' ₽' : '—';
   $('pay-t').textContent = logged ? 'оплатить' : 'войти и оплатить';
@@ -210,6 +210,26 @@ function renderTicket() {
   if (S.guest && S.guest.paused) { e.textContent = 'продажи временно на паузе — fragment недоступен. загляните через пару минут'; e.classList.remove('hidden'); }
   else if (S.tErr) { e.textContent = S.tErr; e.classList.remove('hidden'); }
   else e.classList.add('hidden');
+}
+
+// «сообщить, когда цена вернётся» (02.11.2026): кнопка в плашке «цена сейчас завышена» — бот напишет один раз, когда режим 30% выключится
+function highPlate(hp) {
+  const sub = !!(S.pshop && S.pshop.high_price && S.pshop.high_price.sub);
+  return `<div class="best high"><b>${esc(hp.title)} · </b>${esc(hp.text)}`
+    + `<button type="button" class="hpb${sub ? ' on' : ''}" data-pb-back${S.hpBusy ? ' disabled' : ''}>${sub ? '✓ сообщим в боте' : 'сообщить, когда цена вернётся'}</button></div>`;
+}
+
+async function priceBack() {
+  if (!S.token) return openLogin(() => priceBack());
+  const hp = S.pshop && S.pshop.high_price;
+  if (!hp || S.hpBusy) return;
+  S.hpBusy = true; renderTicket();
+  try {
+    const r = await api('/api/price_back', { method: 'POST', body: { on: !hp.sub } });
+    hp.sub = !!r.sub;
+    toast(r.sub ? 'напишем в Telegram-боте, когда цена вернётся к обычной' : 'не будем писать о цене');
+  } catch (e) { toast(e.message); }
+  S.hpBusy = false; renderTicket();
 }
 
 function renderMe() {
@@ -655,6 +675,7 @@ function bind() {
 
 async function init() {
   bind();
+  $('lines').addEventListener('click', e => { if (e.target.closest('[data-pb-back]')) { e.preventDefault(); priceBack(); } });
   try {
     S.guest = await api('/api/site/shop');
   } catch (e) {

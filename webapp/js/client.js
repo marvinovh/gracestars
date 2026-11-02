@@ -80,6 +80,21 @@ class MainScreen extends Screen {
       thumbLeft: isOther ? '50%' : '4px', selfFg: isOther ? '#9A949E' : '#FFC46B', otherFg: isOther ? '#FFC46B' : '#9A949E',
       who: (isOther ? (u ? 'в подарок ' + F.uname(u) : 'в подарок') : 'себе') + (d.bonus_stars && !prem ? ' · +' + d.bonus_stars + ' ★ бонусом' : ''),
       hasHigh: !!d.high_price, highTitle: d.high_price ? d.high_price.title : '', highText: d.high_price ? (d.high_price.short || d.high_price.text) : '',
+      highBtn: st.highBusy ? '…' : (d.high_price && d.high_price.sub ? '✓ сообщим' : 'сообщить'),
+      highBtnBg: d.high_price && d.high_price.sub ? 'rgba(50,215,75,0.14)' : 'rgba(255,106,85,0.18)',
+      highBtnBorder: d.high_price && d.high_price.sub ? 'rgba(50,215,75,0.45)' : 'rgba(255,138,112,0.6)',
+      highBtnFg: d.high_price && d.high_price.sub ? '#4CE06A' : '#FFB4A3',
+      async highBack() {   // «сообщить, когда цена вернётся»: одно сообщение от бота, когда режим 30% выключится; повторное нажатие — отписка
+        if (st.highBusy || !d.high_price) return;
+        const on = !d.high_price.sub;
+        UI.haptic('select'); self.setState({ highBusy: true });
+        try {
+          const r = await api('/price_back', { body: { on } });
+          d.high_price.sub = !!r.sub;
+          UI.toast(r.sub ? 'напишем в боте, когда цена вернётся к обычной' : 'не будем писать о цене', 'ok');
+        } catch (e) { UI.err(e); }
+        if (self.alive) self.setState({ highBusy: false });
+      },
       hasBest: !!d.best_time, bestText: d.best_time ? d.best_time.text : '', bestFg: d.best_time && d.best_time.good ? '#4CE06A' : '#FFC46B',
       bestBg: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.08)' : 'rgba(255,140,39,0.08)', bestBorder: d.best_time && d.best_time.good ? 'rgba(50,215,75,0.35)' : 'rgba(255,165,58,0.3)',
       hasDisc: d.discount > 0 || !!d.cond_discount, discPct: d.discount > 0 ? F.num(d.discount) : (d.cond_discount ? F.num(d.cond_discount.pct) : ''),

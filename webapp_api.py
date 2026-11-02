@@ -1323,6 +1323,14 @@ async def profile_fast_buy(request):
     qc("UPDATE users SET fast_buy = ? WHERE user_id = ?", (new, uid))
     return ok(fast_buy=bool(new))
 
+async def price_back(request):
+    """«сообщить, когда цена вернётся» с баннера «цена сейчас завышена»: {on: true|false} → {sub}"""
+    uid = uid_of(request)
+    on = bool((await body(request)).get("on", True))
+    if on and not B.get_low_balance_mode():
+        return err("цена уже в норме — можно покупать")
+    return ok(sub=B.price_back_set(uid, on, request.get("pb")))
+
 async def profile_alert(request):
     """оповещение о цене: тот же порог и те же проверки, что в боте. price пустой/0 — выключить"""
     uid = uid_of(request)
@@ -3429,6 +3437,7 @@ def make_app() -> web.Application:
     r.add_get("/api/profile", U(profile))
     r.add_post("/api/profile/fast_buy", U(profile_fast_buy))
     r.add_post("/api/profile/alert", U(profile_alert))
+    r.add_post("/api/price_back", U(price_back))
     r.add_post("/api/topup", U(topup))
     r.add_get("/api/plus", U(plus_get))
     r.add_post("/api/plus/theme", U(plus_theme))
