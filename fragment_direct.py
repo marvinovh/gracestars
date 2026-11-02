@@ -237,7 +237,10 @@ class FragmentSite:
     async def _page(self, page: str = "stars/buy") -> dict:
         """открывает страницу: ключ api и состояние кошелька в сессии {address, logged_in, ton_proof}"""
         # fragment иногда отдает страницу без ключа (сбой/заглушка; 31.10.2026 заказ #655 ушел из-за этого на медленный резерв) — до оплаты, повтор безопасен
-        for attempt in range(3):
+        # 02.11.2026 заказ #780: fragment.com ~10 с отдавал 500 (их nginx) — 3 попытки за 3 с не пережили, резерв fragment-api тоже упал.
+        # при 5xx/обрыве связи ждём дольше (до ~40 с): заявка ещё не создана, деньги не уходили
+        delays = [1, 2, 3, 5, 8, 10, 12]
+        for attempt in range(len(delays) + 1):
             status = 0
             try:
                 async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
@@ -250,8 +253,10 @@ class FragmentSite:
             m = re.search(r"api\?hash=([0-9a-f]+)", text)
             if m:
                 break
-            if attempt < 2:
-                await asyncio.sleep(1.0 + attempt)
+            down = status >= 500 or status == 0
+            if attempt >= (len(delays) if down else 2):
+                break
+            await asyncio.sleep(delays[attempt])
         if not m:
             snip = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))[:100]
             raise DirectError(f"fragment: не нашел ключ api на странице (http {status}: {snip})", code="INVALID_COOKIES")

@@ -8875,6 +8875,12 @@ PB_RETRY_INTERVAL = 60        # как часто смотрим список п
 PB_RETRY_DELAY = 90           # не раньше, чем через столько секунд после оплаты (сбой мог быть коротким)
 PB_RETRY_MAX_AGE = 6 * 3600   # старше — только вручную
 PB_RETRY_TRIES = 1            # автоматических повторов на заказ
+# временный сбой на стороне fragment (их сервер 5xx, «temporary connection problem») — пробуем чаще: через 1,5 / 5 / 15 / 30 мин после оплаты
+PB_RETRY_TEMP_AT = [90, 300, 900, 1800]
+_FRAG_TEMP_RX = re.compile(r"TEMPORARY_FRAGMENT|ключ api|http 5\d\d|нет связи с fragment|Internal Server Error", re.I)
+
+def _frag_temp(reason) -> bool:
+    return bool(reason) and bool(_FRAG_TEMP_RX.search(str(reason)))
 
 def _json_list(key: str) -> list:
     try: return json.loads(_setting(key, "[]") or "[]")
@@ -8899,10 +8905,14 @@ async def problem_auto_retry():
     now = time.time()
     for o in find_problem_orders():
         oid = o["id"]
-        if o["status"] != "failed" or oid in ambiguous or int(tries.get(str(oid), 0)) >= PB_RETRY_TRIES:
+        n = int(tries.get(str(oid), 0))
+        temp = _frag_temp(o.get("reason"))
+        plan = PB_RETRY_TEMP_AT if temp else [PB_RETRY_DELAY] * PB_RETRY_TRIES
+        if o["status"] != "failed" or oid in ambiguous or n >= len(plan):
             continue
-        if o["paid_at"] < since or now - o["paid_at"] < PB_RETRY_DELAY or now - o["paid_at"] > PB_RETRY_MAX_AGE:
+        if o["paid_at"] < since or now - o["paid_at"] < plan[n] or now - o["paid_at"] > PB_RETRY_MAX_AGE:
             continue
+        last_try = n + 1 >= len(plan)
         lock = f"redeliver:{oid}"
         if lock in payment_locks:
             continue
@@ -8927,6 +8937,9 @@ async def problem_auto_retry():
                                    f"первая попытка не удалась ({html.escape(str(o['reason'] or 'без причины')[:120])}). клиент уведомлен, продажа записана.", TOPIC_MAIN)
             else:
                 if fctx.get("ambiguous"): mark_ambiguous(oid)
+                elif not last_try and _frag_temp(fctx.get("err_text")):
+                    logging.warning(f"автоповтор #{oid}: fragment всё ещё сбоит ({str(fctx.get('err_text'))[:100]}) — попытка {n + 1} из {len(plan)}, повторю позже")
+                    continue
                 await log_to_group(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>автоповтор заказа #{oid} не помог</b>\n\n{what} для {html.escape(str(o['recipient']))}, {o['amount']:.2f} руб.\n"
                                    f"причина: {html.escape(str(fctx.get('err_text') or 'неизвестно')[:150])}"
                                    + ("\n<b>fragment не ответил вовремя — звезды могли уйти, сначала проверьте кошелек</b>" if fctx.get("ambiguous") else "")
