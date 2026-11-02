@@ -3003,6 +3003,10 @@ async def fragment_health_scheduler():
             kind = None
             if fragment_direct_on():
                 okd, why = await direct_alive()
+                if not okd:   # страница fragment бывает с 500, а покупки при этом идут — свежая удачная выдача важнее проверки страницы
+                    r = db_query("SELECT MAX(ts) FROM fragment_attempts WHERE ok = 1", fetchone=True)
+                    if r and r[0] and time.time() - int(r[0]) < 300:
+                        okd, why = True, ""
                 note_api("fragment_direct", okd, why)
                 if not okd:
                     kind, last_err = "net", why
