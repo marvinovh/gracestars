@@ -2121,8 +2121,10 @@ async def wallet_watcher_scheduler():
             bal = await get_ton_balance_raw(WALLET_ADDRESS) if WALLET_ADDRESS else None
             if bal is None or bal <= 0:
                 continue  # ошибка сети — не сбрасываем сохраненное значение
-            if last is not None and bal - last >= 0.01:
-                await check_wallet_and_adjust_markup(bal)
+            cost = get_star_cost_ton_db()
+            low_now = cost > 0 and int(max(0.0, bal - 0.05) / cost) < LOW_WALLET_STARS
+            if (last is not None and bal - last >= 0.01) or (low_now and not get_low_balance_mode()):
+                await check_wallet_and_adjust_markup(bal)   # пополнение или кошелёк опустел — режим наценки меняется за ~10 с
             last = bal
         except Exception as e:
             logging.error(f"wallet_watcher error: {e}")
@@ -2144,20 +2146,13 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
         await notify_wallet_topup(wallet_balance, approx_stars)
         
         is_low = get_low_balance_mode()
-        ton_rub = await price_rate_rub()
-        
+
         if approx_stars < LOW_WALLET_STARS and not is_low:
             current_m = get_base_markup()
             if current_m != 30.0:
                 set_saved_markup_percent(current_m)
             set_markup_percent(30.0)
             set_low_balance_mode(True)
-            
-            if ton_rub > 0:
-                cost_rub = current_star_cost_ton * ton_rub
-                new_price = round(cost_rub * (1 + (30.0 / 100.0)), 2)
-                set_star_price(new_price)
-                
             await log_to_group(
                 f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch <b>внимание! низкий баланс кошелька!</b>\n\n"
                 f"осталось примерно на: <b>{approx_stars} ⭐</b> ({wallet_balance:.2f} TON).\n"
@@ -2169,18 +2164,14 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
             saved_m = get_saved_markup_percent()
             set_markup_percent(saved_m)
             set_low_balance_mode(False)
-            
-            if ton_rub > 0:
-                cost_rub = current_star_cost_ton * ton_rub
-                new_price = round(cost_rub * (1 + (saved_m / 100.0)), 2)
-                set_star_price(new_price)
-                
             await log_to_group(
                 f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> @cakewatch <b>баланс кошелька восстановлен!</b>\n\n"
                 f"хватит примерно на: <b>{approx_stars} ⭐️</b> ({wallet_balance:.2f} TON).\n"
                 f"возвращена обычная наценка: <b>{saved_m}%</b>.", 
                 TOPIC_MAIN
             )
+        if get_low_balance_mode() != is_low:
+            await refresh_star_price(force_log=True)   # новая цена и лог о ней — сразу, а не через 5 мин
     except Exception as e:
         logging.error(f"Ошибка проверки баланса для наценки: {e}")
 
@@ -4571,44 +4562,51 @@ async def daily_stats_scheduler():
             except Exception as e:
                 logging.error(f"daily_stats_scheduler: месячный отчет: {e}")
 
+_last_logged_price = 0.0
+
+async def refresh_star_price(force_log: bool = False, ton_rub: float = 0.0, ton_usd: float = 0.0):
+    """пересчитать цену 1 ⭐, записать точку графика и, если цена сдвинулась на 10 коп. (или force_log — сменился режим наценки),
+    сразу написать в инфо. Вызывается планировщиком раз в 5 мин и сразу при входе/выходе из режима низкого баланса —
+    раньше смена режима сама писала цену, и лог «автоматическое обновление цены» приходил только при следующем сдвиге цены"""
+    global _last_logged_price
+    if ton_rub <= 0:
+        ton_rub, ton_usd = await get_rates()
+    if ton_rub <= 0:
+        return
+    current_star_cost_ton = get_star_cost_ton_db()
+    markup = get_markup_percent()
+    cost_rub = current_star_cost_ton * (await price_rate_rub() or ton_rub)
+    new_price = round(cost_rub * (1 + (markup / 100.0)), 2)
+    res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
+    old_price = round(float(res[0]), 2) if res and res[0] else 0.0
+    if _last_logged_price == 0.0:
+        _last_logged_price = old_price
+    if new_price != old_price or not db_query("SELECT 1 FROM our_price_points LIMIT 1", fetchone=True):
+        set_star_price(new_price)
+        db_query("INSERT OR REPLACE INTO our_price_points (ts, price, markup) VALUES (?, ?, ?)", (int(time.time()), new_price, markup), commit=True)
+    if (force_log and new_price != _last_logged_price) or abs(new_price - _last_logged_price) >= 0.10:
+        log_msg = (
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>автоматическое обновление цены</b>\n\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> новый курс: <b>{new_price:.2f} руб.</b> за 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> курс TON: {ton_rub:.2f} руб. (${ton_usd:.2f})\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> цена 1 ⭐ на fragment: <b>{fragment_price_text(float(_setting('star_base_ton', current_star_cost_ton)), current_star_cost_ton, float(_setting('star_commission_pct', 0)))}</b>\n"
+            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> себестоимость 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>: {cost_rub:.4f} руб.\n"
+            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> текущая наценка: {markup}%"
+        )
+        _last_logged_price = new_price
+        await log_to_group(log_msg, TOPIC_MAIN)
+
 async def price_update_scheduler():
-    last_logged_price = 0.0
     while True:
         try:
             ton_rub, ton_usd = await get_rates()
-            
             await refresh_fragment_price()
-            
-            current_star_cost_ton = get_star_cost_ton_db()
             await check_wallet_and_adjust_markup()
             await check_bot_star_balance()
             await check_wallet_runway_alert()
             await surge_expiry_notice()
             record_competitor_points()
-
-            if ton_rub > 0:
-                markup = get_markup_percent()
-                cost_rub = current_star_cost_ton * (await price_rate_rub() or ton_rub)
-                new_price = round(cost_rub * (1 + (markup / 100.0)), 2)
-
-                res = db_query("SELECT value FROM settings WHERE key = 'star_price'", fetchone=True)
-                old_price = round(float(res[0]), 2) if res and res[0] else 0.0
-                if last_logged_price == 0.0: last_logged_price = old_price
-
-                if new_price != old_price or not db_query("SELECT 1 FROM our_price_points LIMIT 1", fetchone=True):
-                    set_star_price(new_price)
-                    db_query("INSERT OR REPLACE INTO our_price_points (ts, price, markup) VALUES (?, ?, ?)", (int(time.time()), new_price, markup), commit=True)
-                    if abs(new_price - last_logged_price) >= 0.10:
-                        log_msg = (
-                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>автоматическое обновление цены</b>\n\n"
-                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> новый курс: <b>{new_price:.2f} руб.</b> за 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>\n"
-                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> курс TON: {ton_rub:.2f} руб. (${ton_usd:.2f})\n"
-                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> цена 1 ⭐ на fragment: <b>{fragment_price_text(float(_setting('star_base_ton', current_star_cost_ton)), current_star_cost_ton, float(_setting('star_commission_pct', 0)))}</b>\n"
-                            f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> себестоимость 1 <tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji>: {cost_rub:.4f} руб.\n"
-                            f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> текущая наценка: {markup}%"
-                        )
-                        await log_to_group(log_msg, TOPIC_MAIN)
-                        last_logged_price = new_price
+            await refresh_star_price(ton_rub=ton_rub, ton_usd=ton_usd)
         except Exception as e:
             logging.error(f"Ошибка в планировщике цен: {e}")
         await asyncio.sleep(300)
