@@ -453,7 +453,7 @@ async def main():
             def __init__(self, msg, sent=False, code=""):
                 super().__init__(msg); self.sent, self.code = sent, code
         mode, calls, legacy = {"v": "ok"}, [], {"n": 0}
-        async def fake_buy(site, wallet, kind, username, qty, expected):
+        async def fake_buy(site, wallet, kind, username, qty, expected, pay="ton"):
             calls.append((kind, username, qty, round(expected, 4)))
             if mode["v"] == "fail_before": raise DErr("заявка не создана", sent=False, code="X")
             if mode["v"] == "sent_unknown": raise DErr("перевод отправлен, сеть не ответила", sent=True, code="TIMEOUT")
@@ -462,7 +462,8 @@ async def main():
         def counting(self, wait=False, **k):
             legacy["n"] += 1; return orig_buy_stars(self, wait=wait, **k)
         FakeFragment.buy_stars = counting
-        bot.fragment_direct = SimpleNamespace(DirectError=DErr, buy=fake_buy, Wallet=lambda *a: SimpleNamespace(private_key=b"k"), FragmentSite=lambda *a: object())
+        async def no_pace(*a): pass
+        bot.fragment_direct = SimpleNamespace(DirectError=DErr, buy=fake_buy, Wallet=lambda *a: SimpleNamespace(private_key=b"k"), FragmentSite=lambda *a: object(), pace_toncenter=no_pace)
         bot._direct.clear()
         try:
             assert not bot.fragment_direct_on()                                   # по умолчанию выключено

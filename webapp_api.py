@@ -1708,7 +1708,8 @@ async def admin_summary(request):
     cost_ton = B.get_star_cost_ton_db()
     ton_rub = (await B.get_rates())[0] or float(B._setting("last_ton_rub", 0) or 0)   # живой курс (кэш 30 с), сохраненный — запасной
     wallet = float(B._setting("last_wallet_ton", 0) or 0)
-    approx = int(max(0, wallet - 0.05) / cost_ton) if cost_ton > 0 else 0
+    wallet_usdt = float(B._setting("last_wallet_usdt", 0) or 0)   # USDT на кошельке (оплата fragment в USDT, 02.11.2026)
+    approx = int(max(0, B.wallet_equiv_ton(wallet, wallet_usdt) - 0.05) / cost_ton) if cost_ton > 0 else 0
     run_days, rate = B.wallet_runway(wallet)
     day_start = int(datetime.datetime.now(B.MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     _, _, profit_all = B.net_profit()
@@ -1753,7 +1754,7 @@ async def admin_summary(request):
         hit=hit_pack(), hit_buyers=_hit_buyers(), turnover=sold_all[2] + B.plus_income()[1], sub_pct=(sub_passed / sub_total * 100) if sub_total else 0, sub_passed=sub_passed, sub_total=sub_total,
         price=price, markup=B.get_markup_percent(), base=base, weekend=weekend, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * (B.ton_cost_rate() or ton_rub), frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
-        ton_rub=ton_rub, cost_rate=B.ton_cost_rate(), wallet=wallet, approx=approx, runway=run_days, rate=rate,
+        ton_rub=ton_rub, cost_rate=B.ton_cost_rate(), wallet=wallet, wallet_usdt=round(wallet_usdt, 2), usdt_cost_rate=B.usdt_cost_rate(), approx=approx, runway=run_days, rate=rate,
         bot_stars=await bot_star_balance(), stars_low=B.LOW_STARS_LIMIT,
         problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
                    "reason": o["reason"] or ("выдача не завершилась" if o["status"] != "failed" else "fragment отказал"), "ago": B.humanize_sec(time.time() - o["paid_at"])} for o in problems],

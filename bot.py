@@ -586,6 +586,8 @@ def init_db():
     """)
     try: cursor.execute("ALTER TABLE star_costs ADD COLUMN free INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
+    try: cursor.execute("ALTER TABLE star_costs ADD COLUMN usdt REAL")   # 02.11.2026: выдача оплачена fragment в USDT — сколько USDT ушло (NULL — в TON)
+    except sqlite3.OperationalError: pass
     
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS orders (
@@ -804,6 +806,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS ton_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ton REAL, bal_before REAL, market REAL, rate REAL, avg_after REAL, "
                    "status TEXT, kind TEXT, chat_id INTEGER, msg_id INTEGER, answered_at INTEGER)")   # пополнения кошелька и курс закупки (26.10.2026)
     try: cursor.execute("ALTER TABLE transactions ADD COLUMN own_fund INTEGER DEFAULT 0")   # 30.10.2026: покупка владельца на пополнение звезд бота — не выручка
+    except Exception: pass
+    try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN asset TEXT DEFAULT 'TON'")   # 02.11.2026: пополнения кошелька в USDT тоже спрашиваем (TON | USDT)
     except Exception: pass
     try: cursor.execute("ALTER TABLE ton_lots ADD COLUMN rub REAL")   # сколько рублей потрачено на пополнение (29.10.2026: спрашиваем сумму, курс = rub / ton)
     except Exception: pass
@@ -2017,6 +2021,108 @@ async def get_ton_balance(address: str) -> float:
         return _bal_cache["val"]
     return 0.0
 
+# --- USDT на кошельке (02.11.2026): fragment принимает оплату звезд и premium в USDT (сеть TON). владелец может пополнять кошелек долларами ---
+USDT_MASTER = "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"
+USDT_PAY = 1             # чем платить fragment: 0 — только TON, 1 — что дешевле по курсу закупки (и на что хватает), 2 — сначала USDT
+USDT_GAS_EST_TON = 0.015  # оценка газа одного перевода USDT: fragment прикладывает 0,05 TON, излишек возвращается (уточнить по первой живой выдаче)
+USDT_MIN_TON = 0.07      # без стольких TON на кошельке перевод USDT не отправить (газ платится в TON)
+WALLET_TOPUP_MIN_USDT = 1.0
+_usdt_cache = {"ts": 0.0, "val": None, "jw": None}
+_usdt_lock = asyncio.Lock()
+
+def _raw_addr(a) -> str:
+    """адрес в сыром виде 0:hex (для сравнения EQ…/UQ…/0:…); не разобрался — как есть"""
+    try:
+        from pytoniq_core import Address
+        return Address(str(a)).to_str(is_user_friendly=False).lower()
+    except Exception:
+        return str(a or "").lower()
+
+async def get_usdt_balance_raw() -> float | None:
+    """USDT на кошельке или None — toncenter не ответил (ошибку не путать с нулем). кэш 4 с; адрес нашего jetton-кошелька — в _usdt_cache['jw']"""
+    if not WALLET_ADDRESS:
+        return None
+    async with _usdt_lock:
+        if time.time() - _usdt_cache["ts"] < 4 and _usdt_cache["val"] is not None:
+            return _usdt_cache["val"]
+        headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        for attempt in range(2):
+            try:
+                await tc_pace()
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+                    async with session.get("https://toncenter.com/api/v3/jetton/wallets", headers=headers,
+                                           params={"owner_address": WALLET_ADDRESS, "jetton_address": USDT_MASTER, "limit": 1}) as resp:
+                        status, data = resp.status, await resp.json(content_type=None)
+                if status == 200 and isinstance(data, dict) and "jetton_wallets" in data:
+                    w = (data["jetton_wallets"] or [None])[0]
+                    val = int(w.get("balance") or 0) / 1e6 if w else 0.0
+                    _usdt_cache.update(ts=time.time(), val=val, jw=_raw_addr(w["address"]) if w else None)
+                    if abs(float(_setting("last_wallet_usdt", 0) or 0) - val) >= 0.000001:
+                        _set_setting("last_wallet_usdt", round(val, 6))
+                    return val
+                if status == 429:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+            except Exception as e:
+                logging.warning(f"usdt balance: {type(e).__name__}: {e}")
+            await asyncio.sleep(1.0)
+        return None
+
+def usdt_per_star() -> float:
+    """цена 1 ⭐ на fragment в USDT (по последней оплате в USDT; по умолчанию $0,015 — видно в заявке)"""
+    try:
+        v = float(_setting("usdt_per_star", 0.015) or 0.015)
+    except ValueError:
+        v = 0.015
+    return v if v > 0 else 0.015
+
+def ton_per_usdt() -> float:
+    """курс fragment: сколько TON стоит 1 USDT покупки (цена звезды в TON / в USDT). по нему USDT-оплаты пересчитываются в TON:
+    поиск оплаты в кошельке, запас кошелька, cost_ton у API-партнеров"""
+    c = get_star_cost_ton_db()
+    return c / usdt_per_star() if c > 0 else 0.0
+
+def expected_usdt(kind: str, qty: int) -> float:
+    if kind == "premium":
+        v = float(_setting(f"premium_usdt_{int(qty)}", 0) or 0)
+        k = ton_per_usdt()
+        return v if v > 0 else (premium_ton(int(qty)) / k if k > 0 else 0.0)
+    return int(qty) * usdt_per_star()
+
+def usdt_cost_rate() -> float | None:
+    """средний курс закупки USDT (₽ за 1 USDT) или None — не указан (тогда по рынку)"""
+    try:
+        v = float(_setting("usdt_cost_rate") or 0)
+    except ValueError:
+        v = 0.0
+    return v if v > 0 else None
+
+async def usdt_rub_market() -> float:
+    """рыночный курс USDT в рублях: курс TON в рублях / в долларах (тот же tonapi, что у TON)"""
+    ton_rub, ton_usd = await get_rates()
+    if ton_rub > 0 and ton_usd > 0:
+        v = ton_rub / ton_usd
+        _set_setting("last_usdt_rub", round(v, 4))
+        return v
+    return float(_setting("last_usdt_rub", 0) or 0)
+
+async def usdt_rate_rub() -> float:
+    """курс для себестоимости покупок в USDT: средний курс закупки, если указан, иначе рыночный"""
+    return usdt_cost_rate() or await usdt_rub_market()
+
+def wallet_equiv_ton(ton: float, usdt: float | None = None) -> float:
+    """запас кошелька в пересчете на TON по курсу fragment: TON + USDT. USDT считаются, только если есть TON на газ перевода"""
+    if usdt is None:
+        usdt = float(_setting("last_wallet_usdt", 0) or 0)
+    k = ton_per_usdt()
+    return max(0.0, ton or 0.0) + (usdt * k if usdt > 0 and k > 0 and (ton or 0) >= USDT_MIN_TON else 0.0)
+
+def wallet_text(ton: float, usdt: float | None = None) -> str:
+    """«12.34 TON» или «12.34 TON + 50.00 USDT»"""
+    if usdt is None:
+        usdt = float(_setting("last_wallet_usdt", 0) or 0)
+    return f"{ton:.2f} TON" + (f" + {usdt:.2f} USDT" if usdt >= 0.01 else "")
+
 _rates_cache = {"ts": 0.0, "val": (0.0, 0.0)}
 _rates_lock = asyncio.Lock()
 
@@ -2109,27 +2215,94 @@ async def wallet_incoming_since(since_ts: int) -> float | None:
         v = int((t.get("in_msg") or {}).get("value") or 0)
         if v <= 0 or not (t.get("in_msg") or {}).get("source") or lt <= seen or int(t["utime"]) < since_ts - 30:
             continue
+        if _usdt_cache.get("jw") and _raw_addr(t["in_msg"]["source"]) == _usdt_cache["jw"]:
+            continue   # излишек газа перевода USDT и уведомления jetton-кошелька — не пополнение TON
         total += v / 1e9; mx = max(mx, lt)
     if mx > seen:
         _set_setting("topup_seen_lt", mx)
     return total or None
+
+async def usdt_incoming_since(since_ts: int) -> float | None:
+    """сумма входящих переводов USDT на кошелек после since_ts (toncenter v3, каждый перевод один раз — settings.usdt_seen_lt). None — сеть не ответила"""
+    if not WALLET_ADDRESS or since_ts <= 0:
+        return None
+    try:
+        headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+        await tc_pace()
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://toncenter.com/api/v3/jetton/transfers", headers=headers, timeout=aiohttp.ClientTimeout(total=10),
+                                   params={"owner_address": WALLET_ADDRESS, "jetton_master": USDT_MASTER, "direction": "in", "limit": 50, "sort": "desc"}) as resp:
+                data = await resp.json(content_type=None)
+        rows = data.get("jetton_transfers") if isinstance(data, dict) else None
+        if rows is None:
+            return None
+    except Exception as e:
+        logging.warning(f"usdt_incoming_since: {e}")
+        return None
+    seen = int(_setting("usdt_seen_lt", 0) or 0)
+    total, mx = 0.0, seen
+    for t in rows:
+        lt = int(t.get("transaction_lt") or 0)
+        if lt <= seen or int(t.get("transaction_now") or 0) < since_ts - 30 or t.get("transaction_aborted"):
+            continue
+        total += int(t.get("amount") or 0) / 1e6; mx = max(mx, lt)
+    if mx > seen:
+        _set_setting("usdt_seen_lt", mx)
+    return total or None
+
+async def notify_usdt_topup(usdt: float, ton: float | None = None):
+    """баланс USDT вырос — лог в инфо и вопрос владельцу «сколько рублей потратил» (курс закупки USDT для себестоимости, ДДС)"""
+    last_raw = _setting("usdt_seen_bal")
+    last_ts = int(float(_setting("usdt_seen_ts", 0) or 0))
+    if last_raw is not None and abs(float(last_raw) - usdt) < 0.000001:
+        return
+    _set_setting("usdt_seen_bal", round(usdt, 6))
+    _set_setting("usdt_seen_ts", int(time.time()))
+    if last_raw is None:
+        return   # первый запуск: только запоминаем
+    last = float(last_raw)
+    if usdt - last < WALLET_TOPUP_MIN_USDT:
+        return
+    inc = await usdt_incoming_since(last_ts)
+    got = inc if inc and inc >= (usdt - last) - 0.01 else usdt - last
+    before = max(0.0, usdt - got)
+    k = ton_per_usdt()
+    stars = int(wallet_equiv_ton(ton if ton is not None else float(_setting("last_wallet_ton", 0) or 0), usdt) / get_star_cost_ton_db()) if get_star_cost_ton_db() > 0 else 0
+    await log_to_group(
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>кошелёк пополнен на {got:.2f} USDT</b>\n\n"
+        f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> было {last:.2f}, стало <b>{usdt:.2f} USDT</b>"
+        + (f" (≈ {usdt * k:.2f} TON по курсу fragment)" if k > 0 else "") + "\n"
+        f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> всего на кошельке хватит примерно на: <b>{stars} ⭐</b>"
+        + ("" if (ton or 0) >= USDT_MIN_TON else f"\n<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch на кошельке меньше {USDT_MIN_TON} TON — нечем платить газ перевода USDT, докиньте немного TON"),
+        TOPIC_MAIN)
+    try:
+        await ask_ton_rate(got, before, "topup", "USDT")
+    except Exception as e:
+        logging.error(f"ask_ton_rate usdt: {e}")
 
 WALLET_WATCH_INTERVAL = 10  # секунд между проверками баланса кошелька
 
 async def wallet_watcher_scheduler():
     """быстрая проверка баланса: пополнение замечаем за ~10 секунд (раньше — до 5 минут), сразу шлем уведомление и снимаем режим низкого баланса"""
     last = None
+    last_usdt = None
     while True:
         await asyncio.sleep(WALLET_WATCH_INTERVAL)
         try:
             bal = await get_ton_balance_raw(WALLET_ADDRESS) if WALLET_ADDRESS else None
             if bal is None or bal <= 0:
                 continue  # ошибка сети — не сбрасываем сохраненное значение
+            usdt = await get_usdt_balance_raw()
+            if usdt is not None:
+                await notify_usdt_topup(usdt, bal)
             cost = get_star_cost_ton_db()
-            low_now = cost > 0 and int(max(0.0, bal - 0.05) / cost) < LOW_WALLET_STARS
-            if (last is not None and bal - last >= 0.01) or (low_now and not get_low_balance_mode()):
+            low_now = cost > 0 and int(max(0.0, wallet_equiv_ton(bal, usdt) - 0.05) / cost) < LOW_WALLET_STARS
+            usdt_up = usdt is not None and last_usdt is not None and usdt - last_usdt >= 0.01
+            if (last is not None and bal - last >= 0.01) or usdt_up or (low_now and not get_low_balance_mode()):
                 await check_wallet_and_adjust_markup(bal)   # пополнение или кошелёк опустел — режим наценки меняется за ~10 с
             last = bal
+            if usdt is not None:
+                last_usdt = usdt
         except Exception as e:
             logging.error(f"wallet_watcher error: {e}")
 
@@ -2144,7 +2317,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
         if current_star_cost_ton <= 0:
             return
             
-        safe_balance = max(0.0, wallet_balance - 0.05)
+        safe_balance = max(0.0, wallet_equiv_ton(wallet_balance) - 0.05)   # TON + USDT в пересчете по курсу fragment
         approx_stars = int(safe_balance / current_star_cost_ton)
         
         await notify_wallet_topup(wallet_balance, approx_stars)
@@ -2159,7 +2332,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
             set_low_balance_mode(True)
             await log_to_group(
                 f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> @cakewatch <b>внимание! низкий баланс кошелька!</b>\n\n"
-                f"осталось примерно на: <b>{approx_stars} ⭐</b> ({wallet_balance:.2f} TON).\n"
+                f"осталось примерно на: <b>{approx_stars} ⭐</b> ({wallet_text(wallet_balance)}).\n"
                 f"наценка автоматически увеличена до <b>30%</b>.", 
                 TOPIC_MAIN
             )
@@ -2170,7 +2343,7 @@ async def check_wallet_and_adjust_markup(balance: float | None = None):
             set_low_balance_mode(False)
             await log_to_group(
                 f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> @cakewatch <b>баланс кошелька восстановлен!</b>\n\n"
-                f"хватит примерно на: <b>{approx_stars} ⭐️</b> ({wallet_balance:.2f} TON).\n"
+                f"хватит примерно на: <b>{approx_stars} ⭐️</b> ({wallet_text(wallet_balance)}).\n"
                 f"возвращена обычная наценка: <b>{saved_m}%</b>.", 
                 TOPIC_MAIN
             )
@@ -3050,7 +3223,7 @@ async def fragment_health_scheduler():
                 if bal is None:
                     continue
                 cost = get_star_cost_ton_db()
-                if cost > 0 and (bal - 0.05) / cost >= 50:
+                if cost > 0 and (wallet_equiv_ton(bal, await get_usdt_balance_raw()) - 0.05) / cost >= 50:
                     await resume_fragment("баланс кошелька пополнен.")
         except Exception as e:
             logging.error(f"fragment_health_scheduler error: {e}")
@@ -3132,13 +3305,37 @@ async def fetch_wallet_out_txs(limit: int = 30) -> list:
         logging.warning(f"fetch_wallet_out_txs: {e}")
         return []
     out = []
+    k = ton_per_usdt()
     for t in data.get("result", []) if data.get("ok") else []:
         outs = t.get("out_msgs") or []
         if not outs:
             continue
-        val = sum(int(m.get("value") or 0) for m in outs)
+        val = 0
+        for m in outs:
+            v = int(m.get("value") or 0)
+            u = _usdt_to_fragment(m)
+            if u is not None and k > 0:   # оплата fragment в USDT: считаем ее сумму в TON по курсу fragment, а не 0,05 TON газа
+                v = int(u * k * 1e9)
+            val += v
         out.append((int(t["utime"]), val, _b64_to_hex(t["transaction_id"]["hash"])))
     return out
+
+_FRAG_ADDRS: set = set()
+
+def _usdt_to_fragment(m: dict) -> float | None:
+    """исходящее сообщение — перевод USDT на адрес fragment? сколько USDT, иначе None"""
+    body = (m.get("msg_data") or {}).get("body")
+    if not body or fragment_direct is None:
+        return None
+    try:
+        if not _FRAG_ADDRS:
+            _FRAG_ADDRS.update({_raw_addr(fragment_direct.FRAGMENT_TON_ADDRESS), _raw_addr(fragment_direct.FRAGMENT_PREMIUM_ADDRESS)})
+        jt = fragment_direct.parse_jetton_transfer(fragment_direct.Cell.one_from_boc(fragment_direct.b64any(body)))
+        if jt and jt["dest"] is not None and _raw_addr(jt["dest"].to_str()) in _FRAG_ADDRS:
+            return jt["amount"] / 1e6
+    except Exception:
+        pass
+    return None
 
 async def find_wallet_tx_hash(t_from: float, t_to: float, cost_ton: float | None = None, retries: int = 2):
     """хэш исходящей транзакции кошелька за интервал (fragment-api не отдает transaction_hash в ответе, а сама транзакция в сети уже есть).
@@ -3200,8 +3397,14 @@ async def tx_hash_backfill_scheduler():
         await asyncio.sleep(120)
 
 async def record_star_cost(stars: int, result=None, free: bool = False):
-    """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети"""
+    """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети.
+    оплачено в USDT — USDT по курсу закупки USDT + газ перевода"""
     try:
+        if getattr(result, "currency", "ton") == "usdt":
+            cost_rub = await usdt_cost_rub(result.cost_usdt)
+            db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt) VALUES (?, ?, ?, ?, ?)", (stars, cost_rub, int(time.time()), int(free), result.cost_usdt), commit=True)
+            logging.info(f"себестоимость {stars} ⭐: {result.cost_usdt:.4f} USDT + газ ≈{USDT_GAS_EST_TON} TON = {cost_rub:.4f} руб.")
+            return
         est_ton = stars * get_star_cost_ton_db()
         actual_ton, src = est_ton, "прайс"
         if result is not None and est_ton > 0:
@@ -3407,18 +3610,63 @@ class WalletEmpty(Exception):
     откатился на fragment-api, тот через 88 с ответил «выдано» со стоимостью, а перевода с кошелька не было — клиенту написали «звёзды пришли»"""
 
 
-async def wallet_empty_fail(what: str, ctx: dict | None):
+async def wallet_empty_fail(what: str, ctx: dict | None, why: str = "на кошельке не хватает TON"):
     """нехватка TON: заказ не выдан (оплата картой → проблемный, с баланса → возврат), продажи на паузу «баланс» до пополнения кошелька
     (снимается сама в fragment_health_scheduler), алерт с @cakewatch. оплаченные во время паузы заказы выдадутся после пополнения"""
-    log_fragment_attempt(False, "на кошельке не хватает TON", 0, what)
+    why = (why or "на кошельке не хватает TON").removeprefix("WalletEmpty: ")
+    log_fragment_attempt(False, why, 0, what)
     if ctx is not None:
-        ctx["err_text"] = "на кошельке не хватает TON — звёзды не отправлены"
+        ctx["err_text"] = f"{why} — звёзды не отправлены"
         ctx["wallet_empty"] = True
-    await pause_fragment("balance", f"на кошельке не хватает TON: {what}. пополните кошелёк — продажи включатся сами, заказ выдастся автоповтором")
+    await pause_fragment("balance", f"{why}: {what}. пополните кошелёк (TON или USDT) — продажи включатся сами, заказ выдастся автоповтором")
 
+
+async def pick_pay(kind: str, qty: int, expected_ton: float) -> tuple[str, float]:
+    """чем платить fragment: ('ton', сумма в TON) или ('usdt', сумма в USDT).
+    USDT_PAY=1 — что дешевле по курсу закупки (вместе с газом перевода USDT), но только из того, на что хватает; 2 — USDT, если хватает"""
+    if USDT_PAY <= 0 or fragment_direct is None:
+        return "ton", expected_ton
+    # баланс USDT раз в 10 с обновляет wallet_watcher — берем из кэша и не ждем сеть в выдаче. кэша нет (старт бота, сбой сети) —
+    # платим TON, а баланс обновляем в фоне: следующая выдача уже увидит USDT
+    usdt = _usdt_cache["val"] if time.time() - _usdt_cache["ts"] < 60 else None
+    if usdt is None:
+        if not _usdt_lock.locked():
+            asyncio.create_task(get_usdt_balance_raw())
+        return "ton", expected_ton
+    exp_u = expected_usdt(kind, qty)
+    if not usdt or exp_u <= 0:
+        return "ton", expected_ton
+    ton = await get_ton_balance_raw(WALLET_ADDRESS)
+    if ton is None:
+        return "ton", expected_ton
+    usdt_ok = usdt >= exp_u * 1.01 and ton >= USDT_MIN_TON
+    ton_ok = ton >= expected_ton + 0.06
+    if not usdt_ok:
+        return "ton", expected_ton
+    if not ton_ok or USDT_PAY >= 2:
+        return "usdt", exp_u
+    ton_rate = await cost_rate_rub()
+    rub_ton = expected_ton * ton_rate
+    rub_usdt = exp_u * await usdt_rate_rub() + USDT_GAS_EST_TON * ton_rate
+    return ("usdt", exp_u) if 0 < rub_usdt < rub_ton else ("ton", expected_ton)
+
+async def usdt_cost_rub(cost_usdt: float, gas_ton: float | None = None) -> float:
+    """себестоимость оплаты в USDT в рублях: USDT по курсу закупки (иначе рынок) + газ перевода в TON по курсу закупки TON"""
+    return cost_usdt * await usdt_rate_rub() + (USDT_GAS_EST_TON if gas_ton is None else gas_ton) * await cost_rate_rub()
+
+def _usdt_learn(kind: str, qty: int, cost_usdt: float):
+    """запоминаем цену fragment в USDT по факту оплаты (по ней ждем сумму в следующей заявке и пересчитываем USDT в TON)"""
+    try:
+        if kind == "premium":
+            if cost_usdt > 0:
+                _set_setting(f"premium_usdt_{int(qty)}", round(cost_usdt, 4))
+        elif qty > 0 and cost_usdt > 0 and 0.8 <= (cost_usdt / qty) / usdt_per_star() <= 1.25:
+            _set_setting("usdt_per_star", round(cost_usdt / qty, 6))
+    except Exception as e:
+        logging.warning(f"usdt_learn: {e}")
 
 async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
-    """покупка напрямую: заявка на fragment.com + перевод TON, подписанный здесь же.
+    """покупка напрямую: заявка на fragment.com + перевод TON или USDT (pick_pay), подписанный здесь же.
     None — не вышло до отправки денег (дальше обычный путь через fragment-api); если перевод ушел, а исход неизвестен — QueueTimeoutError («неопределенный исход»)"""
     t0 = time.time()
     try:
@@ -3426,8 +3674,29 @@ async def direct_buy(kind: str, username: str, qty: int, expected_ton: float):
             w = fragment_direct.Wallet(FRAGMENT_SEED.strip().strip("'").strip('"'), WALLET_ADDRESS, TONCENTER_API_KEY)
             _direct["site"] = fragment_direct.FragmentSite(FRAGMENT_COOKIES.strip().strip("'").strip('"'), FRAGMENT_LOCAL_STORAGE.strip().strip("'").strip('"'), w.private_key)
             _direct["wallet"] = w
-        res = await fragment_direct.buy(_direct["site"], _direct["wallet"], kind, username, qty, expected_ton)
-        logging.info(f"⏱ fragment напрямую: {kind} {qty} для {username} — {time.time() - t0:.1f} с, {res.cost_ton:.4f} TON")
+        try:
+            pay, expected = await pick_pay(kind, qty, expected_ton)
+        except Exception as e:
+            logging.warning(f"pick_pay: {e} — платим TON")
+            pay, expected = "ton", expected_ton
+        if pay == "usdt":
+            try:
+                res = await fragment_direct.buy(_direct["site"], _direct["wallet"], kind, username, qty, expected, "usdt")
+            except fragment_direct.DirectError as e:
+                if e.sent or e.code in ("USER_NOT_FOUND",):
+                    raise
+                # USDT не прошли до оплаты (нет USDT/газа, сумма не сошлась, fragment не дал usdt) — тем же прямым путем в TON
+                logging.warning(f"оплата fragment в USDT не прошла до перевода ({e.code or 'ошибка'}): {e} — платим TON")
+                res = await fragment_direct.buy(_direct["site"], _direct["wallet"], kind, username, qty, expected_ton, "ton")
+        else:
+            res = await fragment_direct.buy(_direct["site"], _direct["wallet"], kind, username, qty, expected_ton, "ton")
+        if getattr(res, "currency", "ton") == "usdt":
+            k = ton_per_usdt()
+            res.cost_ton = res.cost_usdt * k if k > 0 else expected_ton   # в пересчете на TON по курсу fragment (поиск оплаты, API-партнеры)
+            _usdt_learn(kind, qty, res.cost_usdt)
+            logging.info(f"⏱ fragment напрямую: {kind} {qty} для {username} — {time.time() - t0:.1f} с, {res.cost_usdt:.4f} USDT (≈ {res.cost_ton:.4f} TON) + газ {res.gas_ton:.3f} TON")
+        else:
+            logging.info(f"⏱ fragment напрямую: {kind} {qty} для {username} — {time.time() - t0:.1f} с, {res.cost_ton:.4f} TON")
         return res
     except fragment_direct.DirectError as e:
         if e.sent:
@@ -3549,8 +3818,8 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
         if fragment_direct_on():
             try:
                 result = await direct_buy("stars", clean_username, clean_amount, clean_amount * get_star_cost_ton_db())
-            except WalletEmpty:
-                await wallet_empty_fail(f"{clean_amount} ⭐ для {clean_username}", ctx)
+            except WalletEmpty as we:
+                await wallet_empty_fail(f"{clean_amount} ⭐ для {clean_username}", ctx, str(we))
                 return False
         if result is None:
             via_api = True
@@ -3587,6 +3856,9 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             if ctx is not None:
                 ctx["tx_hash"] = h
                 ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))   # сколько TON реально ушло (API-партнеры считают по нему)
+                if getattr(result, "currency", "ton") == "usdt" and result.cost_ton > 0:   # оплачено в USDT: cost_ton — в пересчете, курс себестоимости — свой
+                    ctx["pay_cur"] = "usdt"
+                    ctx["cost_rate_rub"] = await usdt_cost_rub(result.cost_usdt) / result.cost_ton
             asyncio.create_task(record_star_cost(clean_amount, result, free))
             
         return getattr(result, 'success', False)
@@ -4409,6 +4681,8 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
     if ton_cost_rate():
         L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость по курсу закупки TON: <b>{ton_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽)")
+    if usdt_cost_rate():
+        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> оплаты fragment в USDT — по курсу закупки USDT: <b>{usdt_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_usdt_rub', 0) or 0):.2f} ₽)")
     if plus_n:
         L.append(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: <b>{plus_n}</b> оплат · {_rub(plus_sum)} (уже в прибыли)")
     if api_n:
@@ -6533,6 +6807,11 @@ async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to
 
 async def record_premium_cost(months: int, result=None, free: bool = False):
     try:
+        if getattr(result, "currency", "ton") == "usdt":
+            cost_rub = await usdt_cost_rub(result.cost_usdt)
+            db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt) VALUES (0, ?, ?, ?, ?)", (cost_rub, int(time.time()), int(free), result.cost_usdt), commit=True)
+            logging.info(f"себестоимость premium {months} мес.: {result.cost_usdt:.2f} USDT = {cost_rub:.2f} руб.")
+            return
         est_ton = premium_ton(months)
         actual_ton = est_ton
         if result is not None and est_ton > 0:
@@ -6570,8 +6849,8 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
         if fragment_direct_on():
             try:
                 result = await direct_buy("premium", clean, int(months), premium_ton(months))
-            except WalletEmpty:
-                await wallet_empty_fail(f"premium {months} мес. для {clean}", ctx)
+            except WalletEmpty as we:
+                await wallet_empty_fail(f"premium {months} мес. для {clean}", ctx, str(we))
                 return False
         if result is None:
             via_api = True
@@ -6604,6 +6883,9 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
         if ctx is not None:
             ctx["tx_hash"] = h
             ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))
+            if getattr(result, "currency", "ton") == "usdt" and result.cost_ton > 0:
+                ctx["pay_cur"] = "usdt"
+                ctx["cost_rate_rub"] = await usdt_cost_rub(result.cost_usdt) / result.cost_ton
         asyncio.create_task(record_premium_cost(months, result, free))
         return True
     except Exception as e:
@@ -8081,7 +8363,7 @@ def wallet_runway(balance_ton: float) -> tuple[float | None, float]:
         logging.warning(f"wallet_runway: {e}")
     if need_per_day <= 0:
         return None, rate
-    return max(0.0, balance_ton - 0.05) / need_per_day, rate
+    return max(0.0, wallet_equiv_ton(balance_ton) - 0.05) / need_per_day, rate   # TON + USDT в пересчете по курсу fragment
 
 def runway_text(balance_ton: float) -> str:
     days, rate = wallet_runway(balance_ton)
@@ -8107,7 +8389,7 @@ async def check_wallet_runway_alert():
     _set_setting("runway_alert_ts", time.time())
     await log_to_group(
         f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> <b>запас кошелька заканчивается</b>\n\n"
-        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс: {bal:.2f} TON\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс: {wallet_text(bal)}\n"
         f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> при текущих продажах (~{rate:.0f} ⭐/день) хватит на: <b>{runway_text(bal)}</b>\n"
         "пополните кошелек заранее.", TOPIC_MAIN)
 
@@ -9180,6 +9462,7 @@ CFG_FIELDS = {
     "VOL_BIG_ADJ": ("крупный заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
     "COMP_ADJ_ON": ("подстройка под конкурентов (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
     "PRICE_BY_COST_RATE": ("цены клиентам по курсу закупки TON (1 — да, 0 — по рыночному курсу)", int, 0, 1, 1, "", "markup"),
+    "USDT_PAY": ("оплата fragment в USDT: 0 — только TON, 1 — что дешевле по курсу закупки, 2 — сначала USDT", int, 0, 2, 1, "", "limits"),
     "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
     "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
     "COMP_MIN_MARKUP": ("подстройка: ниже этой наценки не опускаем", float, 1, 50, 1, "%", "markup"),
@@ -10834,7 +11117,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
     
     approx_stars = 0
     if current_star_cost_ton > 0 and ton_rub_rate > 0:
-        safe_balance = max(0, wallet_balance - 0.05)
+        safe_balance = max(0, wallet_equiv_ton(wallet_balance) - 0.05)   # TON + USDT
         approx_stars = int(safe_balance / current_star_cost_ton)
     
     day_start = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
@@ -10855,7 +11138,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
         f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость 1 ⭐ (fragment): <b>{star_cost_rub:.4f} руб.</b>\n"
         f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> цена на fragment: <b>{fragment_price_text(base_ton, current_star_cost_ton, comm_pct)}</b>\n"
         f"<tg-emoji emoji-id='5323458882167676451'>🏳</tg-emoji> курс TON: <b>{ton_rub_rate:.2f} руб.</b>\n"
-        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс кошелька: <b>{wallet_balance:.2f} TON</b>\n"
+        f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> баланс кошелька: <b>{wallet_text(wallet_balance)}</b>\n"
         f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> хватит примерно на: <b>{approx_stars} ⭐️</b>\n"
         f"<tg-emoji emoji-id='5323524165670578490'>❤️</tg-emoji> прогноз запаса: <b>{runway_text(wallet_balance)}</b>\n\n"
         "<i>логи транзакций отправляются в подключенную группу.</i>"
@@ -12209,45 +12492,57 @@ def ton_cost_rate() -> float | None:
         v = 0.0
     return v if v > 0 else None
 
+def asset_cost_rate(asset: str) -> float | None:
+    """средний курс закупки TON или USDT (пополнения кошелька в USDT — с 02.11.2026, ведутся в ton_lots с asset = 'USDT')"""
+    return usdt_cost_rate() if asset == "USDT" else ton_cost_rate()
+
+async def asset_market(asset: str) -> float:
+    return await usdt_rub_market() if asset == "USDT" else await get_ton_rub()
+
 async def cost_rate_rub() -> float:
     """курс для себестоимости: средний курс закупки, если указан, иначе рыночный"""
     return ton_cost_rate() or await get_ton_rub()
 
 def _ton_lot(lot_id: int):
-    r = db_query("SELECT id, ts, ton, bal_before, market, rate, status, msg_id, kind FROM ton_lots WHERE id = ?", (lot_id,), fetchone=True)
-    return dict(zip(("id", "ts", "ton", "bal_before", "market", "rate", "status", "msg_id", "kind"), r)) if r else None
+    r = db_query("SELECT id, ts, ton, bal_before, market, rate, status, msg_id, kind, COALESCE(asset, 'TON') FROM ton_lots WHERE id = ?", (lot_id,), fetchone=True)
+    return dict(zip(("id", "ts", "ton", "bal_before", "market", "rate", "status", "msg_id", "kind", "asset"), r)) if r else None
 
 def ton_lot_apply(lot_id: int, rate: float | None) -> float | None:
     """записать курс пополнения и пересчитать средний. rate=None — «не учитывать» (средний не меняется). возвращает новый средний"""
     lot = _ton_lot(lot_id)
-    if not lot or lot["status"] != "pending":
+    if not lot:
         return ton_cost_rate()
-    old = ton_cost_rate() or lot["market"]
+    asset = lot["asset"]
+    key = "usdt_cost_rate" if asset == "USDT" else "ton_cost_rate"
+    if lot["status"] != "pending":
+        return asset_cost_rate(asset)
+    old = asset_cost_rate(asset) or lot["market"]
     if rate is None:
         db_query("UPDATE ton_lots SET status = 'skipped', answered_at = ? WHERE id = ?", (int(time.time()), lot_id), commit=True)
-        if lot["kind"] == "initial" and not ton_cost_rate():
-            _set_setting("ton_cost_rate", round(old, 4))
-        return ton_cost_rate()
+        if lot["kind"] == "initial" and not asset_cost_rate(asset):
+            _set_setting(key, round(old, 4))
+        return asset_cost_rate(asset)
     before = max(0.0, float(lot["bal_before"] or 0))
     avg = (before * old + lot["ton"] * rate) / (before + lot["ton"]) if before + lot["ton"] > 0 else rate
     db_query("UPDATE ton_lots SET status = 'set', rate = ?, avg_after = ?, answered_at = ? WHERE id = ?", (rate, avg, int(time.time()), lot_id), commit=True)
-    _set_setting("ton_cost_rate", round(avg, 4))
+    _set_setting(key, round(avg, 4))
     return avg
 
-async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup"):
-    """спросить владельца в личке, почём куплен TON. ответ — числом в ответ на сообщение или кнопкой"""
+async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup", asset: str = "TON"):
+    """спросить владельца в личке, почём куплен TON (или USDT — asset). ответ — числом в ответ на сообщение или кнопкой"""
     if not ADMIN_IDS:
         return
-    market = await get_ton_rub()
-    lot_id = db_insert("INSERT INTO ton_lots (ts, ton, bal_before, market, status, kind) VALUES (?, ?, ?, ?, 'pending', ?)",
-                       (int(time.time()), ton, bal_before, market, kind))
-    avg = ton_cost_rate()
-    head = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>кошелёк пополнен на {ton:.2f} TON</b>" if kind == "topup" else
-            f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> <b>сейчас на кошельке {ton:.2f} TON</b>")
-    ask = (f"сколько рублей потратил на эти {ton:.2f} TON?" if kind == "topup" else f"сколько рублей стоили эти {ton:.2f} TON?")
+    market = await asset_market(asset)
+    lot_id = db_insert("INSERT INTO ton_lots (ts, ton, bal_before, market, status, kind, asset) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+                       (int(time.time()), ton, bal_before, market, kind, asset))
+    avg = asset_cost_rate(asset)
+    head = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>кошелёк пополнен на {ton:.2f} {asset}</b>" if kind == "topup" else
+            f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> <b>сейчас на кошельке {ton:.2f} {asset}</b>")
+    ask = (f"сколько рублей потратил на эти {ton:.2f} {asset}?" if kind == "topup" else f"сколько рублей стоили эти {ton:.2f} {asset}?")
     text = (head + f"\n\n{ask} <b>ответь на это сообщение суммой в рублях</b> (например <code>{math.ceil(ton * market * 1.05 / 10) * 10:.0f}</code>) — курс посчитаю сам.\n"
-            f"по рынку это было бы ≈ {ton * market:,.0f} ₽ ({market:.2f} ₽ за TON)".replace(",", " ") + (f" · средний курс закупки сейчас: {avg:.2f} ₽" if avg else "") +
-            "\n\n<i>по этому курсу считаются себестоимость, прибыль и цены для клиентов.</i>")
+            f"по рынку это было бы ≈ {ton * market:,.0f} ₽ ({market:.2f} ₽ за {asset})".replace(",", " ") + (f" · средний курс закупки сейчас: {avg:.2f} ₽" if avg else "") +
+            ("\n\n<i>по этому курсу считается себестоимость звёзд, оплаченных fragment в USDT, и расход в ДДС.</i>" if asset == "USDT" else
+             "\n\n<i>по этому курсу считаются себестоимость, прибыль и цены для клиентов.</i>"))
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"по рынку · {market:.2f} ₽", callback_data=f"admin_tonr_m_{lot_id}", icon_custom_emoji_id="5323300187421059466")],
         [InlineKeyboardButton(text="не учитывать (это не покупка)", callback_data=f"admin_tonr_s_{lot_id}", icon_custom_emoji_id="5323458882167676451")]])
@@ -12267,12 +12562,13 @@ async def _ton_rate_done(lot_id: int, rate: float | None, by: int, rub: float | 
     if rate is not None:
         rub = rub if rub is not None else rate * lot["ton"]
         db_query("UPDATE ton_lots SET rub = ? WHERE id = ?", (round(rub, 2), lot_id), commit=True)
+    a = lot["asset"]
     what = ("не учитывается (не покупка)" if rate is None else
             f"за {rub:,.2f}".replace(",", " ").replace(".", ",") + f" ₽ → курс {rate:.2f}".replace(".", ",") + " ₽")
-    await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки TON: пополнение {lot['ton']:.2f} TON {what} · "
-                       f"средний курс по кошельку теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) · указал {user_tag(by)}", TOPIC_MAIN)
-    return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} TON {what}.\n"
-            f"средний курс закупки по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) — по нему теперь считается себестоимость.")
+    await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки {a}: пополнение {lot['ton']:.2f} {a} {what} · "
+                       f"средний курс {a} по кошельку теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) · указал {user_tag(by)}", TOPIC_MAIN)
+    return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} {a} {what}.\n"
+            f"средний курс закупки {a} по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) — по нему теперь считается себестоимость.")
 
 @dp.callback_query(F.data.regexp(r"^admin_tonr_(m|s)_\d+$"))
 async def admin_ton_rate_btn(callback: types.CallbackQuery):
@@ -12297,19 +12593,20 @@ async def admin_ton_rate_reply(message: types.Message):
     except ValueError:
         return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> нужно число — сколько рублей потрачено, например <code>1500</code>. ответь на сообщение ещё раз.")
     lot = _ton_lot(lid)
+    a = lot["asset"]
     lo, hi = lot["market"] * 0.7, lot["market"] * 1.5   # курс дальше этого от рынка — почти наверняка опечатка
     if v > 0 and lot["ton"] > 0 and lo <= v / lot["ton"] <= hi:
         rate, rub = v / lot["ton"], v                       # прислали сумму в рублях — курс считаем сами
     elif lo <= v <= hi and not (lo <= v / max(lot["ton"], 1e-9) <= hi):
         rate, rub = v, v * lot["ton"]                       # по старой привычке прислали курс за 1 TON
     else:
-        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {v:g} ₽ за {lot['ton']:.2f} TON — это {v / max(lot['ton'], 1e-9):.2f} ₽ за TON, "
+        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {v:g} ₽ за {lot['ton']:.2f} {a} — это {v / max(lot['ton'], 1e-9):.2f} ₽ за {a}, "
                                     f"слишком далеко от рынка ({lot['market']:.2f} ₽). проверь сумму и ответь ещё раз.")
     await message.answer(await _ton_rate_done(lid, rate, message.from_user.id, rub))
 
 async def ton_rate_initial():
     """один раз: курс TON, который уже лежит на кошельке (стартовый средний). до ответа себестоимость — по рынку"""
-    if ton_cost_rate() or db_query("SELECT 1 FROM ton_lots WHERE kind = 'initial'", fetchone=True) or not WALLET_ADDRESS:
+    if ton_cost_rate() or db_query("SELECT 1 FROM ton_lots WHERE kind = 'initial' AND COALESCE(asset, 'TON') = 'TON'", fetchone=True) or not WALLET_ADDRESS:
         return
     bal = await get_ton_balance_raw(WALLET_ADDRESS)
     if bal and bal > 0.05:

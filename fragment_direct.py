@@ -15,6 +15,12 @@ FRAGMENT_TON_ADDRESS = "EQCFJEP4WZ_mpdo0_kMEmsTgvrMHG7K_tWY16pQhKHwoOoy2"
 # у premium свой адрес приема: на него ушли все три настоящие покупки premium (08.10 ×2 и 13.10, комментарий «Telegram Premium for …»),
 # и его же fragment присылает в заявке. 13.10 прямой путь отказался подписывать перевод на него и ушел на резерв — выдача шла 50 с вместо 3
 FRAGMENT_PREMIUM_ADDRESS = "EQBAjaOyi2wGWlk-EDkSabqqnF-MrrwMadnwqrurKpkla9nE"
+# оплата в USDT (сеть TON, 02.11.2026): fragment присылает перевод jetton — сообщение на НАШ jetton-кошелек USDT с 0,05 TON на газ
+# (излишек возвращается на response_destination = наш кошелек), внутри transfer на адрес fragment (тот же, что у оплаты в TON) и комментарий
+# «N Telegram Stars …» в forward_payload. цена в USDT — $0,015 за звезду, premium 3 мес. — 11,99 (проверено заявками без оплаты)
+USDT_MASTER = "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"
+JETTON_TRANSFER = 0x0F8A7EA5
+USDT_MAX_GAS = 100_000_000   # больше 0,1 TON на газ перевода USDT не подписываем (fragment просит 0,05)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 
 class DirectError(Exception):
@@ -122,6 +128,27 @@ class Wallet:
             raise DirectError("seed не подходит к кошельку (ключи не совпали)", code="INVALID_SEED")
         return {"seqno": seqno, "wallet_id": wallet_id, "balance": int(info.get("balance", 0))}
 
+    async def usdt_wallet(self) -> tuple[str | None, int]:
+        """(адрес нашего jetton-кошелька USDT, баланс в мин. единицах: 1 USDT = 1 000 000). адреса нет — USDT на кошелек не приходили"""
+        last = None
+        for attempt in range(3):
+            await self._pace()
+            try:
+                async with aiohttp.ClientSession() as s:
+                    async with s.get(TONCENTER.replace("/v2", "/v3") + "/jetton/wallets", params={"owner_address": self.address, "jetton_address": USDT_MASTER, "limit": 1},
+                                     headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                        status, j = r.status, await r.json(content_type=None)
+                if status == 200 and isinstance(j, dict) and "jetton_wallets" in j:
+                    w = (j["jetton_wallets"] or [None])[0]
+                    if not w:
+                        return None, 0
+                    return Address(w["address"]).to_str(), int(w.get("balance") or 0)
+                last = f"{status} {str(j)[:80]}"
+            except Exception as e:
+                last = e
+            await asyncio.sleep(1.2 * (attempt + 1))
+        raise DirectError(f"toncenter jetton/wallets: {last}")
+
     def build(self, st: dict, msgs: list[OutMsg], ttl: int = 180) -> tuple[Cell, Cell]:
         body = v5_signed_body(self.private_key, st["wallet_id"], int(time.time()) + ttl, st["seqno"], msgs)
         return body, external_message(self.address, body)
@@ -162,10 +189,19 @@ class Wallet:
             return
         raise DirectError(f"узлы сети не приняли перевод: {last}")
 
-    async def wait_sent(self, comment: str, valid_until: int) -> str:
-        """ждем наш перевод в сети: исходящая транзакция кошелька с нашим комментарием. возвращает ее хэш.
+    async def wait_sent(self, comment: str, valid_until: int, body_hash: bytes | None = None) -> str:
+        """ждем наш перевод в сети: исходящая транзакция кошелька с нашим комментарием (у перевода USDT — с тем же телом, body_hash). возвращает ее хэш.
         после valid_until подписанное сообщение уже не может исполниться — если перевода нет, он точно не ушел (sent=False)"""
         want = " ".join(comment.split())
+
+        def match(m: dict) -> bool:
+            if body_hash is not None:
+                b = (m.get("msg_data") or {}).get("body")
+                try:
+                    return bool(b) and Cell.one_from_boc(b64any(b)).hash == body_hash
+                except Exception:
+                    return False
+            return bool(want) and " ".join(str(m.get("message") or "").split()) == want
         last_err = None
         # с ключом toncenter опрашиваем часто: fragment выдает звезды, как только перевод попал в сеть, и сообщение бота не должно отставать.
         # без ключа (лимит ~1 запрос/с) — реже, иначе сами себе устроим 429
@@ -177,7 +213,7 @@ class Wallet:
             try:
                 for t in await self._get("getTransactions", address=self.address, limit=10):
                     for m in t.get("out_msgs") or []:
-                        if want and " ".join(str(m.get("message") or "").split()) == want:
+                        if match(m):
                             return base64.b64decode(t["transaction_id"]["hash"]).hex()
                 last_err = None
             except DirectError as e:
@@ -189,10 +225,36 @@ class Wallet:
 
 # ------------------------------------------------------------------ fragment.com
 
-def payload_text(payload_b64: str) -> str:
-    """читаемый комментарий из payload перевода (ячейка с текстом)"""
-    raw = base64.b64decode(payload_b64 + "=" * (-len(payload_b64) % 4))
+def b64any(s: str) -> bytes:
+    """base64 обычный или url-safe, с паддингом или без (тело перевода USDT fragment присылает в url-safe)"""
+    s = (s or "").strip().replace("-", "+").replace("_", "/")
+    return base64.b64decode(s + "=" * (-len(s) % 4))
+
+def parse_jetton_transfer(cell: Cell) -> dict | None:
+    """тело перевода jetton (op 0x0f8a7ea5): {amount (мин. единицы), dest, resp, fwd_ton, text} или None — это не перевод jetton"""
     try:
+        s = cell.begin_parse()
+        if s.remaining_bits < 32 or s.preload_uint(32) != JETTON_TRANSFER:
+            return None
+        s.load_uint(32); s.load_uint(64)
+        amount = s.load_coins(); dest = s.load_address(); resp = s.load_address()
+        s.load_maybe_ref(); fwd = s.load_coins()
+        text = ""
+        fp = s.load_ref().begin_parse() if s.load_bit() else s
+        if fp.remaining_bits >= 32 and fp.preload_uint(32) == 0:
+            fp.load_uint(32)
+            text = fp.load_snake_string()
+        return {"amount": int(amount), "dest": dest, "resp": resp, "fwd_ton": int(fwd), "text": text}
+    except Exception:
+        return None
+
+def payload_text(payload_b64: str) -> str:
+    """читаемый комментарий из payload перевода (ячейка с текстом; у перевода USDT — комментарий внутри transfer)"""
+    raw = b64any(payload_b64)
+    try:
+        jt = parse_jetton_transfer(Cell.one_from_boc(raw))
+        if jt is not None:
+            return jt["text"]
         s = Cell.one_from_boc(raw).begin_parse()
         if s.remaining_bits >= 32 and s.preload_uint(32) == 0:
             s.load_uint(32)
@@ -202,7 +264,7 @@ def payload_text(payload_b64: str) -> str:
     return re.sub(rb"[^\x20-\x7e\n]", b" ", raw).decode()
 
 def payload_cell(payload_b64: str) -> Cell:
-    return Cell.one_from_boc(base64.b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
+    return Cell.one_from_boc(b64any(payload_b64))
 
 def ton_proof(private_key: bytes, address: str, payload: str, domain: str = "fragment.com") -> dict:
     """доказательство владения кошельком по стандарту ton connect: подпись строки сайта ключом кошелька (это вход, не перевод)"""
@@ -303,25 +365,25 @@ class FragmentSite:
             raise DirectError(f"fragment: {err}", code=code)
         return j
 
-    async def stars_order(self, username: str, quantity: int) -> dict:
+    async def stars_order(self, username: str, quantity: int, pay: str = "ton") -> dict:
         """заявка на покупку звезд: {address, amount, payload, text, req_id} — перевод, который осталось подписать"""
         j = await self._call("stars/buy", method="searchStarsRecipient", query=username.lstrip("@"), quantity=str(quantity))
         rec = (j.get("found") or {}).get("recipient")
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity), payment_method="ton")
+        j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity), payment_method=pay)
         req_id = j.get("req_id")
         if not req_id:
             raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
         j = await self._call("stars/buy", method="getBuyStarsLink", id=req_id, show_sender="0", transaction="1")
         return self._tx(j, req_id)
 
-    async def premium_order(self, username: str, months: int) -> dict:
+    async def premium_order(self, username: str, months: int, pay: str = "ton") -> dict:
         j = await self._call("premium/gift", method="searchPremiumGiftRecipient", query=username.lstrip("@"), months=str(months))
         rec = (j.get("found") or {}).get("recipient")
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months), payment_method="ton")
+        j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months), payment_method=pay)
         req_id = j.get("req_id")
         if not req_id:
             raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
@@ -333,12 +395,18 @@ class FragmentSite:
         if j.get("need_verify"):
             raise DirectError("fragment требует верификацию кошелька (kyc) для этой покупки", code="NEED_KYC")
         if j.get("evm"):
-            raise DirectError("fragment предложил оплату не в TON", code="PAYMENT_METHOD")
+            raise DirectError("fragment предложил оплату в другой сети (не TON)", code="PAYMENT_METHOD")
         msgs = (j.get("transaction") or {}).get("messages") or []
         if len(msgs) != 1:
             raise DirectError(f"fragment: вместо одного перевода пришло {len(msgs)}")
         m = msgs[0]
-        return {"address": m["address"], "amount": int(m["amount"]), "payload": m.get("payload") or "", "text": payload_text(m.get("payload") or ""), "req_id": req_id,
+        jt = None
+        if m.get("payload"):
+            try:
+                jt = parse_jetton_transfer(payload_cell(m["payload"]))
+            except Exception:
+                jt = None
+        return {"address": m["address"], "amount": int(m["amount"]), "payload": m.get("payload") or "", "text": payload_text(m.get("payload") or ""), "req_id": req_id, "jetton": jt,
                 "valid_until": (j.get("transaction") or {}).get("validUntil"), "confirm_method": j.get("confirm_method"), "confirm_params": j.get("confirm_params") or {}}
 
     async def confirm(self, order: dict, ext_boc_b64: str) -> None:
@@ -359,12 +427,32 @@ class DirectResult:
     cost_ton: float
     commission_ton: float = 0.0
     error: str | None = None
+    currency: str = "ton"      # чем заплатили fragment: ton | usdt
+    cost_usdt: float = 0.0     # сколько USDT ушло (у оплаты в USDT)
+    gas_ton: float = 0.0       # сколько TON приложено на газ перевода USDT (часть вернется излишком)
 
-def check_order(order: dict, expected_ton: float, what: str, tolerance: float = 0.06) -> None:
-    """не подписываем перевод, который не похож на нашу покупку: чужая сумма или чужой комментарий"""
-    ton = order["amount"] / 1e9
+def check_order(order: dict, expected_ton: float, what: str, tolerance: float = 0.06, own: str | None = None, jetton_wallet: str | None = None) -> None:
+    """не подписываем перевод, который не похож на нашу покупку: чужая сумма или чужой комментарий.
+    у оплаты в USDT expected_ton — ожидаемая сумма в USDT, own — наш кошелек, jetton_wallet — наш jetton-кошелек USDT"""
     # адрес строго по виду покупки: звезды — на адрес звезд, premium — на адрес premium (не «любой из известных»)
     known = FRAGMENT_PREMIUM_ADDRESS if "premium" in what.lower() else FRAGMENT_TON_ADDRESS
+    jt = order.get("jetton")
+    if jt is not None:
+        if not jetton_wallet or Address(order["address"]) != Address(jetton_wallet):
+            raise DirectError(f"перевод USDT идет не через наш jetton-кошелек ({order['address'][:12]}…) — не подписан", code="ADDRESS_MISMATCH")
+        if order["amount"] > USDT_MAX_GAS:
+            raise DirectError(f"fragment просит {order['amount'] / 1e9:.3f} TON на газ перевода USDT — не подписан", code="PRICE_MISMATCH")
+        if jt["dest"] is None or jt["dest"] != Address(known):
+            raise DirectError("получатель USDT — не адрес fragment — перевод не подписан", code="ADDRESS_MISMATCH")
+        if own and (jt["resp"] is None or jt["resp"] != Address(own)):
+            raise DirectError("излишек газа уходит не на наш кошелек — перевод не подписан", code="ADDRESS_MISMATCH")
+        usdt = jt["amount"] / 1e6
+        if expected_ton <= 0 or abs(usdt - expected_ton) / expected_ton > tolerance:
+            raise DirectError(f"fragment запросил {usdt:.4f} USDT при ожидаемых {expected_ton:.4f} — перевод не подписан", code="PRICE_MISMATCH")
+        if what.lower() not in order["text"].lower():
+            raise DirectError(f"в комментарии перевода нет «{what}»: {order['text'][:80]!r} — перевод не подписан", code="PAYLOAD_MISMATCH")
+        return
+    ton = order["amount"] / 1e9
     if Address(order["address"]) != Address(known):
         raise DirectError(f"fragment прислал незнакомый адрес оплаты {order['address'][:12]}… — перевод не подписан", code="ADDRESS_MISMATCH")
     if expected_ton <= 0 or abs(ton - expected_ton) / expected_ton > tolerance:
@@ -378,9 +466,16 @@ async def pay_order(wallet: Wallet, order: dict, site: "FragmentSite | None" = N
     """подписывает и отправляет перевод по заявке. DirectError.sent=False — деньги точно не ушли; sent=True — исход неизвестен"""
     if not order.get("payload") or not order.get("text"):
         raise DirectError("в заявке fragment нет комментария — перевод не подписан", code="PAYLOAD_MISMATCH")
+    jt = order.get("jetton")
     async with _pay_lock:
         st = await wallet.state()
-        if st["balance"] < order["amount"] + 60_000_000:   # запас 0.06 TON на комиссию сети
+        if jt is not None:
+            if st["balance"] < order["amount"] + 10_000_000:   # газ перевода USDT платится в TON
+                raise DirectError("на кошельке не хватает TON на комиссию перевода USDT", code="INSUFFICIENT_BALANCE")
+            _, usdt_units = await wallet.usdt_wallet()
+            if usdt_units < jt["amount"]:
+                raise DirectError(f"на кошельке не хватает USDT ({usdt_units / 1e6:.2f} из {jt['amount'] / 1e6:.2f})", code="INSUFFICIENT_BALANCE")
+        elif st["balance"] < order["amount"] + 60_000_000:   # запас 0.06 TON на комиссию сети
             raise DirectError("на кошельке не хватает TON", code="INSUFFICIENT_BALANCE")
         valid_until = int(time.time()) + 60
         body = v5_signed_body(wallet.private_key, st["wallet_id"], valid_until, st["seqno"], [OutMsg(order["address"], order["amount"], payload_cell(order["payload"]))])
@@ -394,19 +489,30 @@ async def pay_order(wallet: Wallet, order: dict, site: "FragmentSite | None" = N
         try:
             if site is not None:
                 await site.confirm(order, base64.b64encode(ext.to_boc()).decode())
-            tx_hash = await wallet.wait_sent(order["text"], valid_until)
+            tx_hash = await wallet.wait_sent(order["text"], valid_until, payload_cell(order["payload"]).hash if jt is not None else None)
         except DirectError:
             raise
         except Exception as e:   # что бы ни сломалось после отправки — исход неизвестен, повторять покупку нельзя
             raise DirectError(f"перевод отправлен, дальше ошибка: {type(e).__name__}: {e}", sent=True, code="TIMEOUT")
+    if jt is not None:
+        # cost_ton (в пересчете на TON) считает бот — он знает курс fragment
+        return DirectResult(True, tx_hash, 0.0, currency="usdt", cost_usdt=jt["amount"] / 1e6, gas_ton=order["amount"] / 1e9)
     return DirectResult(True, tx_hash, order["amount"] / 1e9)
 
-async def buy(site: FragmentSite, wallet: Wallet, kind: str, username: str, qty: int, expected_ton: float) -> DirectResult:
-    """покупка целиком: заявка на fragment → проверка заявки → оплата. kind: stars | premium"""
+async def buy(site: FragmentSite, wallet: Wallet, kind: str, username: str, qty: int, expected: float, pay: str = "ton") -> DirectResult:
+    """покупка целиком: заявка на fragment → проверка заявки → оплата. kind: stars | premium; pay: ton | usdt (expected — в TON или USDT)"""
+    jw = None
+    if pay == "usdt":
+        jw, units = await wallet.usdt_wallet()
+        if not jw or units <= 0:
+            raise DirectError("на кошельке нет USDT", code="INSUFFICIENT_BALANCE")
+    method = "usdt_ton" if pay == "usdt" else "ton"
     if kind == "premium":
-        order = await site.premium_order(username, qty)
-        check_order(order, expected_ton, "Telegram Premium")
+        order = await site.premium_order(username, qty, method)
+        check_order(order, expected, "Telegram Premium", own=wallet.address, jetton_wallet=jw)
     else:
-        order = await site.stars_order(username, qty)
-        check_order(order, expected_ton, f"{qty} Telegram Stars")
+        order = await site.stars_order(username, qty, method)
+        check_order(order, expected, f"{qty} Telegram Stars", own=wallet.address, jetton_wallet=jw)
+    if (order.get("jetton") is not None) != (pay == "usdt"):
+        raise DirectError(f"fragment прислал перевод не в той валюте (ждали {pay})", code="PAYMENT_METHOD")
     return await pay_order(wallet, order, site)

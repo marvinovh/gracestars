@@ -34,7 +34,7 @@ function sidebarVals() {
   return {
     sbHasProb: !!(d.problems && d.problems.length), sbProb: d.problems ? d.problems.length : 0,
     sbSalesFg: d.paused ? '#FF8A84' : '#4CE06A', sbSalesDot: d.paused ? '#FF453A' : '#32D74B', sbSalesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
-    sbWallet: F.num(d.wallet || 0, 1), sbWalletPct: Math.min(100, run == null ? 100 : run / 30 * 100).toFixed(0) + '%',
+    sbWallet: F.num(d.wallet || 0, 1) + ' TON' + (d.wallet_usdt >= 0.01 ? ' + ' + F.num(d.wallet_usdt, 1) + ' USDT' : ''), sbWalletPct: Math.min(100, run == null ? 100 : run / 30 * 100).toFixed(0) + '%',
     sbApprox: '~' + F.int(d.approx) + ' ⭐',
     sbRunway: run == null ? 'продаж за неделю нет' : 'запаса ~' + Math.round(run) + ' ' + F.plural(Math.round(run), 'день', 'дня', 'дней'),
     sbRunColor: run == null ? '#9A949E' : run < 3 ? '#FF8A84' : run < 10 ? '#FFB340' : '#4CE06A',
