@@ -39,7 +39,7 @@
 </div>
 </div>
 
-<template data-if="showKeys"><div style="flex: none; position: relative; padding: 4px 6px 16px; display: flex; flex-direction: column; gap: 7px">
+<template data-if="showKeys"><div style="flex: none; position: relative; padding: 4px 6px {{kbPad}}; display: flex; flex-direction: column; gap: 7px">
 <template data-for="keys" data-as="row"><div style="display: flex; gap: 5px; justify-content: center">
 <template data-for="row" data-as="k"><button type="button" onClick="{{k.press}}" aria-label="{{k.aria}}" style="flex: {{k.flex}} 1 0; min-width: 0; height: {{keyH}}px; border-radius: 9px; border: 0; padding: 0; background: {{k.bg}}; color: {{k.fg}}; font-family: inherit; font-size: {{k.fs}}px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent">
 <template data-if="k.isBack"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5H8l-6 7 6 7h13z"/><path d="M17 9l-6 6M11 9l6 6"/></svg></template>

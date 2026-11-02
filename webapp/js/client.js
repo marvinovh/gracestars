@@ -1086,7 +1086,10 @@ class WordleScreen extends Screen {
     const self = this, st = this.state, d = this.d || { left: 0, total: 0, attempts: 6, prizes: [] }, g = d.game;
     const N = d.attempts || 6;
     const app = document.getElementById('app'), W = (app && app.clientWidth) || window.innerWidth, H = (app && app.clientHeight) || window.innerHeight;
-    const keysH = st.showRes ? 230 : 3 * 52 + 2 * 7 + 22;
+    // на телефоне клавиатура выше: снизу полоска жестов и пальцу неудобно у самого края (владелец, 02.11.2026)
+    const mobile = !(IN_TG && TG && ['tdesktop', 'macos', 'unigram', 'weba', 'webk', 'web'].indexOf(TG.platform) >= 0) && W < 700;
+    const kbBottom = mobile ? 40 : 16;
+    const keysH = st.showRes ? 230 : 3 * 52 + 2 * 7 + 6 + kbBottom;
     const gap = W < 360 ? 5 : 6;
     const tile = Math.max(30, Math.floor(Math.min(62, (W - 32 - gap * 4) / 5, (H - 76 - keysH - 24 - gap * (N - 1)) / N)));
     const keyH = H < 620 ? 44 : 52;
@@ -1125,6 +1128,7 @@ class WordleScreen extends Screen {
     return {
       sub: 'у каждого своё слово',
       isTest, showLeft: !isTest, left: d.left, msg: st.msg, gap, tile, font: Math.round(tile * 0.5), keyH, rows, keys,
+      kbPad: 'calc(' + kbBottom + 'px + env(safe-area-inset-bottom, 0px))',
       showKeys: !st.showRes && !st.intro, showIntro: !!st.intro, showRes: !!st.showRes && !!g, attempts: N,
       prizes: (d.prizes || []).map(p => ({ when: prizeWhen(p) + ' попытки', text: p.text })),
       canStart: d.on && d.left > 0 && !playing, noGames: !playing && (!d.on || d.left <= 0),
