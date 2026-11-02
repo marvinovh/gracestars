@@ -2,7 +2,7 @@
 'use strict';
 
 const ROUTES = {
-  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen, 'Plus': PlusScreen, 'Support': SupportScreen, 'Puzzle': PuzzleScreen, 'Ttt': TttScreen, 'Catch': CatchScreen,
+  'Main': MainScreen, 'Checkout': CheckoutScreen, 'Done': DoneScreen, 'Profile': ProfileScreen, 'Referrals': ReferralsScreen, 'Roulette': RouletteScreen, 'Plus': PlusScreen, 'Support': SupportScreen, 'Puzzle': PuzzleScreen, 'Ttt': TttScreen, 'Catch': CatchScreen, 'Wordle': WordleScreen,
   'admin/Home': AdminHome, 'admin/Funnel': AdminFunnel, 'admin/Delivery': AdminDelivery, 'admin/Orders': AdminOrders, 'admin/Order': AdminOrder,
   'admin/Support': AdminSupport, 'admin/Ticket': AdminTicket, 'admin/Competitors': AdminCompetitors,
   'admin/Clients': AdminClients, 'admin/User': AdminUser, 'admin/Marketing': AdminMarketing, 'admin/Settings': AdminSettings,
@@ -501,10 +501,10 @@ const App = {
       const sp = (TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '';
       let pg = new URLSearchParams(location.search).get('page') || sp;
       if (G.pb && pg === 'plus') pg = '';
-      const first = { roulette: 'Roulette', plus: 'Plus', profile: 'Profile', referrals: 'Referrals', support: 'Support', puzzle: 'Puzzle', ttt: 'Ttt', catch: 'Catch' }[pg] || 'Main';
+      const first = { roulette: 'Roulette', plus: 'Plus', profile: 'Profile', referrals: 'Referrals', support: 'Support', puzzle: 'Puzzle', ttt: 'Ttt', catch: 'Catch', wordle: 'Wordle' }[pg] || 'Main';
       if (G.pb) await meP;   // партнерский бот: название бренда нужно до разбора шаблонов (статичный текст приводится при загрузке)
       const firstP = this.go(first, {});
-      if (first === 'Roulette' || first === 'Puzzle' || first === 'Ttt' || first === 'Catch') { this.stack = [{ name: 'Main', params: {} }, { name: first, params: {} }]; this.syncBack(); }   // рулетка — не вкладка: сверху кнопка «назад» на главную
+      if (first === 'Roulette' || first === 'Puzzle' || first === 'Ttt' || first === 'Catch' || first === 'Wordle') { this.stack = [{ name: 'Main', params: {} }, { name: first, params: {} }]; this.syncBack(); }   // рулетка — не вкладка: сверху кнопка «назад» на главную
       await meP;
       TabBar.refresh(); this.schedule();
       await firstP;
@@ -553,7 +553,7 @@ function siteOfferDecline() {
 }
 async function offerSite(page) {
   if (G.pb) return;
-  if (page === 'catch') return;   // партнерский бот: сайт grace не предлагаем
+  if (page === 'catch' || page === 'wordle') return;   // партнерский бот: сайт grace не предлагаем
   const site = G.me && G.me.site_url;
   if (!IN_TG || !site || !TG || DESKTOP_PF.indexOf(TG.platform) < 0) return;
   if (page === 'puzzle' || page === 'ttt') return;   // событие идет здесь и сейчас — не уводим на сайт (там игр нет)

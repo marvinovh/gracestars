@@ -644,7 +644,7 @@ async def shop(request):
     cond = {"pct": ppct, "min": B.discount_min_of(psrc), "until": B.discount_expires_at(uid)} if ppct and B.discount_min_of(psrc) else None
     again, recents = await _again_and_recents(uid, request["user"].get("username"))
     cst = B.catch_state(uid)
-    return ok(catch={"left": cst["left"], "total": cst["total"], "best24": cst["best24"], "top": max(v for _, k, v in B.CATCH_PRIZES if k == "disc")}, roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), high_price=B.high_price_note(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
+    return ok(wordle=B.wordle_banner(uid), catch={"left": cst["left"], "total": cst["total"], "best24": cst["best24"], "top": max(v for _, k, v in B.CATCH_PRIZES if k == "disc")}, roulette=not _roulette_off(request), plus=B.is_plus(uid) and not request.get("pb"), best_time=None if request.get("pb") else B.plus_best_time(uid), high_price=B.high_price_note(uid), again=again, recents=recents, unit=unit_eff, pricing=pp, discount=d, discount_src=src, packs=packs, premium=prem, hit=hit_pack(), cond_discount=cond, bonus_stars=B.bonus_stars_of(uid),
               min=B.MIN_STARS, max=B.MAX_STARS, balance=round(row[2], 2) if row else 0,
               flash={"pct": fl[0], "title": fl[1], "ends": fl[2]} if fl else None,
               paused=B.fragment_paused())
@@ -924,6 +924,28 @@ async def catch_finish(request):
     d = await body(request)
     r, e = B.catch_finish(uid_of(request), d.get("id"), d.get("path"))
     return err(e) if e else ok(**r)
+
+async def wordle_get(request):
+    return ok(**B.wordle_state(uid_of(request)))
+
+async def wordle_start(request):
+    r, e = B.wordle_start(uid_of(request))
+    return err(e) if e else ok(**r)
+
+async def wordle_guess(request):
+    d = await body(request)
+    r, e = B.wordle_guess(uid_of(request), d.get("id"), d.get("word"))
+    return err(e) if e else ok(**r)
+
+async def admin_wordle(request):
+    q = request.query
+    return ok(**B.wordle_admin(q.get("q", ""), q.get("f", "answer"), int(q.get("page", 1) or 1)))
+
+async def admin_wordle_action(request):
+    d = await body(request)
+    if d.get("action") not in ("add", "del", "answer"):
+        return err("неизвестное действие")
+    return ok(**B.wordle_admin_action(d["action"], d.get("words"), bool(d.get("answer", True)), uid_of(request)))
 
 async def puzzle_get(request):
     return ok(**B.puzzle_state(uid_of(request)))
@@ -2993,7 +3015,8 @@ async def admin_settings(request):
                ["Криптовалюта", "Platega", B.PLATEGA_ENABLED], ["Иностранная карта", "Platega", B.PLATEGA_CARD_ENABLED], ["CryptoBot", "Crypto Pay API", B.CRYPTOBOT_ENABLED]]
     return ok(fields=fields, base=B.get_base_markup(), hours=hours, hours_default=[B.HOUR_MARKUP_ADJ_DEFAULT.get(h, 0) for h in range(24)],
               comps=comps, price=await B.get_unit_price(), cost=B.get_star_cost_ton_db() * (B.ton_cost_rate() or ton_rub), methods=methods, paused=B.fragment_paused(),
-              low_balance=B.get_low_balance_mode(), hours_auto=B.hours_auto_on())
+              low_balance=B.get_low_balance_mode(), hours_auto=B.hours_auto_on(),
+              wordle_words={"answers": q1("SELECT COUNT(*) FROM wordle_words WHERE answer = 1")[0], "total": q1("SELECT COUNT(*) FROM wordle_words")[0]})
 
 async def admin_settings_save(request):
     d = await body(request)
@@ -3354,6 +3377,8 @@ def limit_group(request):
         return "pz", 20
     if p in ("/api/catch/start", "/api/catch/finish"):
         return "catch", 30
+    if p in ("/api/wordle/start", "/api/wordle/guess"):
+        return "wordle", 60
     if p in ("/api/referrals/slug", "/api/referrals/withdraw"):
         return "refx", 20   # перебор занятых имен
     if p.startswith("/avatar/"):
@@ -3447,6 +3472,9 @@ def make_app() -> web.Application:
     r.add_get("/api/catch", U(catch_get))
     r.add_post("/api/catch/start", U(catch_start))
     r.add_post("/api/catch/finish", U(catch_finish))
+    r.add_get("/api/wordle", U(wordle_get))
+    r.add_post("/api/wordle/start", U(wordle_start))
+    r.add_post("/api/wordle/guess", U(wordle_guess))
     r.add_post("/tg/{bid}/{secret}", partner_webhook)
     r.add_post("/api/referrals/slug", U(referrals_slug))
     r.add_post("/api/referrals/withdraw", U(referrals_withdraw))
@@ -3518,6 +3546,8 @@ def make_app() -> web.Application:
     r.add_post("/api/apip/webhook/secret", U(need_apip(apip_secret)))
     r.add_post("/api/apip/webhook/test", U(need_apip(apip_test)))
     r.add_get("/api/admin/apip", A(admin_apip, "settings"))
+    r.add_get("/api/admin/wordle", A(admin_wordle, "settings"))
+    r.add_post("/api/admin/wordle", A(admin_wordle_action, "settings", lambda r, d: f"5 букв: {d.get('action')} {str(d.get('words') or '')[:60]}"))
     r.add_post("/api/admin/apip", A(admin_apip_create, "settings", lambda r, d: f"создан API-партнёр @{d.get('bot')}"))
     r.add_post("/api/admin/apip/{pid:\\d+}", A(admin_apip_update, "settings", lambda r, d: f"API-партнёр #{r.match_info['pid']}: изменён"))
     r.add_post("/api/admin/apip/{pid:\\d+}/delete", A(admin_apip_delete, "settings", lambda r, d: f"удалён API-партнёр #{r.match_info['pid']}"))

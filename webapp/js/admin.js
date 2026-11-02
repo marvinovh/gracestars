@@ -501,6 +501,55 @@ async function showEvents() {
   } });
 }
 
+/* «5 букв» (02.11.2026): слова в настройках (мини-апп и десктоп) — добавить, удалить, загадывать / только как попытка */
+function wordleGroupExtra(g, d) {
+  if (g !== 'wordle' || !d.wordle_words) return { hasWords: false };
+  return { hasWords: true, wordsText: 'Слова: загадываемых ' + F.int(d.wordle_words.answers) + ' · всего ' + F.int(d.wordle_words.total), openWords() { showWordleWords(); } };
+}
+
+async function showWordleWords(f = 'answer', q = '', page = 1) {
+  let d;
+  try { d = await api('/admin/wordle?f=' + f + '&q=' + encodeURIComponent(q) + '&page=' + page); } catch (e) { return UI.err(e); }
+  const btn = (attrs, t, on) => `<button type="button" ${attrs} style="height:34px;padding:0 12px;border-radius:12px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${on ? 'linear-gradient(135deg,#FF8C27,#FCB825)' : '#221F26'};color:${on ? '#1A0E00' : '#FFFFFF'}">${t}</button>`;
+  const pct = d.games7 ? Math.round(d.solved7 / d.games7 * 100) : 0, mx = Math.max(1, ...d.dist.map(x => x.c));
+  let h = `<div style="display:flex;gap:8px;flex-wrap:wrap;font-size:13px;color:#9A949E">загадываемых <b style="color:#FFC46B">${F.int(d.answers)}</b> · всего в словаре <b style="color:#FFFFFF">${F.int(d.total)}</b></div>`;
+  h += `<div style="margin-top:10px;padding:12px;border-radius:16px;background:#141217;border:0.5px solid rgba(255,255,255,0.07);font-size:13px;color:#C9C3CC">за 7 дней: игр <b style="color:#fff">${F.int(d.games7)}</b> · игроков <b style="color:#fff">${F.int(d.players7)}</b> · угадали <b style="color:#4CE06A">${pct}%</b>`
+    + `<div style="display:flex;flex-direction:column;gap:4px;margin-top:8px">${d.dist.map(x => `<div style="display:flex;align-items:center;gap:8px"><span style="width:16px;color:#9A949E">${x.n}</span><span style="flex:1;height:14px;border-radius:4px;background:#221F26;overflow:hidden"><span style="display:block;height:100%;width:${x.c / mx * 100}%;background:#2E9E48"></span></span><span style="width:28px;text-align:right">${x.c}</span></div>`).join('')}</div></div>`;
+  h += `<div style="margin-top:14px;font-size:12px;font-weight:700;color:#9A949E">Добавить слова</div>
+    <textarea data-wadd rows="2" placeholder="через пробел или запятую: книга, ветер, замок" style="flex:none;min-height:76px;line-height:1.4;margin-top:6px;width:100%;box-sizing:border-box;border-radius:14px;border:0.5px solid rgba(255,255,255,0.12);background:#0F0D11;color:#fff;font-family:inherit;font-size:15px;padding:10px 12px;resize:vertical"></textarea>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${btn('data-wact="add1"', '+ загадывать', true)}${btn('data-wact="add0"', '+ только как попытка')}${btn('data-wact="del"', 'удалить эти слова')}</div>
+    <div style="font-size:11px;color:#6F6A73;margin-top:6px;line-height:1.4">«загадывать» — слово может выпасть игроку; «только как попытка» — его можно вводить, но загадано не будет. уже существующее слово просто переключится. 5 русских букв, ё = е</div>`;
+  h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:16px">${btn('data-wf="answer"', 'Загадываемые', f === 'answer')}${btn('data-wf="extra"', 'Только попытки', f === 'extra')}${btn('data-wf="all"', 'Все', f === 'all')}</div>
+    <input data-wq value="${F.esc(q)}" placeholder="поиск по началу слова" style="flex:none;margin-top:8px;width:100%;box-sizing:border-box;height:42px;border-radius:14px;border:0.5px solid rgba(255,255,255,0.12);background:#0F0D11;color:#fff;font-family:inherit;font-size:15px;padding:0 12px">
+    <div style="font-size:12px;color:#9A949E;margin:8px 2px">найдено ${F.int(d.found)}${d.pages > 1 ? ' · стр. ' + d.page + ' из ' + d.pages : ''}</div>`;
+  h += `<div style="display:flex;flex-wrap:wrap;gap:6px">${d.rows.map(r => `<span style="display:inline-flex;align-items:center;gap:4px;height:34px;padding:0 4px 0 10px;border-radius:12px;background:${r.answer ? 'rgba(46,158,72,0.16)' : '#1A171D'};border:0.5px solid ${r.answer ? 'rgba(46,158,72,0.5)' : 'rgba(255,255,255,0.08)'};font-size:15px;font-weight:700">${F.esc(r.w)}`
+    + `<button type="button" data-wtog="${F.esc(r.w)}" data-on="${r.answer ? 0 : 1}" title="${r.answer ? 'не загадывать' : 'загадывать'}" style="width:26px;height:26px;border:0;border-radius:8px;background:transparent;color:${r.answer ? '#4CE06A' : '#6F6A73'};cursor:pointer;font-size:14px">★</button>`
+    + `<button type="button" data-wdel="${F.esc(r.w)}" title="удалить" style="width:26px;height:26px;border:0;border-radius:8px;background:transparent;color:#FF8A84;cursor:pointer;font-size:15px">×</button></span>`).join('') || '<span style="color:#9A949E;font-size:14px">ничего не нашлось</span>'}</div>`;
+  if (d.pages > 1) h += `<div style="display:flex;gap:6px;justify-content:center;margin-top:12px">${d.page > 1 ? btn('data-wp="' + (d.page - 1) + '"', '‹ назад') : ''}${d.page < d.pages ? btn('data-wp="' + (d.page + 1) + '"', 'дальше ›') : ''}</div>`;
+  h += '<div style="font-size:11px;color:#6F6A73;margin-top:12px;line-height:1.4">★ зелёная — слово загадывается. удалённое слово нельзя будет ввести; у тех, кому оно уже загадано, игра доиграется</div>';
+  UI.sheet({ title: '5 букв · слова', html: h, onMount(bg, close) {
+    const reopen = (nf = f, nq = q, np = page) => { close(null); setTimeout(() => showWordleWords(nf, nq, np), 380); };
+    const act = async (action, words, answer) => {
+      try { const r = await api('/admin/wordle', { body: { action, words, answer } }); UI.toast((action === 'del' ? 'удалено: ' : 'готово: ') + r.done + (r.bad && r.bad.length ? ' · не подошли: ' + r.bad.join(', ') : '')); }
+      catch (e) { return UI.err(e); }
+      reopen();
+    };
+    bg.querySelectorAll('[data-wf]').forEach(b => b.onclick = () => reopen(b.dataset.wf, q, 1));
+    bg.querySelectorAll('[data-wp]').forEach(b => b.onclick = () => reopen(f, q, +b.dataset.wp));
+    const qi = bg.querySelector('[data-wq]'); let tq;
+    if (qi) qi.oninput = () => { clearTimeout(tq); tq = setTimeout(() => reopen(f, qi.value.trim(), 1), 600); };
+    bg.querySelectorAll('[data-wtog]').forEach(b => b.onclick = () => act('answer', b.dataset.wtog, b.dataset.on === '1'));
+    bg.querySelectorAll('[data-wdel]').forEach(b => b.onclick = async () => { if (await UI.confirm('удалить слово «' + b.dataset.wdel + '»?')) act('del', b.dataset.wdel); });
+    bg.querySelectorAll('[data-wact]').forEach(b => b.onclick = async () => {
+      const ta = bg.querySelector('[data-wadd]'), v = ta ? ta.value.trim() : '';
+      if (!v) return UI.toast('впишите слова', 'err');
+      const a = b.dataset.wact;
+      if (a === 'del' && !(await UI.confirm('удалить эти слова из словаря?'))) return;
+      act(a === 'del' ? 'del' : 'add', v, a === 'add1');
+    });
+  } });
+}
+
 /* API-партнёры (25.10.2026): свой бот и платёжка у партнёра, мы выдаём звёзды по себестоимости + процент с его депозита в TON */
 async function showApiPartners() {
   let d;
@@ -861,6 +910,17 @@ const CFG_DEF = {
   RUNWAY_ALERT_DAYS: { t: 'Алерт, если запаса кошелька не больше', step: 1, g: 'limits' },
   LOW_WALLET_STARS: { t: 'Наценка 30%, если кошелька хватает меньше чем на', step: 50, g: 'limits' },
   USDT_PAY: { t: 'Оплата fragment в USDT: 0 — только TON, 1 — что дешевле по курсу закупки, 2 — сначала USDT', step: 1, g: 'limits' },
+  WORDLE_ON: { t: 'Игра «5 букв»', toggle: true, g: 'wordle' },
+  WORDLE_GAMES: { t: 'Игр за 24 часа', step: 1, g: 'wordle' },
+  WORDLE_BUY_BONUS_MAX: { t: 'Доп. игр за покупки звёзд за 24 ч (+1 за покупку, не больше)', step: 1, g: 'wordle' },
+  WORDLE_ATTEMPTS: { t: 'Попыток в игре', step: 1, g: 'wordle' },
+  WORDLE_TOP_MAX: { t: 'Лучший приз — если угадал не позже попытки №', step: 1, g: 'wordle' },
+  WORDLE_PCT_TOP: { t: 'Лучший приз — скидка', step: 0.5, g: 'wordle' },
+  WORDLE_MID_MAX: { t: 'Средний приз — не позже попытки №', step: 1, g: 'wordle' },
+  WORDLE_PCT_MID: { t: 'Средний приз — скидка', step: 0.5, g: 'wordle' },
+  WORDLE_STARS: { t: 'За последние попытки — бонусных звёзд к покупке', step: 1, g: 'wordle' },
+  WORDLE_DISC_HOURS: { t: 'Сколько действует скидка', step: 1, g: 'wordle' },
+  WORDLE_BONUS_CAP: { t: 'Не давать звёзды, если бонусных уже столько (0 — без предела)', step: 1, g: 'wordle' },
   GIFT_AUTOTOPUP: { t: 'Автопополнение звёзд для подарков', toggle: true, g: 'limits' },
   GIFT_TOPUP_STARS: { t: 'Автопополнение: звёзд за раз', step: 50, g: 'limits' },
   PLUS_PRICE: { t: 'Цена Grace Plus за 30 дней (для новых)', step: 10, g: 'plus' },
@@ -887,7 +947,7 @@ const CFG_DEF = {
   NOTIFY_CAP: { t: 'Рекламных уведомлений человеку в сутки', step: 1, g: 'events' },
   EVENT_ACTIVE_DAYS: { t: 'О событиях писать тем, кто заходил за', step: 1, g: 'events' },
 };
-const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги', plus: 'Grace Plus', events: 'События: золотой час, головоломка, турнир, цель недели' };
+const CFG_GROUPS = { markup: 'Наценка и всплеск спроса', comp: 'Подстройка под конкурентов', ref: 'Реферальная программа', streak: 'Серия покупок и скидки', limits: 'Лимиты и пороги', plus: 'Grace Plus', events: 'События: золотой час, головоломка, турнир, цель недели', wordle: '5 букв' };
 function cfgFmt(n) { const neg = n < 0; n = Math.abs(n); const s = (Math.round(n * 100) / 100).toString().split('.'); return (neg ? '−' : '') + s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (s[1] ? ',' + s[1] : ''); }
 async function saveSettings(payload) { const r = await api('/admin/settings', { body: payload }); if (r.errors && r.errors.length) throw new Error(r.errors[0]); return r; }
 
@@ -900,7 +960,7 @@ class AdminSettings extends Screen {
     const self = this, st = this.state, d = this.d;
     const open = e => { UI.haptic('select'); self.setState({ edit: e, draft: String(e.cur).replace('.', ',') }); };
     const groups = Object.keys(CFG_GROUPS).map(g => ({
-      name: CFG_GROUPS[g],
+      name: CFG_GROUPS[g], ...wordleGroupExtra(g, d),
       items: Object.keys(CFG_DEF).filter(k => CFG_DEF[k].g === g && d.fields[k]).map(k => {
         const f = CFG_DEF[k], fv = d.fields[k], val = fv.value;
         if (f.toggle) {

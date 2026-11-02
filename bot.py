@@ -796,6 +796,11 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS notify_day (user_id INTEGER NOT NULL, day INTEGER NOT NULL, n INTEGER DEFAULT 0, PRIMARY KEY (user_id, day))")
     cursor.execute("CREATE TABLE IF NOT EXISTS catch_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, pb_id INTEGER, seed INTEGER, started_at INTEGER, finished_at INTEGER, score INTEGER, ticks INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_catch_user ON catch_rounds (user_id, started_at)")
+    # «5 букв» (02.11.2026): словарь (answer = 1 — может быть загадано; все слова — допустимые попытки) и игры
+    cursor.execute("CREATE TABLE IF NOT EXISTS wordle_words (word TEXT PRIMARY KEY, answer INTEGER DEFAULT 0, added_at INTEGER, added_by INTEGER)")
+    cursor.execute("CREATE TABLE IF NOT EXISTS wordle_games (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, pb_id INTEGER, word TEXT, "
+                   "started_at INTEGER, finished_at INTEGER, guesses TEXT DEFAULT '[]', solved INTEGER DEFAULT 0, prize TEXT, test INTEGER DEFAULT 0)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_wordle_user ON wordle_games (user_id, started_at)")
     cursor.execute("CREATE TABLE IF NOT EXISTS catch_prizes (user_id INTEGER NOT NULL, pb_id INTEGER, tier INTEGER, at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_slugs (slug TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_ref_slugs_user ON ref_slugs (user_id, created_at)")
@@ -4994,6 +4999,25 @@ async def cb_puzzle_test(callback: types.CallbackQuery):
     await callback.answer()
     kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn(f"открыть: {PZ_TITLES[kind]}", "puzzle", "start_menu", "5323479888852727676")]])
     await callback.message.answer(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> тестовая головоломка «{PZ_TITLES[kind]}» на {PUZZLE_MIN} мин. — откройте кнопкой ниже.", reply_markup=kb)
+
+@dp.message(Command("wordle_test"))
+async def cmd_wordle_test(message: types.Message):
+    """владельцы: тестовая игра «5 букв» только для себя — не тратит игры, приз не начисляется, в лог не пишется. /wordle_test слово — загадать своё"""
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    word = wl_norm(parts[1]) if len(parts) > 1 else None
+    if word and not WL_RE.match(word):
+        return await message.answer("<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> слово должно быть из 5 русских букв, например <code>/wordle_test книга</code>")
+    st, e = wordle_start(message.from_user.id, test=True, word=word)
+    if e:
+        return await message.answer(f"<tg-emoji emoji-id='5323780888750763308'>😩</tg-emoji> {html.escape(e)}")
+    secret = db_query("SELECT word FROM wordle_games WHERE user_id = ? AND test = 1 ORDER BY id DESC LIMIT 1", (message.from_user.id,), fetchone=True)[0]
+    kb = InlineKeyboardMarkup(inline_keyboard=[[app_btn("открыть «5 букв»", "wordle", "start_menu", "5323479888852727676")]])
+    await message.answer(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>тестовая игра «5 букв»</b>\n\n"
+                         f"слово: <tg-spoiler>{html.escape(secret)}</tg-spoiler>\n"
+                         f"попыток {int(WORDLE_ATTEMPTS)}, игры клиента не тратятся, приз не начисляется, в лог не пишется. "
+                         f"своё слово — <code>/wordle_test книга</code>", reply_markup=kb)
 
 @dp.message(Command("puzzle"))
 async def cmd_puzzle(message: types.Message):
@@ -9496,8 +9520,19 @@ CFG_FIELDS = {
     "PLUS_CODES_PCT": ("grace plus: скидка по промокоду другу", float, 1, 15, 1, "%", "plus"),
     "PLUS_REF_FIRST_PCT": ("grace plus: реферал — % с первой покупки друга", float, 0, 50, 1, "%", "plus"),
     "PLUS_REF_NEXT_PCT": ("grace plus: реферал — % с остальных покупок", float, 0, 50, 1, "%", "plus"),
+    "WORDLE_ON": ("5 букв: игра включена (1 — да, 0 — нет)", int, 0, 1, 1, "", "wordle"),
+    "WORDLE_GAMES": ("5 букв: игр за 24 часа", int, 0, 10, 1, "шт.", "wordle"),
+    "WORDLE_BUY_BONUS_MAX": ("5 букв: доп. игр за покупки звёзд за 24 ч (не больше)", int, 0, 10, 1, "шт.", "wordle"),
+    "WORDLE_ATTEMPTS": ("5 букв: попыток в игре", int, 3, 10, 1, "шт.", "wordle"),
+    "WORDLE_TOP_MAX": ("5 букв: лучший приз — если угадал не позже этой попытки", int, 1, 10, 1, "", "wordle"),
+    "WORDLE_PCT_TOP": ("5 букв: лучший приз — скидка", float, 0, 50, 1, "%", "wordle"),
+    "WORDLE_MID_MAX": ("5 букв: средний приз — не позже этой попытки", int, 1, 10, 1, "", "wordle"),
+    "WORDLE_PCT_MID": ("5 букв: средний приз — скидка", float, 0, 50, 1, "%", "wordle"),
+    "WORDLE_STARS": ("5 букв: за последние попытки — бонусных звёзд к покупке", int, 0, 100, 1, "⭐", "wordle"),
+    "WORDLE_DISC_HOURS": ("5 букв: сколько действует скидка", float, 1, 168, 1, "ч", "wordle"),
+    "WORDLE_BONUS_CAP": ("5 букв: не давать звёзды, если бонусных уже столько (0 — без предела)", int, 0, 1000, 1, "⭐", "wordle"),
 }
-CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час, головоломка, крестики-нолики, цель недели"}
+CFG_GROUPS = {"markup": "наценка и всплеск спроса", "ref": "реферальная программа", "streak": "серия покупок и срок скидки", "limits": "лимиты и пороги", "plus": "grace plus", "events": "события: золотой час, головоломка, крестики-нолики, цель недели", "wordle": "5 букв"}
 
 def _cfg_key(name: str) -> str:
     return "cfg_" + name
@@ -10835,6 +10870,250 @@ def catch_finish(uid: int, rid, path) -> tuple:
     st = catch_state(uid)
     _catch_log(uid, rid, sim, score, prize, st)
     return {"score": score, "stats": sim["stats"], "prize": prize, "state": st}, None
+
+# ---------------------------------------------------------------- «5 букв» (02.11.2026, владелец; как в Тинькофф)
+# у каждого своё слово, 6 попыток, подсветка букв: g — на месте, y — есть в слове, b — нет. слово знает только сервер.
+# игр: WORDLE_GAMES за скользящие 24 ч + 1 за каждую покупку звёзд за 24 ч (не больше WORDLE_BUY_BONUS_MAX). приз по номеру попытки.
+# словарь — таблица wordle_words (правится в админке: настройки → «5 букв» → слова), стартовый — wordle/*.txt
+WORDLE_ON = 1
+WORDLE_GAMES = 1
+WORDLE_BUY_BONUS_MAX = 3
+WORDLE_ATTEMPTS = 6
+WORDLE_TOP_MAX = 3      # угадал с 1..3 попытки — WORDLE_PCT_TOP
+WORDLE_PCT_TOP = 7.0
+WORDLE_MID_MAX = 5      # с 4..5 — WORDLE_PCT_MID
+WORDLE_PCT_MID = 5.0
+WORDLE_STARS = 5        # с остальных (6-й) — +N ⭐ к следующей покупке
+WORDLE_DISC_HOURS = 24
+WORDLE_BONUS_CAP = 15   # бонусных звёзд у человека уже столько — звёзды за слово не начисляем (копилку забирают покупкой); 0 — без предела
+WL_RE = re.compile(r"^[а-я]{5}$")
+
+def wl_norm(w) -> str:
+    return str(w or "").strip().lower().replace("ё", "е")
+
+def wordle_seed():
+    """стартовый словарь — один раз; дальше слова правятся только в админке"""
+    if _setting("wordle_seeded"):
+        return
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wordle")
+    try:
+        allowed = [wl_norm(w) for w in open(os.path.join(base, "allowed.txt"), encoding="utf-8")]
+        answers = [wl_norm(w) for w in open(os.path.join(base, "answers.txt"), encoding="utf-8")]
+    except OSError as e:
+        logging.error(f"wordle_seed: {e}")
+        return
+    now = int(time.time())
+    conn = sqlite3.connect("data/database.db")
+    try:
+        conn.executemany("INSERT OR IGNORE INTO wordle_words (word, answer, added_at) VALUES (?, 0, ?)", [(w, now) for w in allowed if WL_RE.match(w)])
+        conn.executemany("INSERT INTO wordle_words (word, answer, added_at) VALUES (?, 1, ?) ON CONFLICT(word) DO UPDATE SET answer = 1", [(w, now) for w in answers if WL_RE.match(w)])
+        conn.commit()
+    finally:
+        conn.close()
+    _set_setting("wordle_seeded", 1)
+
+def wordle_marks(secret: str, guess: str) -> str:
+    """g — буква на месте, y — есть в слове в другом месте, b — нет (повторы считаются честно, как в оригинале)"""
+    res, rest = ["b"] * 5, {}
+    for i in range(5):
+        if guess[i] == secret[i]:
+            res[i] = "g"
+        else:
+            rest[secret[i]] = rest.get(secret[i], 0) + 1
+    for i in range(5):
+        if res[i] != "g" and rest.get(guess[i], 0) > 0:
+            res[i] = "y"
+            rest[guess[i]] -= 1
+    return "".join(res)
+
+def wordle_prize_for(n: int):
+    """(вид, размер) за угадывание с n-й попытки: ('disc', %) / ('stars', N) / None"""
+    if n <= WORDLE_TOP_MAX and WORDLE_PCT_TOP > 0:
+        return ("disc", WORDLE_PCT_TOP)
+    if n <= WORDLE_MID_MAX and WORDLE_PCT_MID > 0:
+        return ("disc", WORDLE_PCT_MID)
+    if n <= WORDLE_ATTEMPTS and WORDLE_STARS > 0:
+        return ("stars", int(WORDLE_STARS))
+    return None
+
+def wordle_prize_text(kind: str, val) -> str:
+    hrs = int(WORDLE_DISC_HOURS)
+    return f"скидка {val:g}% на {'сутки' if hrs == 24 else str(hrs) + ' ч'}" if kind == "disc" else f"+{val} ⭐ к следующей покупке"
+
+def wordle_prizes_table() -> list:
+    out, lo = [], 1
+    for hi, kind, val in ((WORDLE_TOP_MAX, "disc", WORDLE_PCT_TOP), (WORDLE_MID_MAX, "disc", WORDLE_PCT_MID), (WORDLE_ATTEMPTS, "stars", WORDLE_STARS)):
+        hi = min(int(hi), int(WORDLE_ATTEMPTS))
+        if hi >= lo and val > 0:
+            out.append({"from": lo, "to": hi, "text": wordle_prize_text(kind, int(val) if kind == "stars" else val)})
+        lo = max(lo, hi + 1)
+    return out
+
+_wl_cond = _catch_cond   # в партнерском боте — свои игры (pb_id), как у ловца
+
+def _wl_game(row) -> dict | None:
+    if not row:
+        return None
+    gid, word, started, finished, guesses, solved, prize, test = row
+    rows = json.loads(guesses or "[]")
+    done = bool(finished)
+    return {"id": gid, "rows": [{"w": w, "m": wordle_marks(word, w)} for w in rows], "done": done, "solved": bool(solved),
+            "prize": prize, "word": word if done else None, "test": bool(test), "n": len(rows), "started": started}
+
+def wordle_state(uid: int) -> dict:
+    now = int(time.time())
+    cond, ca = _wl_cond()
+    used = db_query(f"SELECT started_at FROM wordle_games WHERE user_id = ? AND started_at > ? AND COALESCE(test, 0) = 0 AND {cond} ORDER BY started_at",
+                    (uid, now - 86400, *ca), fetchall=True) or []
+    bought = db_query(f"SELECT COUNT(*) FROM transactions WHERE user_id = ? AND stars > 0 AND created_at > ? AND {cond}", (uid, now - 86400, *ca), fetchone=True)[0] or 0
+    bonus = min(int(WORDLE_BUY_BONUS_MAX), int(bought))
+    total = int(WORDLE_GAMES) + bonus
+    left = max(0, total - len(used))
+    nxt = (used[len(used) - total][0] + 86400) if left == 0 and len(used) >= total and total > 0 else None
+    row = db_query(f"SELECT id, word, started_at, finished_at, guesses, solved, prize, test FROM wordle_games WHERE user_id = ? AND {cond} "
+                   "AND (finished_at IS NULL OR started_at > ?) ORDER BY (finished_at IS NULL) DESC, id DESC LIMIT 1", (uid, *ca, now - 86400), fetchone=True)
+    game = _wl_game(row)
+    return {"on": bool(WORDLE_ON), "left": left, "total": total, "bonus": bonus, "next_at": nxt, "attempts": int(WORDLE_ATTEMPTS),
+            "games": int(WORDLE_GAMES), "bonus_max": int(WORDLE_BUY_BONUS_MAX),
+            "prizes": wordle_prizes_table(), "game": game, "active": bool(game and not game["done"])}
+
+def wordle_banner(uid: int) -> dict:
+    """для главной: показывать баннер «5 букв» (важнее ловца), пока можно начать игру или есть недоигранная"""
+    st = wordle_state(uid)
+    return {"show": st["on"] and (st["left"] > 0 or st["active"]), "left": st["left"], "active": st["active"], "attempts": st["attempts"]}
+
+def _wl_pick(uid: int) -> str | None:
+    """случайное загадываемое слово, которого у человека ещё не было"""
+    row = db_query("SELECT word FROM wordle_words WHERE answer = 1 AND word NOT IN (SELECT word FROM wordle_games WHERE user_id = ?) ORDER BY RANDOM() LIMIT 1", (uid,), fetchone=True)
+    if not row:
+        row = db_query("SELECT word FROM wordle_words WHERE answer = 1 ORDER BY RANDOM() LIMIT 1", fetchone=True)
+    return row[0] if row else None
+
+def wordle_start(uid: int, test: bool = False, word: str | None = None) -> tuple:
+    cond, ca = _wl_cond()
+    if not test:
+        if not WORDLE_ON:
+            return None, "игра сейчас выключена"
+        cur = db_query(f"SELECT id FROM wordle_games WHERE user_id = ? AND finished_at IS NULL AND COALESCE(test, 0) = 0 AND {cond} ORDER BY id DESC LIMIT 1", (uid, *ca), fetchone=True)
+        if cur:
+            return wordle_state(uid), None   # недоигранная — продолжаем её
+        st = wordle_state(uid)
+        if st["left"] <= 0:
+            return None, "игры кончились — новая будет " + (f"через {left_text(st['next_at'])}" if st["next_at"] else "позже") + ". каждая покупка звёзд даёт +1 игру"
+    w = wl_norm(word) if word else _wl_pick(uid)
+    if not w or not WL_RE.match(w):
+        return None, "в словаре нет загадываемых слов — добавьте их в настройках"
+    if test:   # прошлые недоигранные тесты закрываем
+        db_query("UPDATE wordle_games SET finished_at = ? WHERE user_id = ? AND test = 1 AND finished_at IS NULL", (int(time.time()), uid), commit=True)
+    db_insert("INSERT INTO wordle_games (user_id, pb_id, word, started_at, guesses, test) VALUES (?, ?, ?, ?, '[]', ?)", (uid, CUR_PB.get(), w, int(time.time()), int(test)))
+    return wordle_state(uid), None
+
+def _wl_log(uid: int, word: str, rows: list, solved: bool, prize: str | None, st: dict):
+    """итог игры — в лог событий (TOPIC_EVENTS): игрок, слово, его попытки по клеткам, приз"""
+    try:
+        sq = {"g": "🟩", "y": "🟨", "b": "⬛"}
+        pb = CUR_PB.get()
+        pbn = ""
+        if pb:
+            r = db_query("SELECT username FROM partner_bots WHERE id = ?", (pb,), fetchone=True)
+            pbn = f"\nчерез партнёрского бота @{html.escape(str((r or [pb])[0]))}"
+        head = (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>5 букв: угадал с {len(rows)}-й попытки</b>" if solved else
+                f"<tg-emoji emoji-id='5323766320221694221'>❤️</tg-emoji> <b>5 букв: не угадал</b>")
+        lines = [head, "", f"игрок: {user_tag(uid)}", f"слово: <b>{html.escape(word)}</b>", ""]
+        lines += [f"{''.join(sq[c] for c in wordle_marks(word, w))} {html.escape(w)}" for w in rows]
+        lines += ["", f"приз: {html.escape(prize)}" if prize else "приз: нет", f"игр осталось: {st.get('left', 0)} из {st.get('total', 0)}"]
+        asyncio.create_task(log_to_group("\n".join(lines) + pbn, TOPIC_EVENTS))
+    except Exception as e:
+        logging.error(f"wordle log: {e}")
+
+def wordle_guess(uid: int, gid, word) -> tuple:
+    """попытка: (состояние, None) или (None, текст ошибки). слово не из словаря и повтор попыткой не считаются"""
+    try:
+        gid = int(gid)
+    except (TypeError, ValueError):
+        return None, "игра не найдена"
+    r = db_query("SELECT user_id, word, finished_at, guesses, COALESCE(test, 0) FROM wordle_games WHERE id = ?", (gid,), fetchone=True)
+    if not r or r[0] != uid:
+        return None, "игра не найдена"
+    if r[2]:
+        return None, "эта игра уже закончилась"
+    secret, rows, test = r[1], json.loads(r[3] or "[]"), bool(r[4])
+    w = wl_norm(word)
+    if not WL_RE.match(w):
+        return None, "нужно слово из 5 букв"
+    if w in rows:
+        return None, "это слово уже было"
+    if w != secret and not db_query("SELECT 1 FROM wordle_words WHERE word = ?", (w,), fetchone=True):
+        return None, "такого слова нет в словаре"
+    rows.append(w)
+    solved = w == secret
+    done = solved or len(rows) >= int(WORDLE_ATTEMPTS)
+    prize = None
+    if done and solved:
+        pz = wordle_prize_for(len(rows))
+        if pz:
+            kind, val = pz
+            nice = wordle_prize_text(kind, val)
+            if test:
+                prize = f"тест — приз не начисляется (было бы: {nice})"
+            elif kind == "disc":
+                final, new = grant_discount(uid, val, "5 букв", ttl=int(WORDLE_DISC_HOURS * 3600))
+                prize = nice if new else f"скидка {val:g}% — но у вас уже действует {final:g}%, оставили большую"
+            else:
+                have = int((db_query("SELECT COALESCE(bonus_stars, 0) FROM users WHERE user_id = ?", (uid,), fetchone=True) or [0])[0] or 0)
+                if WORDLE_BONUS_CAP and have >= WORDLE_BONUS_CAP:
+                    prize = f"+{val} ⭐ не начислены: у вас уже {have} бонусных ⭐ — заберите их с ближайшей покупкой"
+                else:
+                    give_bonus_stars(uid, val)
+                    prize = nice
+    db_query("UPDATE wordle_games SET guesses = ?, finished_at = ?, solved = ?, prize = ? WHERE id = ?",
+             (json.dumps(rows, ensure_ascii=False), int(time.time()) if done else None, int(solved), prize, gid), commit=True)
+    st = wordle_state(uid)
+    if done and not test:
+        _wl_log(uid, secret, rows, solved, prize, st)
+    st["last"] = {"word": w, "m": wordle_marks(secret, w), "solved": solved, "done": done}
+    return st, None
+
+# --- слова и статистика для админки
+def wordle_admin(q: str = "", f: str = "answer", page: int = 1, per: int = 60) -> dict:
+    q = wl_norm(q)[:5]
+    where, args = ["1 = 1"], []
+    if f == "answer":
+        where.append("answer = 1")
+    elif f == "extra":
+        where.append("answer = 0")
+    if q:
+        where.append("word LIKE ?"); args.append(q + "%")
+    w = " AND ".join(where)
+    found = db_query(f"SELECT COUNT(*) FROM wordle_words WHERE {w}", tuple(args), fetchone=True)[0]
+    pages = max(1, (found + per - 1) // per)
+    page = min(max(1, int(page or 1)), pages)
+    rows = db_query(f"SELECT word, answer, added_at FROM wordle_words WHERE {w} ORDER BY word LIMIT ? OFFSET ?", (*args, per, (page - 1) * per), fetchall=True) or []
+    t7 = int(time.time()) - 7 * 86400
+    g = db_query("SELECT COUNT(*), COALESCE(SUM(solved), 0), COUNT(DISTINCT user_id) FROM wordle_games WHERE started_at > ? AND COALESCE(test, 0) = 0 AND finished_at IS NOT NULL", (t7,), fetchone=True)
+    dist = {}
+    for gs, in db_query("SELECT guesses FROM wordle_games WHERE started_at > ? AND COALESCE(test, 0) = 0 AND solved = 1", (t7,), fetchall=True) or []:
+        n = len(json.loads(gs or "[]")); dist[n] = dist.get(n, 0) + 1
+    return {"rows": [{"w": a, "answer": bool(b), "at": c} for a, b, c in rows], "found": found, "page": page, "pages": pages,
+            "answers": db_query("SELECT COUNT(*) FROM wordle_words WHERE answer = 1", fetchone=True)[0],
+            "total": db_query("SELECT COUNT(*) FROM wordle_words", fetchone=True)[0],
+            "games7": g[0], "solved7": g[1], "players7": g[2], "dist": [{"n": n, "c": dist.get(n, 0)} for n in range(1, int(WORDLE_ATTEMPTS) + 1)]}
+
+def wordle_admin_action(action: str, words, answer: bool = True, by: int | None = None) -> dict:
+    """add — добавить слова (через пробел/запятую/строки; есть — переключить «загадывать»), del — удалить, answer — загадывать/не загадывать"""
+    items = [wl_norm(x) for x in re.split(r"[\s,;]+", str(words or "")) if x.strip()]
+    good = [w for w in dict.fromkeys(items) if WL_RE.match(w)]
+    bad = [w for w in dict.fromkeys(items) if not WL_RE.match(w)]
+    now, n = int(time.time()), 0
+    for w in good:
+        if action == "add":
+            db_query("INSERT INTO wordle_words (word, answer, added_at, added_by) VALUES (?, ?, ?, ?) ON CONFLICT(word) DO UPDATE SET answer = excluded.answer",
+                     (w, int(bool(answer)), now, by), commit=True); n += 1
+        elif action == "del":
+            n += db_query("DELETE FROM wordle_words WHERE word = ?", (w,), commit=True) or 0
+        elif action == "answer":
+            db_query("UPDATE wordle_words SET answer = ? WHERE word = ?", (int(bool(answer)), w), commit=True); n += 1
+    return {"done": n, "bad": bad[:20]}
 
 def puzzle_active(uid: int | None = None):
     """действующая головоломка. тестовая (test_uid) видна только владельцу, который ее запустил, и важнее общей для него"""
@@ -13070,6 +13349,7 @@ async def main():
     roulette_migrate_v2()
     roulette_add_trust()
     discount_src_backfill()
+    wordle_seed()   # стартовый словарь «5 букв» (один раз)
     asyncio.create_task(owner_funding_backfill())
     own_fund_backfill()
     backfill_events()

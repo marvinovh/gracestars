@@ -405,7 +405,7 @@ class DeskSettings extends Screen {
     const self = this, st = this.state, d = this.d, snap = this.snap;
     let changed = 0, bad = 0;
     const fmtN = n => String(n).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-    const groups = Object.keys(CFG_GROUPS).map(g => ({ name: CFG_GROUPS[g], items: Object.keys(CFG_DEF).filter(k => CFG_DEF[k].g === g && d.fields[k]).map(k => {
+    const groups = Object.keys(CFG_GROUPS).map(g => ({ name: CFG_GROUPS[g], ...wordleGroupExtra(g, d), items: Object.keys(CFG_DEF).filter(k => CFG_DEF[k].g === g && d.fields[k]).map(k => {
       const f = CFG_DEF[k], fv = d.fields[k], raw = st.v[k], ch = raw !== snap.v[k];
       if (ch) changed++;
       if (f.toggle) {

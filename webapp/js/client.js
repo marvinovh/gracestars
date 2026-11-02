@@ -49,11 +49,13 @@ class MainScreen extends Screen {
     const isOther = st.to === 'other';
     const u = st.username.replace(/^@/, '');
     const total = prem ? (PP[prem] || 0) : priceOf(stars);
+    const wlShow = !!(d.wordle && d.wordle.show);   // баннер «5 букв» важнее баннера ловца
     return {
-      showCatch: !!(d.catch && d.catch.left > 0), showVideo: !G.pb && !(d.catch && d.catch.left > 0),
+      showWordle: wlShow, wordleBtn: d.wordle && d.wordle.active ? 'продолжить' : 'играть', wordleSub: (n => '5 букв · ' + n + ' ' + F.plural(n, 'попытка', 'попытки', 'попыток'))((d.wordle && d.wordle.attempts) || 6), openWordle() { UI.haptic('medium'); App.go('Wordle', {}); },
+      showCatch: !wlShow && !!(d.catch && d.catch.left > 0), showVideo: !G.pb && !wlShow && !(d.catch && d.catch.left > 0),
       catchLeft: d.catch ? d.catch.left + ' ' + F.plural(d.catch.left, 'попытка', 'попытки', 'попыток') : '',
       openCatch() { UI.haptic('medium'); App.go('Catch', {}); },
-      showBrand: !!G.pb && !(d.catch && d.catch.left > 0),
+      showBrand: !!G.pb && !wlShow && !(d.catch && d.catch.left > 0),
       isPb: !!G.pb, noPb: !G.pb, brandName: G.brand || '', showRoulette: d.roulette !== false,
       g1: '#FF8C27', g2: '#FCB825', isAdmin: G.me && G.me.is_admin,
       rangeText: 'от ' + F.int(d.min) + ' до ' + F.int(d.max),
@@ -1011,6 +1013,129 @@ class CatchScreen extends Screen {
       resNote: res && !res.prize ? ((d.prizes || []).some(p => !p.got) ? 'до приза: ' + ((d.prizes.find(p => !p.got) || {}).score || 0) + ' очков' : 'все призы за 24 часа уже получены') : '',
       conf: res && res.prize ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
       play() { self.play(); }, back() { App.back(); }, toBuy() { App.go('Main', {}, { tab: true }); },
+    };
+  }
+}
+
+/* ---------------- «5 букв» (02.11.2026): угадай слово, как в Тинькофф. слово знает только сервер ---------------- */
+const WL_KEYS = [['й', 'ц', 'у', 'к', 'е', 'н', 'г', 'ш', 'щ', 'з', 'х', 'ъ'], ['ф', 'ы', 'в', 'а', 'п', 'р', 'о', 'л', 'д', 'ж', 'э'], ['ввод', 'я', 'ч', 'с', 'м', 'и', 'т', 'ь', 'б', 'ю', '⌫']];
+const WL_CODE = 'KeyQ:й KeyW:ц KeyE:у KeyR:к KeyT:е KeyY:н KeyU:г KeyI:ш KeyO:щ KeyP:з BracketLeft:х BracketRight:ъ KeyA:ф KeyS:ы KeyD:в KeyF:а KeyG:п KeyH:р KeyJ:о KeyK:л KeyL:д Semicolon:ж Quote:э KeyZ:я KeyX:ч KeyC:с KeyV:м KeyB:и KeyN:т KeyM:ь Comma:б Period:ю'
+  .split(' ').reduce((o, x) => { const [k, v] = x.split(':'); o[k] = v; return o; }, {});
+const WL_BG = { g: '#2E9E48', y: '#E08A1E', b: '#34303A' };
+
+class WordleScreen extends Screen {
+  constructor(p) { super(p); this.state = { cur: '', busy: false, msg: '', shake: false, flipRow: -1, pop: -1, showRes: false, intro: false }; this.d = null; }
+  async load() {
+    this.d = await api('/wordle');
+    const g = this.d.game;
+    this.state.showRes = !!(g && g.done);
+    this.state.intro = !g;
+    if (!this._kb) {   // физическая клавиатура (компьютер): русская раскладка или те же клавиши на английской
+      this._kb = e => { if (!this.alive) return window.removeEventListener('keydown', this._kb); if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === 'Enter') { e.preventDefault(); return this.submit(); }
+        if (e.key === 'Backspace') { e.preventDefault(); return this.del(); }
+        const k = String(e.key || '').toLowerCase().replace('ё', 'е');
+        const ch = /^[а-я]$/.test(k) ? k : WL_CODE[e.code];
+        if (ch) { e.preventDefault(); this.type(ch); } };
+      window.addEventListener('keydown', this._kb);
+    }
+  }
+  unmount() { super.unmount(); if (this._kb) window.removeEventListener('keydown', this._kb); }
+  playing() { const g = this.d && this.d.game; return !!(g && !g.done) && !this.state.busy; }
+  say(msg, shake) {
+    const id = Date.now(); this._msg = id;
+    this.setState({ msg, shake: !!shake });
+    if (shake) UI.haptic('error');
+    this.later(1700, () => { if (this._msg === id) this.setState({ msg: '', shake: false }); });
+  }
+  type(ch) {
+    if (!this.playing() || this.state.flipRow >= 0) return;
+    if (this.state.cur.length >= 5) return;
+    UI.haptic('select');
+    this.setState({ cur: this.state.cur + ch, pop: this.state.cur.length });
+  }
+  del() { if (!this.playing() || !this.state.cur) return; UI.haptic('select'); this.setState({ cur: this.state.cur.slice(0, -1), pop: -1 }); }
+  async start() {
+    if (this.state.busy) return;
+    UI.haptic('medium'); this.setState({ busy: true });
+    try { this.d = await api('/wordle/start', { body: {} }); this.setState({ busy: false, intro: false, showRes: false, cur: '', flipRow: -1 }); }
+    catch (e) { UI.err(e); this.setState({ busy: false }); }
+  }
+  async submit() {
+    if (!this.playing() || this.state.flipRow >= 0) return;
+    const w = this.state.cur;
+    if (w.length < 5) return this.say('нужно 5 букв', true);
+    this.setState({ busy: true });
+    let r;
+    try { r = await api('/wordle/guess', { body: { id: this.d.game.id, word: w } }); }
+    catch (e) { this.setState({ busy: false }); return this.say(e && e.message ? e.message : 'ошибка', true); }
+    this.d = r;
+    const g = r.game, row = g ? g.n - 1 : -1;
+    this.setState({ busy: false, cur: '', pop: -1, flipRow: row });
+    if (Sfx.ctx) Sfx.bell && Sfx.bell(Sfx.SCALE[2], Sfx.ctx.currentTime, 0.04, 0.2, 0.2);
+    this.later(5 * 220 + 520, () => {
+      this.setState({ flipRow: -1 });
+      if (g && g.done) {
+        if (g.solved) { UI.haptic('success'); this.setState({ jump: row }); if (Sfx.ctx) Sfx.win(true); }
+        else { UI.haptic('warning'); if (Sfx.ctx) Sfx.win(false); }
+        this.later(g.solved ? 650 : 200, () => this.setState({ showRes: true, jump: -1 }));
+      }
+    });
+  }
+  renderVals() {
+    const self = this, st = this.state, d = this.d || { left: 0, total: 0, attempts: 6, prizes: [] }, g = d.game;
+    const N = d.attempts || 6;
+    const app = document.getElementById('app'), W = (app && app.clientWidth) || window.innerWidth, H = (app && app.clientHeight) || window.innerHeight;
+    const keysH = st.showRes ? 230 : 3 * 52 + 2 * 7 + 22;
+    const gap = W < 360 ? 5 : 6;
+    const tile = Math.max(30, Math.floor(Math.min(62, (W - 32 - gap * 4) / 5, (H - 76 - keysH - 24 - gap * (N - 1)) / N)));
+    const keyH = H < 620 ? 44 : 52;
+    const playing = !!(g && !g.done);
+    const rows = [];
+    const keyMark = {};
+    const rank = { g: 3, y: 2, b: 1 };
+    (g ? g.rows : []).forEach((r, i) => { if (i === st.flipRow) return; for (let j = 0; j < 5; j++) { const ch = r.w[j], m = r.m[j]; if (!keyMark[ch] || rank[m] > rank[keyMark[ch]]) keyMark[ch] = m; } });
+    for (let i = 0; i < N; i++) {
+      const r = g && g.rows[i];
+      const cells = [];
+      for (let j = 0; j < 5; j++) {
+        if (r) {
+          const flip = i === st.flipRow;
+          cells.push({ ch: r.w[j], bg: WL_BG[r.m[j]], border: WL_BG[r.m[j]], cls: flip ? 'wflip' : '', delay: flip ? (j * 0.22) + 's' : '0s' });
+        } else if (playing && g && i === g.rows.length) {
+          const ch = st.cur[j] || '';
+          cells.push({ ch, bg: '#141217', border: ch ? '#6F6A73' : '#2A2630', cls: j === st.pop && ch ? 'wpop' : '', delay: '0s' });
+        } else cells.push({ ch: '', bg: '#0F0D11', border: '#221F26', cls: '', delay: '0s' });
+      }
+      const cls = (playing && g && i === g.rows.length && st.shake) ? 'wshake' : (st.jump === i ? 'wjump' : '');
+      rows.push({ cells, cls });
+    }
+    const keys = WL_KEYS.map(row => row.map(t => {
+      const wide = t === 'ввод' || t === '⌫', m = keyMark[t];
+      return { t, isBack: t === '⌫', isText: t !== '⌫', aria: t === '⌫' ? 'стереть' : t, flex: wide ? 1.55 : 1, fs: t === 'ввод' ? 13 : W < 360 ? 15 : 17,
+        bg: m ? WL_BG[m] : t === 'ввод' ? (st.cur.length === 5 ? 'linear-gradient(135deg, #FF8C27, #FCB825)' : '#3A3540') : '#2A2630',
+        fg: t === 'ввод' && st.cur.length === 5 ? '#1A0E00' : m === 'b' ? '#8A848F' : '#FFFFFF',
+        press() { if (t === 'ввод') self.submit(); else if (t === '⌫') self.del(); else self.type(t); } };
+    }));
+    const next = d.next_at ? 'новая игра через ' + F.left(Math.max(0, d.next_at - Date.now() / 1000)) : '';
+    const n = g ? g.n : 0;
+    const prizeWhen = p => p.from === p.to ? 'с ' + p.from + '-й' : 'с ' + p.from + '–' + p.to + '-й';
+    const colors = ['#FF8C27', '#FCB825', '#FFC46B', '#FFFFFF', '#32D74B'];
+    const isTest = !!(g && g.test);
+    return {
+      sub: 'у каждого своё слово',
+      isTest, showLeft: !isTest, left: d.left, msg: st.msg, gap, tile, font: Math.round(tile * 0.5), keyH, rows, keys,
+      showKeys: !st.showRes && !st.intro, showIntro: !!st.intro, showRes: !!st.showRes && !!g, attempts: N,
+      prizes: (d.prizes || []).map(p => ({ when: prizeWhen(p) + ' попытки', text: p.text })),
+      canStart: d.on && d.left > 0 && !playing, noGames: !playing && (!d.on || d.left <= 0),
+      noGamesText: !d.on ? 'игра сейчас выключена' : 'игры кончились' + (next ? ' — ' + next : '') + '. каждая покупка звёзд даёт +1 игру',
+      startText: st.busy ? 'загружаем…' : 'играть', startOp: st.busy ? '0.6' : '1',
+      rulesNote: (d.games || 1) + ' ' + F.plural(d.games || 1, 'игра', 'игры', 'игр') + ' в сутки' + (d.bonus_max ? ' + 1 за каждую покупку звёзд (до ' + d.bonus_max + ')' : '') + '. попытка — только существительное из словаря, слово не из словаря попыткой не считается. буква может встречаться дважды',
+      resTitle: g && g.solved ? 'угадали с ' + n + '-й попытки!' : 'не угадали', resColor: g && g.solved ? '#4CE06A' : '#FF8A84',
+      resWord: g && g.done && !g.solved ? g.word : '', resPrize: g && g.prize ? g.prize : '',
+      buyText: d.left > 0 ? 'купить звёзды' : 'купить звёзды — +1 игра',
+      hasConf: !!(st.showRes && g && g.solved), conf: st.showRes && g && g.solved ? Array.from({ length: 36 }, (_, i) => ({ l: ((i * 37) % 100) + '%', c: colors[i % 5], d: ((i % 9) * 0.09) + 's' })) : [],
+      start() { self.start(); }, back() { App.back(); }, toBuy() { App.go('Main', {}, { tab: true }); },
     };
   }
 }

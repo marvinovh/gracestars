@@ -108,6 +108,7 @@ button:focus-visible,a:focus-visible{outline:2px solid #FFB547;outline-offset:2p
 <template data-for="groups" data-as="g">
 <section style="break-inside: avoid; margin-bottom: 16px; min-width: 0; border-radius: 24px; background: #141217; border: 0.5px solid rgba(255,255,255,0.06); padding: 20px; display: flex; flex-direction: column; gap: 4px">
 <h2 style="margin: 0 0 8px; font-size: 17px; font-weight: 700">{{g.name}}</h2>
+<template data-if="g.hasWords"><button type="button" onClick="{{g.openWords}}" style="margin: 0 0 8px; min-height: 44px; border-radius: 14px; border: 0.5px solid rgba(255,165,58,0.35); background: rgba(255,140,39,0.08); color: #FFC46B; font-family: inherit; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 10px; padding: 8px 14px; cursor: pointer; text-align: left"><span style="flex: 1">{{g.wordsText}}</span><span>›</span></button></template>
 <template data-for="g.items" data-as="it">
 <div style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 8px; margin: 0 -8px; border-radius: 12px; background: {{it.rowBg}}">
 <span style="flex: 1; display: flex; flex-direction: column; gap: 1px"><span style="font-size: 14px; color: #E7E2E9; line-height: 1.25">{{it.title}}</span><span style="font-size: 11px; color: {{it.hintColor}}">{{it.hint}}</span></span>
