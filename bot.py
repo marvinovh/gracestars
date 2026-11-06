@@ -2098,8 +2098,11 @@ def expected_usdt(kind: str, qty: int) -> float:
         return v if v > 0 else (premium_ton(int(qty)) / k if k > 0 else 0.0)
     return int(qty) * usdt_per_star()
 
-def usdt_cost_rate() -> float | None:
-    """средний курс закупки USDT (₽ за 1 USDT) или None — не указан (тогда по рынку)"""
+def usdt_cost_rate(market: float | None = None) -> float | None:
+    """курс закупки USDT (₽ за 1 USDT) или None — не указан (тогда по рынку); плавает с рынком так же, как у TON"""
+    f = _float_rate("USDT", market)
+    if f:
+        return f
     try:
         v = float(_setting("usdt_cost_rate") or 0)
     except ValueError:
@@ -2116,8 +2119,9 @@ async def usdt_rub_market() -> float:
     return float(_setting("last_usdt_rub", 0) or 0)
 
 async def usdt_rate_rub() -> float:
-    """курс для себестоимости покупок в USDT: средний курс закупки, если указан, иначе рыночный"""
-    return usdt_cost_rate() or await usdt_rub_market()
+    """курс для себестоимости покупок в USDT: курс закупки, если указан, иначе рыночный"""
+    m = await usdt_rub_market()
+    return usdt_cost_rate(m) or m
 
 def wallet_equiv_ton(ton: float, usdt: float | None = None) -> float:
     """запас кошелька в пересчете на TON по курсу fragment: TON + USDT. USDT считаются, только если есть TON на газ перевода"""
@@ -3257,9 +3261,10 @@ def price_rate_sync() -> float:
     return (PRICE_BY_COST_RATE and ton_cost_rate()) or float(_setting("last_ton_rub", 0) or 0)
 
 async def price_rate_rub() -> float:
-    """курс TON для цены клиентам: средний курс закупки (PRICE_BY_COST_RATE, если указан), иначе живой рыночный; 0 — курса нет"""
-    r = ton_cost_rate() if PRICE_BY_COST_RATE else None
-    return r or (await get_rates())[0]
+    """курс TON для цены клиентам: курс закупки (PRICE_BY_COST_RATE, если указан), иначе живой рыночный; 0 — курса нет"""
+    m = (await get_rates())[0]
+    r = ton_cost_rate(m) if PRICE_BY_COST_RATE else None
+    return r or m
 
 async def check_surge():
     """после каждой продажи: если за SURGE_WINDOW оплачено >= SURGE_MIN_ORDERS заказов — повышаем наценку на SURGE_PCT п.п."""
@@ -4690,7 +4695,7 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     # 15.10.2026 по просьбе владельца убраны: динамика к пред. дню, «из них с баланса», маржа, строка «на бонусы», оценки за день и блок «сейчас»
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
     if ton_cost_rate():
-        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость по курсу закупки TON: <b>{ton_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽)")
+        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость по курсу закупки TON: <b>{ton_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽" + (f" {cost_prem() * 100:+.1f}% переплата обменнику" if COST_RATE_FLOAT and cost_prem() is not None else "") + ")")
     if usdt_cost_rate():
         L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> оплаты fragment в USDT — по курсу закупки USDT: <b>{usdt_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_usdt_rub', 0) or 0):.2f} ₽)")
     if plus_n:
@@ -9491,6 +9496,7 @@ CFG_FIELDS = {
     "VOL_BIG_ADJ": ("крупный заказ: поправка к наценке", float, -10, 10, 1, "п.п.", "markup"),
     "COMP_ADJ_ON": ("подстройка под конкурентов (1 — вкл, 0 — выкл)", int, 0, 1, 1, "", "markup"),
     "PRICE_BY_COST_RATE": ("цены клиентам по курсу закупки TON (1 — да, 0 — по рыночному курсу)", int, 0, 1, 1, "", "markup"),
+    "COST_RATE_FLOAT": ("курс закупки плавает с рынком: рынок + средняя переплата обменнику (1 — да, 0 — фиксированный средний)", int, 0, 1, 1, "", "markup"),
     "USDT_PAY": ("оплата fragment в USDT: 0 — только TON, 1 — что дешевле по курсу закупки, 2 — сначала USDT", int, 0, 2, 1, "", "limits"),
     "COMP_UNDERCUT": ("быть дешевле самого дешевого конкурента на", float, 0, 0.5, 1, "₽", "markup"),
     "COMP_MAX_DOWN": ("подстройка: максимум вниз", float, 0, 10, 1, "п.п.", "markup"),
@@ -12834,8 +12840,30 @@ async def ticket_chat_text(message: types.Message):
 # по какому курсу куплено, и ведёт средний курс по остатку (скользящее среднее: пополнение пересчитывает, выдачи не меняют).
 # по нему считается ТОЛЬКО себестоимость и прибыль (star_costs, API-партнёры); цены для клиентов — по рыночному курсу, как раньше (решение владельца).
 
-def ton_cost_rate() -> float | None:
-    """средний курс закупки TON (₽ за 1 TON) или None — ещё не указан (тогда себестоимость по рыночному курсу)"""
+COST_RATE_FLOAT = 1   # 06.11.2026, владелец: курс закупки плавает вместе с рынком — рынок сейчас × (1 + средняя переплата обменнику). 0 — фиксированный средний, как раньше
+
+def cost_prem(asset: str = "TON") -> float | None:
+    """средняя переплата обменнику по остатку на кошельке (доля: 0.034 = +3,4% к рынку на момент покупки) или None — не считалась"""
+    v = _setting(("usdt" if asset == "USDT" else "ton") + "_cost_prem")
+    try:
+        return max(-0.3, min(0.5, float(v))) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+def _float_rate(asset: str, market: float | None) -> float | None:
+    if not COST_RATE_FLOAT:
+        return None
+    p = cost_prem(asset)
+    m = market or float(_setting("last_usdt_rub" if asset == "USDT" else "last_ton_rub", 0) or 0)
+    return m * (1 + p) if p is not None and m > 0 else None
+
+def ton_cost_rate(market: float | None = None) -> float | None:
+    """курс закупки TON (₽ за 1 TON) или None — ещё не указан (тогда по рыночному курсу).
+    с 06.11.2026 — рыночный курс сейчас + средняя переплата обменнику (cost_prem): TON дешевеет — дешевеет и закупка.
+    фиксированный средний (рубли / TON по остатку) остался в settings.ton_cost_rate — для COST_RATE_FLOAT = 0"""
+    f = _float_rate("TON", market)
+    if f:
+        return f
     try:
         v = float(_setting("ton_cost_rate") or 0)
     except ValueError:
@@ -12850,8 +12878,9 @@ async def asset_market(asset: str) -> float:
     return await usdt_rub_market() if asset == "USDT" else await get_ton_rub()
 
 async def cost_rate_rub() -> float:
-    """курс для себестоимости: средний курс закупки, если указан, иначе рыночный"""
-    return ton_cost_rate() or await get_ton_rub()
+    """курс для себестоимости: курс закупки, если указан, иначе рыночный"""
+    m = await get_ton_rub()
+    return ton_cost_rate(m) or m
 
 def _ton_lot(lot_id: int):
     r = db_query("SELECT id, ts, ton, bal_before, market, rate, status, msg_id, kind, COALESCE(asset, 'TON') FROM ton_lots WHERE id = ?", (lot_id,), fetchone=True)
@@ -12867,16 +12896,41 @@ def ton_lot_apply(lot_id: int, rate: float | None) -> float | None:
     if lot["status"] != "pending":
         return asset_cost_rate(asset)
     old = asset_cost_rate(asset) or lot["market"]
+    try:
+        old = float(_setting(key) or 0) or old   # фиксированный средний (не плавающий)
+    except ValueError:
+        pass
     if rate is None:
         db_query("UPDATE ton_lots SET status = 'skipped', answered_at = ? WHERE id = ?", (int(time.time()), lot_id), commit=True)
         if lot["kind"] == "initial" and not asset_cost_rate(asset):
             _set_setting(key, round(old, 4))
+            _set_setting(("usdt" if asset == "USDT" else "ton") + "_cost_prem", 0)
         return asset_cost_rate(asset)
     before = max(0.0, float(lot["bal_before"] or 0))
     avg = (before * old + lot["ton"] * rate) / (before + lot["ton"]) if before + lot["ton"] > 0 else rate
+    # переплата обменнику этого пополнения к рынку на момент покупки → средняя по остатку (так же взвешенно, как курс)
+    lp = rate / lot["market"] - 1 if lot["market"] else 0.0
+    op = cost_prem(asset)
+    prem = lp if op is None or before + lot["ton"] <= 0 else (before * op + lot["ton"] * lp) / (before + lot["ton"])
     db_query("UPDATE ton_lots SET status = 'set', rate = ?, avg_after = ?, answered_at = ? WHERE id = ?", (rate, avg, int(time.time()), lot_id), commit=True)
     _set_setting(key, round(avg, 4))
-    return avg
+    _set_setting(("usdt" if asset == "USDT" else "ton") + "_cost_prem", round(prem, 6))
+    return asset_cost_rate(asset) or avg
+
+def cost_prem_init():
+    """один раз (06.11.2026): средняя переплата обменнику по истории пополнений — тем же взвешиванием, что средний курс"""
+    for asset in ("TON", "USDT"):
+        key = ("usdt" if asset == "USDT" else "ton") + "_cost_prem"
+        if _setting(key) not in (None, ""):
+            continue
+        prem = None
+        for ton, bb, mk, rate, kind in db_query("SELECT ton, bal_before, market, rate, kind FROM ton_lots WHERE COALESCE(asset, 'TON') = ? AND status = 'set' "
+                                                "AND rate > 0 AND market > 0 ORDER BY id", (asset,), fetchall=True) or []:
+            lp, bb = rate / mk - 1, max(0.0, float(bb or 0))
+            prem = lp if prem is None or bb + ton <= 0 else (bb * prem + ton * lp) / (bb + ton)
+        if prem is not None:
+            _set_setting(key, round(prem, 6))
+            logging.info(f"cost_prem_init: {asset} переплата обменнику {prem * 100:+.2f}%")
 
 async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup", asset: str = "TON"):
     """спросить владельца в личке, почём куплен TON (или USDT — asset). ответ — числом в ответ на сообщение или кнопкой"""
@@ -12916,9 +12970,11 @@ async def _ton_rate_done(lot_id: int, rate: float | None, by: int, rub: float | 
     what = ("не учитывается (не покупка)" if rate is None else
             f"за {rub:,.2f}".replace(",", " ").replace(".", ",") + f" ₽ → курс {rate:.2f}".replace(".", ",") + " ₽")
     await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки {a}: пополнение {lot['ton']:.2f} {a} {what} · "
-                       f"средний курс {a} по кошельку теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) · указал {user_tag(by)}", TOPIC_MAIN)
+                       f"курс закупки {a} теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽"
+                       + (f", переплата {cost_prem(a) * 100:+.1f}%" if COST_RATE_FLOAT and cost_prem(a) is not None else "") + f") · указал {user_tag(by)}", TOPIC_MAIN)
     return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} {a} {what}.\n"
-            f"средний курс закупки {a} по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽) — по нему теперь считается себестоимость.")
+            f"курс закупки {a} по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽" + (f", средняя переплата обменнику {cost_prem(a) * 100:+.1f}%" if COST_RATE_FLOAT and cost_prem(a) is not None else "") + ") — по нему теперь считается себестоимость."
+            + ("\nкурс закупки плавает вместе с рынком: подешевеет TON — подешевеет и он, переплата обменнику сохранится." if COST_RATE_FLOAT and a == "TON" else ""))
 
 @dp.callback_query(F.data.regexp(r"^admin_tonr_(m|s)_\d+$"))
 async def admin_ton_rate_btn(callback: types.CallbackQuery):
@@ -13373,6 +13429,10 @@ async def main():
     asyncio.create_task(tx_hash_backfill_scheduler())
     asyncio.create_task(problem_auto_check_scheduler())
     asyncio.create_task(recover_interrupted())
+    try:
+        cost_prem_init()
+    except Exception as e:
+        logging.error(f"cost_prem_init: {e}")
     asyncio.create_task(ton_rate_initial())
     asyncio.create_task(api_partners.worker())
     asyncio.create_task(api_partners.hooks_scheduler())
