@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import time
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher, Router, F, BaseMiddleware, types
 from aiogram.client.default import DefaultBotProperties
@@ -232,7 +233,13 @@ def stats(bid: int) -> dict:
     users = B.db_query("SELECT COUNT(*) FROM user_bots WHERE bot_id = ?", (bid,), fetchone=True)[0]
     o = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub + COALESCE(balance_part, 0)), 0) FROM orders WHERE pb_id = ? AND status = 'paid' AND delivery_status = 'ok'", (bid,), fetchone=True)
     j = B.db_query("SELECT COUNT(*) FROM partner_ledger WHERE bot_id = ? AND kind = 'earn' AND ref LIKE 'j%'", (bid,), fetchone=True)[0]
-    return {"users": users, "orders": (o[0] or 0) + j, "turnover": round(o[1] or 0, 2)}
+    t = B.db_query("SELECT COUNT(DISTINCT user_id), COALESCE(SUM(stars), 0), COUNT(*), COALESCE(SUM(amount_rub), 0), COALESCE(SUM(CASE WHEN COALESCE(premium_months, 0) > 0 THEN 1 ELSE 0 END), 0) "
+                   "FROM transactions WHERE pb_id = ?", (bid,), fetchone=True)
+    d30 = int(time.time()) - 30 * 86400
+    t30 = B.db_query("SELECT COUNT(*), COALESCE(SUM(stars), 0), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id = ? AND created_at >= ?", (bid, d30), fetchone=True)
+    return {"users": users, "orders": (o[0] or 0) + j, "turnover": round(o[1] or 0, 2),
+            "buyers": t[0] or 0, "stars": int(t[1] or 0), "premium": int(t[4] or 0), "sales": t[2] or 0, "sales_rub": round(t[3] or 0, 2),
+            "orders30": t30[0] or 0, "stars30": int(t30[1] or 0), "turnover30": round(t30[2] or 0, 2)}
 
 
 def admin_info(owner_id: int) -> list:
@@ -450,10 +457,15 @@ async def pb_panel_cmd(message: types.Message, state: FSMContext, bot: Bot):
     await state.clear()
     await show_panel(message, bot)
 
+def _n(x) -> str:
+    return f"{int(x or 0):,}".replace(",", " ")
+
 THEME_NAMES = {"classic": "оранжевая", "gold": "золото", "neon": "неон", "ice": "лёд"}
 
 def _panel_kb(r: dict) -> KM:
     return KM(inline_keyboard=[
+        [KB(text="👥 пользователи", callback_data="pb_people_u_0"), KB(text="🛒 покупатели", callback_data="pb_people_b_0")],
+        [KB(text="🧾 история покупок", callback_data="pb_hist_0")],
         [KB(text="💸 вывести", callback_data="pb_payout"), KB(text="📢 рассылка", callback_data="pb_bcast")],
         [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
         [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
@@ -475,7 +487,9 @@ async def show_panel(target, bot: Bot):
             f"наценка: <b>{r['markup']:g}%</b> сверху цены grace — это ваш заработок с каждой покупки\n"
             f"канал для подписки: {html.escape(r['channel']) if r['channel'] else 'не задан (подписка не нужна)'}\n"
             f"рулетка: {'включена' if r['roulette_on'] else 'выключена'} · копилка недели: {'цель ' + str(r['team_goal']) + ' ⭐' if r['team_on'] else 'выключена'}\n\n"
-            f"пользователей: <b>{st['users']}</b> · покупок: <b>{st['orders']}</b>\n"
+            f"пользователей: <b>{st['users']}</b> · покупателей: <b>{st['buyers']}</b> · покупок: <b>{st['sales']}</b> на {_rub(st['sales_rub'])}\n"
+            f"куплено звёзд: <b>{_n(st['stars'])} ⭐</b>" + (f" · premium: {st['premium']}" if st["premium"] else "") + "\n"
+            f"за 30 дней: {st['orders30']} покуп. · {_n(st['stars30'])} ⭐ · {_rub(st['turnover30'])}\n\n"
             f"заработано всего: <b>{b['earn']:.2f} ₽</b>\n"
             f"выплачено: {b['paid']:.2f} ₽" + (f" · в обработке: {b['pending']:.2f} ₽" if b["pending"] else "") + "\n"
             f"доступно к выводу: <b>{b['avail']:.2f} ₽</b> (от {PB_MIN_PAYOUT} ₽, по СБП)\n\n"
@@ -826,6 +840,137 @@ async def _run_bcast(bot: Bot, bc_id: int):
     un = (B.pb_row(bid) or {}).get("username") or ""
     await B.log_to_group(f"📢 рассылка в @{html.escape(un)} закончилась: доставлено {sent}, заблокировали {blocked}, ошибки {failed}"
                          + (f" ({status})" if status != "done" else ""), B.TOPIC_MAIN)
+
+
+# ---------------------------------------------------------------- люди и покупки (только владельцу бота)
+
+PEOPLE_PER = 15
+
+def _names(bid: int, ids) -> dict:
+    """@ник / имя людей этого бота (из его таблицы users)"""
+    ids = list(ids)
+    if not ids:
+        return {}
+    B.ensure_pb_tables(bid)
+    tok = B.CUR_PB.set(bid)
+    try:
+        out = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for uid, un in B.db_query(f"SELECT user_id, username FROM users WHERE user_id IN ({','.join('?' * len(part))})", tuple(part), fetchall=True) or []:
+                out[uid] = un
+        return out
+    finally:
+        B.CUR_PB.reset(tok)
+
+def _who(uid: int, names: dict) -> str:
+    un = (names.get(uid) or "").strip()
+    if un.startswith("@"):
+        return html.escape(un)
+    return (html.escape(un) + " · " if un else "") + f"<code>{uid}</code>"
+
+def _dm(ts) -> str:
+    return datetime.fromtimestamp(int(ts or 0), B.MSK).strftime("%d.%m.%y") if ts else "—"
+
+def _rub(x) -> str:
+    return _n(round(x or 0)) + " ₽"
+
+def people(bid: int, mode: str, page: int) -> tuple[str, int]:
+    """mode u — все, кто запускал бота (новые сверху); b — покупатели (по сумме покупок)"""
+    spent = {uid: (n, rub or 0, st or 0, pm or 0, last)
+             for uid, n, rub, st, pm, last in B.db_query(
+                 "SELECT user_id, COUNT(*), SUM(amount_rub), SUM(stars), SUM(CASE WHEN COALESCE(premium_months, 0) > 0 THEN 1 ELSE 0 END), MAX(created_at) "
+                 "FROM transactions WHERE pb_id = ? GROUP BY user_id", (bid,), fetchall=True) or []}
+    if mode == "b":
+        rows = sorted(spent.items(), key=lambda kv: -kv[1][1])
+        ids = [u for u, _ in rows]
+        first = {}
+    else:
+        ub = B.db_query("SELECT user_id, first_at, last_at FROM user_bots WHERE bot_id = ? ORDER BY first_at DESC", (bid,), fetchall=True) or []
+        ids = [u for u, _, _ in ub]
+        first = {u: (f, l) for u, f, l in ub}
+    total = len(ids)
+    pages = max(1, (total + PEOPLE_PER - 1) // PEOPLE_PER)
+    page = max(0, min(page, pages - 1))
+    chunk = ids[page * PEOPLE_PER:(page + 1) * PEOPLE_PER]
+    names = _names(bid, chunk)
+    if mode == "b":
+        head = f"<b>покупатели · {total}</b>\nсумма всех покупок: <b>{_rub(sum(v[1] for v in spent.values()))}</b>"
+    else:
+        head = f"<b>пользователи · {total}</b>\nзапускали бота, новые сверху · купили: <b>{len(spent)}</b>"
+    lines = []
+    for k, uid in enumerate(chunk, page * PEOPLE_PER + 1):
+        s = spent.get(uid)
+        what = ""
+        if s:
+            n, rub, st, pm, last = s
+            what = f"{n} покуп. · <b>{_rub(rub)}</b>" + (f" · {_n(st)} ⭐" if st else "") + (f" · premium ×{pm}" if pm else "")
+        if mode == "b":
+            lines.append(f"{k}. {_who(uid, names)}\n    {what} · последняя {_dm(s[4])}")
+        else:
+            f, _l = first.get(uid, (None, None))
+            lines.append(f"{k}. {_who(uid, names)} · с {_dm(f)}\n    " + (what or "не покупал"))
+    body = "\n".join(lines) if lines else "пока никого"
+    return f"{head}\n\n{body}" + (f"\n\nстраница {page + 1} из {pages}" if pages > 1 else ""), pages
+
+def history(bid: int, page: int) -> tuple[str, int]:
+    total = B.db_query("SELECT COUNT(*) FROM transactions WHERE pb_id = ?", (bid,), fetchone=True)[0] or 0
+    pages = max(1, (total + PEOPLE_PER - 1) // PEOPLE_PER)
+    page = max(0, min(page, pages - 1))
+    rows = B.db_query("SELECT user_id, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), recipient, amount_rub, created_at FROM transactions "
+                      "WHERE pb_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (bid, PEOPLE_PER, page * PEOPLE_PER), fetchall=True) or []
+    names = _names(bid, {r[0] for r in rows})
+    lines = []
+    for uid, st, pm, bonus, rcp, rub, ts in rows:
+        what = f"premium {pm} мес." if pm else f"{_n(st)} ⭐" + (f" (+{bonus} бонус)" if bonus else "")
+        buyer = _who(uid, names)
+        to = ""
+        r = (rcp or "").strip()
+        if r and r.lstrip("@").lower() != (names.get(uid) or "").lstrip("@").lower():
+            to = f" → {html.escape(r if r.startswith('@') else '@' + r)}"
+        when = datetime.fromtimestamp(int(ts or 0), B.MSK).strftime("%d.%m %H:%M")
+        lines.append(f"{when} · {buyer}{to}\n    {what} · <b>{_rub(rub or 0)}</b>")
+    head = f"<b>история покупок · {total}</b>\nвремя по москве, новые сверху"
+    body = "\n".join(lines) if lines else "покупок пока не было"
+    return f"{head}\n\n{body}" + (f"\n\nстраница {page + 1} из {pages}" if pages > 1 else ""), pages
+
+def _pager(prefix: str, page: int, pages: int) -> KM:
+    nav = []
+    if page > 0:
+        nav.append(KB(text="‹", callback_data=f"{prefix}{page - 1}"))
+    if pages > 1:
+        nav.append(KB(text=f"{page + 1}/{pages}", callback_data=f"{prefix}{page}"))
+    if page < pages - 1:
+        nav.append(KB(text="›", callback_data=f"{prefix}{page + 1}"))
+    return KM(inline_keyboard=([nav] if nav else []) + [[KB(text="‹ в панель", callback_data="pb_panel")]])
+
+async def _show_list(callback: types.CallbackQuery, bot: Bot, text: str, kb: KM):
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except TelegramBadRequest as e:
+        if "not modified" not in str(e):
+            await bot.send_message(callback.from_user.id, text, reply_markup=kb)
+    except Exception:
+        await bot.send_message(callback.from_user.id, text, reply_markup=kb)
+    await callback.answer()
+
+@router.callback_query(F.data.regexp(r"^pb_people_[ub]_\d{1,5}$"))
+async def pb_people(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    await state.clear()
+    _, _, mode, page = callback.data.split("_")
+    text, pages = people(bot.id, mode, int(page))
+    await _show_list(callback, bot, text, _pager(f"pb_people_{mode}_", min(int(page), pages - 1), pages))
+
+@router.callback_query(F.data.regexp(r"^pb_hist_\d{1,5}$"))
+async def pb_hist(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    await state.clear()
+    page = int(callback.data.rsplit("_", 1)[1])
+    text, pages = history(bot.id, page)
+    await _show_list(callback, bot, text, _pager("pb_hist_", min(page, pages - 1), pages))
 
 
 @router.callback_query()
