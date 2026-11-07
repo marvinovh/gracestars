@@ -780,7 +780,7 @@ async def pay(request):
             return err("недостаточно средств на балансе")
         jid = secrets.token_hex(8)
         jobs[jid] = {"uid": uid, "status": "delivering", "kind": kind, "amount": amount, "recipient": recipient, "price": price, "ts": time.time(),
-                     "pb": request.get("pb"), "pb_cut": partners.cut_of(price, request.get("pb")) if request.get("pb") else 0}
+                     "pb": request.get("pb"), "pb_cut": partners.cut_of(price, request.get("pb"), B.pb_promo_pct(uid, amount) if kind != "premium" else 0) if request.get("pb") else 0}
         if kind == "premium":
             B.track(uid, "premium_paid", "balance", via=request.get("via", "miniapp"))
             B.remember_pay_method(uid, "internal")
@@ -824,7 +824,7 @@ async def pay(request):
     oid = q1("SELECT id FROM orders WHERE payment_id = ?", (payment.id,))[0]
     qc("UPDATE orders SET via = ? WHERE id = ?", (request.get("via", "miniapp"), oid))
     if request.get("pb"):   # заказ из партнерского бота: его доля = надбавка в цене (полная цена = счет + часть с баланса)
-        qc("UPDATE orders SET pb_id = ?, pb_cut = ? WHERE id = ?", (request["pb"], partners.cut_of(price, request["pb"]), oid))
+        qc("UPDATE orders SET pb_id = ?, pb_cut = ? WHERE id = ?", (request["pb"], partners.cut_of(price, request["pb"], B.pb_promo_pct(uid, amount) if kind != "premium" else 0), oid))
     conf = getattr(payment, "confirmation", None)
     return ok(order=f"o{oid}", pay_url=getattr(conf, "confirmation_url", None), qr=getattr(conf, "confirmation_data", None), method=method,
               crypto=getattr(payment, "crypto_label", None), balance_part=bp, to_pay=invoice_rub)
@@ -909,7 +909,7 @@ async def promo_apply(request):
     okp, text = await B.apply_promo_code(uid, request["user"].get("username"), code, where="сайт" if request.get("via") == "site" else "мини-апп")
     if not okp:
         return err(text)
-    p = q1("SELECT type, value FROM promocodes WHERE code = ?", (code.strip().lower(),))
+    p = q1("SELECT type, value FROM promocodes WHERE code = ?", (B.promo_resolve(code),))
     effect = (f"−{p[1]:g}%" if p[0] == "discount" else f"+{p[1]:g} ₽ на баланс" if p[0] == "balance" else f"+{int(p[1])} ⭐") if p else ""
     return ok(msg=text, code=code.strip().upper(), effect=effect)
 
@@ -2340,7 +2340,7 @@ async def admin_margin(request):
     free = qa(f"SELECT reason, COALESCE(meta, ''), ROUND(SUM(delta), 2), COUNT(*) FROM balance_log WHERE reason IN ({', '.join('?' * len(B.FREE_BALANCE_REASONS))}) "
               "AND ts >= ? AND ts < ? GROUP BY reason, meta ORDER BY SUM(delta) DESC", (*B.FREE_BALANCE_REASONS, st, en))
     gifts = q1("SELECT COALESCE(SUM(cost_rub), 0), COUNT(*) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (st, en)) if B.gifts_in_profit() else (0, 0)
-    partner = q1("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM partner_ledger WHERE kind = 'earn' AND ts >= ? AND ts < ?", (st, en))
+    partner = q1("SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(kind = 'earn'), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo') AND ts >= ? AND ts < ?", (st, en))   # минус коды партнеров «+₽ на баланс» — как в net_profit
     api_rev, api_cost, api_n = AP.api_profit_rub(st, en)
     gross = revenue + plus_sum - cost + api_rev - api_cost
     names = {"reward": "награды за достижения", "promo": "промокоды на баланс", "admin": "начислено админом", "cashback": "кэшбэк grace plus"}

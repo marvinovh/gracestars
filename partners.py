@@ -55,6 +55,9 @@ class PbStates(StatesGroup):
     welcome = State()
     payout = State()
     bcast = State()
+    pr_code = State()
+    pr_value = State()
+    pr_uses = State()
 
 
 # ---------------------------------------------------------------- токены
@@ -195,7 +198,9 @@ def balance(bid: int) -> dict:
     earn = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE bot_id = ? AND kind = 'earn'", (bid,), fetchone=True)[0] or 0
     paid = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'paid'", (bid,), fetchone=True)[0] or 0
     pend = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'pending'", (bid,), fetchone=True)[0] or 0
-    return {"earn": round(earn, 2), "paid": round(paid, 2), "pending": round(pend, 2), "avail": round(max(0.0, earn - paid - pend), 2)}
+    promo = -(B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE bot_id = ? AND kind = 'promo'", (bid,), fetchone=True)[0] or 0)   # «+₽ на баланс» по его кодам
+    return {"earn": round(earn, 2), "promo": round(promo, 2), "net": round(earn - promo, 2), "paid": round(paid, 2), "pending": round(pend, 2),
+            "avail": round(max(0.0, earn - promo - paid - pend), 2)}
 
 def credit(bid: int, uid: int, amount: float, ref: str, meta: str = ""):
     """начисление партнеру его наценки с выданного заказа (один раз на ref)"""
@@ -204,10 +209,14 @@ def credit(bid: int, uid: int, amount: float, ref: str, meta: str = ""):
     B.db_query("INSERT OR IGNORE INTO partner_ledger (bot_id, kind, amount, ref, user_id, ts, meta) VALUES (?, 'earn', ?, ?, ?, ?, ?)",
                (bid, round(amount, 2), ref, uid, int(time.time()), meta), commit=True)
 
-def cut_of(price: float, bid: int | None = None) -> float:
-    """доля партнера в цене (цена уже с его наценкой)"""
+def cut_of(price: float, bid: int | None = None, promo_pct: float = 0) -> float:
+    """доля партнера в цене (цена уже с его наценкой).
+    promo_pct — скидка по коду самого партнера: ее оплачивает он, наша часть цены остается без скидки (доля = цена − наша цена без скидки)"""
     m = B.pb_mult(bid)
-    return round(price - price / m, 2) if m > 1 else 0.0
+    if m <= 1:
+        return 0.0
+    k = 1 - max(0.0, float(promo_pct or 0)) / 100.0
+    return round(max(0.0, price - price / (m * k)), 2) if k > 0 else 0.0
 
 def reconcile():
     """выданные заказы из партнерских ботов → начисления партнерам (оплата картой/СБП; с баланса начисляет сам мини-апп)"""
@@ -267,7 +276,7 @@ def admin_info(owner_id: int) -> list:
                     "roulette": bool(rl), "team": bool(tm), "channel": ch, "users": users, "regs": regs, "buyers": buyers,
                     "orders": len(txs), "turnover": round(turnover, 2), "orders30": t30[0], "turnover30": round(t30[1] or 0, 2),
                     "partner_earn": b["earn"], "paid": b["paid"], "pending": b["pending"], "avail": b["avail"],
-                    "our_profit": round(turnover - cost - b["earn"], 2)})   # без рефбонусов и комиссии, как карточка заказа
+                    "promo_spent": b["promo"], "our_profit": round(turnover - cost - b["net"], 2)})   # без рефбонусов и комиссии, как карточка заказа
     return out
 
 async def _owner_note(bid: int, owner_id: int, text: str, pbot=None):
@@ -445,6 +454,9 @@ async def pb_start(message: types.Message, state: FSMContext, bot: Bot):
                 await bot.send_message(ref_db, f"🤝 по вашей ссылке пришёл новый пользователь: {html.escape(name)}")
             except Exception:
                 pass
+    if len(args) > 1 and args[1].startswith("promo_"):   # ссылка на промокод этого бота (или общий код grace)
+        okp, txt = await B.apply_promo_code(uid, message.from_user.username, args[1][6:], is_new=is_new)
+        await bot.send_message(uid, ("🎟 " if okp else "😩 ") + txt)
     await show_home(message, bot)
 
 @router.callback_query(F.data == "pb_panel")
@@ -465,7 +477,7 @@ THEME_NAMES = {"classic": "оранжевая", "gold": "золото", "neon": 
 def _panel_kb(r: dict) -> KM:
     return KM(inline_keyboard=[
         [KB(text="👥 пользователи", callback_data="pb_people_u_0"), KB(text="🛒 покупатели", callback_data="pb_people_b_0")],
-        [KB(text="🧾 история покупок", callback_data="pb_hist_0")],
+        [KB(text="🧾 история покупок", callback_data="pb_hist_0"), KB(text="🎟 промокоды", callback_data="pb_promos")],
         [KB(text="💸 вывести", callback_data="pb_payout"), KB(text="📢 рассылка", callback_data="pb_bcast")],
         [KB(text="📈 наценка", callback_data="pb_set_markup"), KB(text="📣 канал", callback_data="pb_set_channel")],
         [KB(text="✏️ название", callback_data="pb_set_name"), KB(text="💬 приветствие", callback_data="pb_set_welcome")],
@@ -491,6 +503,7 @@ async def show_panel(target, bot: Bot):
             f"куплено звёзд: <b>{_n(st['stars'])} ⭐</b>" + (f" · premium: {st['premium']}" if st["premium"] else "") + "\n"
             f"за 30 дней: {st['orders30']} покуп. · {_n(st['stars30'])} ⭐ · {_rub(st['turnover30'])}\n\n"
             f"заработано всего: <b>{b['earn']:.2f} ₽</b>\n"
+            + (f"потрачено на промокоды «+₽ на баланс»: {b['promo']:.2f} ₽\n" if b["promo"] else "") +
             f"выплачено: {b['paid']:.2f} ₽" + (f" · в обработке: {b['pending']:.2f} ₽" if b["pending"] else "") + "\n"
             f"доступно к выводу: <b>{b['avail']:.2f} ₽</b> (от {PB_MIN_PAYOUT} ₽, по СБП)\n\n"
             f"звёзды выдаёт grace, оплата — через нашу кассу. вы приводите людей и зарабатываете на наценке.")
@@ -952,7 +965,10 @@ async def _show_list(callback: types.CallbackQuery, bot: Bot, text: str, kb: KM)
             await bot.send_message(callback.from_user.id, text, reply_markup=kb)
     except Exception:
         await bot.send_message(callback.from_user.id, text, reply_markup=kb)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass   # уже ответили (например, «промокод создан»)
 
 @router.callback_query(F.data.regexp(r"^pb_people_[ub]_\d{1,5}$"))
 async def pb_people(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
@@ -971,6 +987,256 @@ async def pb_hist(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
     page = int(callback.data.rsplit("_", 1)[1])
     text, pages = history(bot.id, page)
     await _show_list(callback, bot, text, _pager("pb_hist_", min(page, pages - 1), pages))
+
+
+# ---------------------------------------------------------------- промокоды бота (только владельцу; действуют только в этом боте)
+
+PB_PROMO_MAX = 30            # действующих кодов на бота
+PB_PROMO_BAL_MAX = 1000      # «+₽ на баланс» за одну активацию
+PR_EXP = (0, 1, 3, 7, 30)    # срок кода, дни (0 — бессрочно)
+PR_HRS = (0, 24, 72, 168)    # сколько живёт скидка после активации, часы (0 — до покупки)
+
+def _pr_rows(bid: int):
+    return B.db_query("SELECT rowid, code, type, value, uses_left, used_count, COALESCE(new_only, 0), expires_at, disc_hours, deleted_at FROM promocodes "
+                      "WHERE pb_id = ? AND deleted_at IS NULL ORDER BY rowid DESC", (bid,), fetchall=True) or []
+
+def _pr_shown(bid: int, key: str) -> str:
+    pre = f"pb{int(bid)}_"
+    return key[len(pre):] if key.startswith(pre) else key
+
+def _pr_what(t, v) -> str:
+    return f"скидка {v:g}%" if t == "discount" else f"+{v:g} ₽ на баланс"
+
+def _pr_state(r) -> str:
+    if r[7] and r[7] < time.time():
+        return "истёк"
+    if (r[4] or 0) <= 0:
+        return "закончились активации"
+    return "работает"
+
+def _pr_link(bot, code: str) -> str:
+    un = (_row(bot).get("username") or "")
+    return f"https://t.me/{un}?start=promo_{code}"
+
+@router.callback_query(F.data == "pb_promos")
+async def pb_promos(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    await state.clear()
+    rows = _pr_rows(bot.id)
+    cap = B.pb_promo_cap(bot.id)
+    lines = []
+    for r in rows:
+        code = _pr_shown(bot.id, r[1])
+        lines.append(f"<code>{html.escape(code)}</code> · {_pr_what(r[2], r[3])} · активаций {r[5] or 0}" + (f" из {(r[4] or 0) + (r[5] or 0)}" if r[4] is not None else "")
+                     + f" · {_pr_state(r)}")
+    text = ("<b>промокоды вашего бота</b>\n\n"
+            "работают только в этом боте. скидку и «+₽ на баланс» оплачиваете вы — из вашей наценки и заработка, цена grace не уменьшается.\n"
+            f"самая большая скидка сейчас — <b>{cap:g}%</b> (вся ваша наценка {(_row(bot).get('markup') or 0):g}%).\n\n"
+            + ("\n".join(lines) if lines else "кодов пока нет"))
+    kb = [[KB(text="➕ создать промокод", callback_data="pbpr_new")]]
+    kb += [[KB(text=f"🎟 {_pr_shown(bot.id, r[1])} · {_pr_what(r[2], r[3])}", callback_data=f"pbpr_v_{r[0]}")] for r in rows[:20]]
+    kb.append([KB(text="‹ в панель", callback_data="pb_panel")])
+    await _show_list(callback, bot, text, KM(inline_keyboard=kb))
+
+@router.callback_query(F.data == "pbpr_new")
+async def pbpr_new(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    if len(_pr_rows(bot.id)) >= PB_PROMO_MAX:
+        return await callback.answer(f"не больше {PB_PROMO_MAX} действующих кодов — удалите ненужные", show_alert=True)
+    await state.set_state(PbStates.pr_code)
+    await state.update_data(pr={})
+    await _show_list(callback, bot, "пришлите сам промокод: 3–20 символов, латиница, цифры, «_» или «-» (например <code>sale10</code>).\n"
+                     "«-» — придумать случайный.", KM(inline_keyboard=[[KB(text="‹ отмена", callback_data="pb_promos")]]))
+
+@router.message(PbStates.pr_code)
+async def pbpr_code(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    t = (message.text or "").strip().lower()
+    if t == "-":
+        t = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(7))
+    if not re.fullmatch(r"[a-z0-9_\-]{3,20}", t):
+        return await message.answer("код — 3–20 символов: латиница, цифры, «_» или «-». пришлите ещё раз или «-».")
+    if B.db_query("SELECT 1 FROM promocodes WHERE code = ?", (B.pb_promo_key(bot.id, t),), fetchone=True):
+        return await message.answer("такой код у вас уже был — придумайте другой.")
+    await state.update_data(pr={"code": t})
+    await state.set_state(None)
+    await message.answer(f"код <code>{html.escape(t)}</code>. что он даёт?", reply_markup=KM(inline_keyboard=[
+        [KB(text="💸 скидку в %", callback_data="pbpr_t_discount")],
+        [KB(text="💰 рубли на баланс в вашем боте", callback_data="pbpr_t_balance")],
+        [KB(text="‹ отмена", callback_data="pb_promos")]]))
+
+@router.callback_query(F.data.in_({"pbpr_t_discount", "pbpr_t_balance"}))
+async def pbpr_type(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    pr = (await state.get_data()).get("pr") or {}
+    if not pr.get("code"):
+        return await pb_promos(callback, state, bot)
+    t = callback.data[7:]
+    cap = B.pb_promo_cap(bot.id)
+    if t == "discount" and cap <= 0:
+        return await callback.answer("у бота наценка 0% — скидку давать не из чего. сначала поставьте наценку.", show_alert=True)
+    pr["type"] = t
+    await state.update_data(pr=pr)
+    await state.set_state(PbStates.pr_value)
+    if t == "discount":
+        txt = (f"сколько процентов скидки? от 1 до <b>{cap:g}</b>.\n"
+               f"скидка идёт из вашей наценки: при {cap:g}% вы с такой покупки ничего не заработаете.")
+    else:
+        txt = (f"сколько рублей зачислить на баланс в вашем боте? от 10 до {PB_PROMO_BAL_MAX}.\n"
+               f"деньги списываются из вашего заработка в момент активации (сейчас доступно {balance(bot.id)['avail']:.2f} ₽). "
+               f"когда заработок кончится, код перестанет срабатывать до новых продаж.")
+    await _show_list(callback, bot, txt, KM(inline_keyboard=[[KB(text="‹ отмена", callback_data="pb_promos")]]))
+
+@router.message(PbStates.pr_value)
+async def pbpr_value(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    pr = (await state.get_data()).get("pr") or {}
+    try:
+        v = round(float((message.text or "").replace(",", ".").replace("%", "").replace("₽", "").strip()), 1)
+    except ValueError:
+        v = None
+    if pr.get("type") == "discount":
+        cap = B.pb_promo_cap(bot.id)
+        if v is None or not (1 <= v <= cap):
+            return await message.answer(f"нужно число от 1 до {cap:g}.")
+    else:
+        if v is None or not (10 <= v <= PB_PROMO_BAL_MAX):
+            return await message.answer(f"нужно число от 10 до {PB_PROMO_BAL_MAX}.")
+        v = float(int(v))
+    pr["value"] = v
+    await state.update_data(pr=pr)
+    await state.set_state(PbStates.pr_uses)
+    await message.answer("сколько всего активаций? (1–10000; один человек — один раз)",
+                         reply_markup=KM(inline_keyboard=[[KB(text="‹ отмена", callback_data="pb_promos")]]))
+
+def _pr_draft(pr: dict, bot) -> tuple[str, KM]:
+    disc = pr["type"] == "discount"
+    exp, hrs = int(pr.get("exp", 0)), int(pr.get("hrs", 0))
+    text = (f"<b>новый промокод <code>{html.escape(pr['code'])}</code></b>\n\n"
+            f"даёт: {_pr_what(pr['type'], pr['value'])}\n"
+            f"активаций: {pr['uses']}\n"
+            f"кому: {'только тем, кто ещё не покупал в вашем боте' if pr.get('new') else 'всем'}\n"
+            f"код действует: {'бессрочно' if not exp else str(exp) + ' дн.'}\n"
+            + (f"скидка после активации: {'до первой покупки' if not hrs else str(hrs) + ' ч'}\n" if disc else "")
+            + ("\nскидка — из вашей наценки, на нашу цену не влияет." if disc else "\nрубли — из вашего заработка в момент активации."))
+    kb = [[KB(text=f"кому: {'новичкам' if pr.get('new') else 'всем'}", callback_data="pbpr_o_new"),
+           KB(text=f"срок: {'∞' if not exp else str(exp) + ' дн.'}", callback_data="pbpr_o_exp")]]
+    if disc:
+        kb.append([KB(text=f"скидка живёт: {'до покупки' if not hrs else str(hrs) + ' ч'}", callback_data="pbpr_o_hrs")])
+    kb.append([KB(text="✅ создать", callback_data="pbpr_go")])
+    kb.append([KB(text="‹ отмена", callback_data="pb_promos")])
+    return text, KM(inline_keyboard=kb)
+
+@router.message(PbStates.pr_uses)
+async def pbpr_uses(message: types.Message, state: FSMContext, bot: Bot):
+    if not _owner(message, bot):
+        return
+    n = B.parse_int((message.text or "").strip(), 1, 10000)
+    if n is None:
+        return await message.answer("нужно целое число от 1 до 10000.")
+    pr = (await state.get_data()).get("pr") or {}
+    if not pr.get("type"):
+        await state.clear()
+        return await show_panel(message, bot)
+    pr["uses"] = n
+    await state.update_data(pr=pr)
+    await state.set_state(None)
+    text, kb = _pr_draft(pr, bot)
+    await message.answer(text, reply_markup=kb)
+
+@router.callback_query(F.data.in_({"pbpr_o_new", "pbpr_o_exp", "pbpr_o_hrs"}))
+async def pbpr_opt(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    pr = (await state.get_data()).get("pr") or {}
+    if not pr.get("uses"):
+        return await pb_promos(callback, state, bot)
+    k = callback.data[7:]
+    if k == "new":
+        pr["new"] = not pr.get("new")
+    else:
+        seq = PR_EXP if k == "exp" else PR_HRS
+        cur = int(pr.get(k, 0))
+        pr[k] = seq[(seq.index(cur) + 1) % len(seq)] if cur in seq else seq[0]
+    await state.update_data(pr=pr)
+    text, kb = _pr_draft(pr, bot)
+    await _show_list(callback, bot, text, kb)
+
+@router.callback_query(F.data == "pbpr_go")
+async def pbpr_go(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    pr = (await state.get_data()).get("pr") or {}
+    if not pr.get("uses"):
+        return await pb_promos(callback, state, bot)
+    if len(_pr_rows(bot.id)) >= PB_PROMO_MAX:
+        return await callback.answer(f"не больше {PB_PROMO_MAX} действующих кодов", show_alert=True)
+    if pr["type"] == "discount" and pr["value"] > B.pb_promo_cap(bot.id):
+        return await callback.answer("скидка больше вашей наценки — создайте код заново", show_alert=True)
+    key = B.pb_promo_key(bot.id, pr["code"])
+    if B.db_query("SELECT 1 FROM promocodes WHERE code = ?", (key,), fetchone=True):
+        return await callback.answer("такой код уже есть", show_alert=True)
+    now = int(time.time())
+    exp = now + int(pr.get("exp", 0)) * 86400 if pr.get("exp") else None
+    B.db_query("INSERT INTO promocodes (code, type, value, uses_left, used_count, owner_id, new_only, pb_id, expires_at, disc_hours, created_at) "
+               "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+               (key, pr["type"], pr["value"], pr["uses"], callback.from_user.id, int(bool(pr.get("new"))), bot.id, exp,
+                int(pr.get("hrs", 0)) if pr["type"] == "discount" else None, now), commit=True)
+    await state.clear()
+    r = _row(bot)
+    await B.log_to_group(f"🎟 партнер @{html.escape(r.get('username') or '')} создал промокод <b>{html.escape(pr['code'])}</b>: {_pr_what(pr['type'], pr['value'])}, "
+                         f"активаций {pr['uses']}" + (", только новичкам" if pr.get("new") else ""), B.TOPIC_PROMO)
+    rid = B.db_query("SELECT rowid FROM promocodes WHERE code = ?", (key,), fetchone=True)[0]
+    await callback.answer("промокод создан")
+    await _pr_view(callback, bot, rid)
+
+async def _pr_view(callback, bot, rid: int):
+    r = B.db_query("SELECT rowid, code, type, value, uses_left, used_count, COALESCE(new_only, 0), expires_at, disc_hours, deleted_at, created_at FROM promocodes "
+                   "WHERE rowid = ? AND pb_id = ?", (rid, bot.id), fetchone=True)
+    if not r or r[9]:
+        return await _show_list(callback, bot, "промокод удалён", KM(inline_keyboard=[[KB(text="‹ к промокодам", callback_data="pb_promos")]]))
+    code = _pr_shown(bot.id, r[1])
+    n, rub = B.db_query("SELECT COUNT(*), COALESCE(SUM(amount_rub), 0) FROM transactions WHERE pb_id = ? AND discount_src = ?",
+                        (bot.id, f"промокод {code}"), fetchone=True)
+    text = (f"<b>промокод <code>{html.escape(code)}</code></b> · {_pr_state(r)}\n\n"
+            f"даёт: {_pr_what(r[2], r[3])}\n"
+            f"активаций: {r[5] or 0} · осталось {r[4] or 0}\n"
+            f"кому: {'только новичкам' if r[6] else 'всем'}\n"
+            f"код действует: {'бессрочно' if not r[7] else 'до ' + datetime.fromtimestamp(r[7], B.MSK).strftime('%d.%m.%y %H:%M')}\n"
+            + (f"скидка после активации: {'до первой покупки' if not r[8] else str(r[8]) + ' ч'}\n" if r[2] == "discount" else "")
+            + (f"покупок со скидкой по коду: {n} на {_rub(rub)}\n" if r[2] == "discount" else f"выдано на баланс: {_rub((r[5] or 0) * r[3])}\n")
+            + f"\nссылка: {_pr_link(bot, code)}\nили ввести код в поле «промокод» при оплате.")
+    kb = KM(inline_keyboard=[[KB(text="🗑 удалить", callback_data=f"pbpr_d_{r[0]}")], [KB(text="‹ к промокодам", callback_data="pb_promos")]])
+    await _show_list(callback, bot, text, kb)
+
+@router.callback_query(F.data.regexp(r"^pbpr_v_\d{1,9}$"))
+async def pbpr_view(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    await state.clear()
+    await _pr_view(callback, bot, int(callback.data[7:]))
+
+@router.callback_query(F.data.regexp(r"^pbpr_d_\d{1,9}$"))
+async def pbpr_del(callback: types.CallbackQuery, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    rid = int(callback.data[7:])
+    await _show_list(callback, bot, "удалить промокод? уже выданные скидки и рубли останутся у людей, новых активаций не будет.",
+                     KM(inline_keyboard=[[KB(text="да, удалить", callback_data=f"pbpr_dd_{rid}")], [KB(text="‹ нет", callback_data=f"pbpr_v_{rid}")]]))
+
+@router.callback_query(F.data.regexp(r"^pbpr_dd_\d{1,9}$"))
+async def pbpr_del_yes(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
+    if not _owner(callback, bot):
+        return await callback.answer("только для владельца бота", show_alert=True)
+    rid = int(callback.data[8:])
+    B.db_query("UPDATE promocodes SET deleted_at = ? WHERE rowid = ? AND pb_id = ? AND deleted_at IS NULL", (int(time.time()), rid, bot.id), commit=True)
+    await callback.answer("удалён")
+    await pb_promos(callback, state, bot)
 
 
 @router.callback_query()

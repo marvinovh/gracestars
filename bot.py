@@ -563,6 +563,9 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE promocodes ADD COLUMN deleted_at INTEGER")
     except sqlite3.OperationalError: pass
+    for col in ("pb_id INTEGER", "expires_at INTEGER", "disc_hours INTEGER", "created_at INTEGER"):   # промокоды партнерских ботов (07.11.2026)
+        try: cursor.execute(f"ALTER TABLE promocodes ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
     
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS transactions (
@@ -1016,6 +1019,8 @@ def current_discount_info(user_id: int, amount: int | None = None):
     mn = discount_min_of(psrc) if ppct else 0
     if mn and (amount is None or int(amount) < mn):
         ppct, psrc = 0, None
+    if ppct and CUR_PB.get() and pb_promo_key_of(user_id, psrc):
+        ppct = min(float(ppct), pb_promo_cap())   # код партнера не глубже его наценки (если он ее потом снизил)
     fl = flash_best(user_id)
     if fl and fl[0] > (ppct or 0):
         return fl[0], f"акция «{fl[1]}»"
@@ -1215,6 +1220,34 @@ PB_OUR_MARKUP = 7.0   # наша наценка в партнерских бот
 
 def in_pb() -> bool:
     return bool(CUR_PB.get())
+
+# --- промокоды партнерского бота (07.11.2026): создает владелец бота, действуют только в его боте, оплачиваются из его доли ---
+def pb_promo_key(pb: int, code: str) -> str:
+    """код партнера хранится в общей таблице promocodes под ключом pb<id>_<код>: у разных ботов и у grace свои пространства имен"""
+    return f"pb{int(pb)}_{str(code).strip().lower()}"
+
+def pb_promo_cap(pb: int | None = None) -> float:
+    """самая большая скидка, которую партнер может дать своим кодом: вся его наценка, но не дальше (наша часть цены не уменьшается)"""
+    m = pb_mult(pb)
+    return math.floor((1 - 1 / m) * 1000 + 1e-9) / 10 if m > 1 else 0.0
+
+def pb_promo_key_of(uid: int, src, pb: int | None = None):
+    """скидка человека — от кода этого партнерского бота? → ключ кода или None"""
+    pb = pb or CUR_PB.get()
+    if not pb or not src or not str(src).startswith("промокод "):
+        return None
+    key = pb_promo_key(pb, str(src)[9:])
+    if db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (key, uid), fetchone=True) and \
+       db_query("SELECT 1 FROM promocodes WHERE code = ? AND pb_id = ?", (key, int(pb)), fetchone=True):
+        return key
+    return None
+
+def pb_promo_pct(uid: int, amount: int | None = None) -> float:
+    """процент скидки, который сейчас оплачивает партнер своим кодом (0 — скидка не от его кода)"""
+    if not CUR_PB.get():
+        return 0.0
+    pct, src = current_discount_info(uid, amount)
+    return float(pct) if pct and pb_promo_key_of(uid, src) else 0.0
 
 def pb_our_markup() -> float:
     """наша наценка в партнерском боте; при низком балансе кошелька — общая защитная (она выше), иначе фиксированная PB_OUR_MARKUP"""
@@ -3585,7 +3618,8 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     # подарки от бота (gift_costs: звезды × себестоимость звезды на момент отправки) — расход в момент отправки подарка, идут во вторую часть.
     # пополнение звезд бота владельцем (free-выдачи) в прибыль не входит, поэтому двойного счета нет: деньги, потраченные на звезды для подарков, возвращаются
     # из прибыли по мере отправки подарков, а не «из кармана»
-    pbx = db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE kind = 'earn' AND ts >= ? AND ts < ?", (since, until), fetchone=True)[0] or 0
+    # промокод партнера «+N ₽ на баланс» — строка kind 'promo' с минусом: оплачен из его заработка, поэтому расход grace на партнеров меньше
+    pbx = db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo') AND ts >= ? AND ts < ?", (since, until), fetchone=True)[0] or 0
     return ref, free + gift_in_profit(since, until) + float(pbx)   # заработок партнеров (их наценка) — тоже расход: деньги уходят им
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
@@ -3915,31 +3949,62 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             await pause_fragment(kind, str(e))
         return False
 
+def promo_resolve(code: str):
+    """ключ промокода в таблице: в партнерском боте сначала его собственный код, потом коды grace; в grace — только коды grace"""
+    c = str(code or "").strip().lower()
+    pb = CUR_PB.get()
+    if pb:
+        k = pb_promo_key(pb, c)
+        if db_query("SELECT 1 FROM promocodes WHERE code = ? AND pb_id = ? AND deleted_at IS NULL", (k, int(pb)), fetchone=True):
+            return k
+    return c
+
 async def apply_promo_code(user_id: int, tg_username: str | None, code: str, is_new: bool = False, where: str = "бот") -> tuple[bool, str]:
     """активация промокода: ссылка /start promo_<код> в боте и поле «промокод» на странице оплаты (мини-апп, сайт).
-    (успех, текст для человека). правила те же: один раз на человека, личный промокод «другу» — не себе и только новичкам"""
+    (успех, текст для человека). правила те же: один раз на человека, личный промокод «другу» — не себе и только новичкам.
+    коды партнерского бота (pb_id) работают только в нем; его скидку и «+₽ на баланс» оплачивает партнер из своей доли"""
     promo_code = str(code or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9_\-]{2,40}", promo_code):
         return False, "неверный или уже истекший промокод."
-    promo = db_query("SELECT type, value, uses_left FROM promocodes WHERE code = ? AND deleted_at IS NULL", (promo_code,), fetchone=True)
-    friend = db_query("SELECT owner_id, COALESCE(new_only, 0) FROM promocodes WHERE code = ?", (promo_code,), fetchone=True) if promo else None
+    shown = promo_code
+    pb = CUR_PB.get()
+    promo_code = promo_resolve(promo_code)
+    row = db_query("SELECT type, value, uses_left, owner_id, COALESCE(new_only, 0), pb_id, expires_at, disc_hours FROM promocodes WHERE code = ? AND deleted_at IS NULL",
+                   (promo_code,), fetchone=True)
+    if row and row[5] and row[5] != pb:
+        row = None   # код партнерского бота — только в его боте
     me_row = get_user(user_id)
-    if not promo or promo[2] <= 0:
+    if not row or row[2] <= 0 or (row[6] and row[6] < time.time()):
         return False, "неверный или уже истекший промокод."
-    if friend and friend[0] and friend[0] == user_id:
-        return False, "это ваш промокод для друга — перешлите ссылку тому, кто еще не покупал."
-    if friend and friend[1] and me_row and (me_row[3] or 0) > 0:
+    promo = row[:3]
+    friend = (row[3], row[4])
+    pbcode = bool(row[5])
+    if friend[0] and friend[0] == user_id:
+        return False, ("это промокод вашего бота — его вводят ваши покупатели." if pbcode else "это ваш промокод для друга — перешлите ссылку тому, кто еще не покупал.")
+    if friend[1] and me_row and (me_row[3] or 0) > 0:
         return False, "этот промокод только для первой покупки, а вы уже покупали."
     if db_query("SELECT 1 FROM promo_uses WHERE code = ? AND user_id = ?", (promo_code, user_id), fetchone=True):
         return False, "вы уже активировали этот промокод."
     p_type, p_val, _ = promo
-    if p_type == 'balance':
+    if pbcode and p_type == 'balance':
+        import partners as _P   # баланс по коду партнера — из его заработка; не хватает — код временно не работает
+        if _P.balance(pb)["avail"] < p_val:
+            return False, "промокод временно недоступен — попробуйте позже."
+        balance_change(user_id, p_val, "pb_promo", shown)
+        db_query("INSERT OR IGNORE INTO partner_ledger (bot_id, kind, amount, ref, user_id, ts, meta) VALUES (?, 'promo', ?, ?, ?, ?, ?)",
+                 (pb, -round(float(p_val), 2), f"{promo_code}:{user_id}", user_id, int(time.time()), f"промокод {shown}"), commit=True)
+        text = f"промокод успешно активирован! на баланс зачислено {p_val:g} руб."
+    elif p_type == 'balance':
         balance_change(user_id, p_val, "promo", promo_code)
         text = f"промокод успешно активирован! на баланс зачислено {p_val} руб."
     elif p_type == 'discount':
-        db_query("UPDATE users SET discount = ?, discount_expires = NULL, discount_src = ? WHERE user_id = ?", (p_val, f"промокод {promo_code}", user_id), commit=True)
-        text = f"промокод успешно активирован! вы получили скидку {p_val:g}% на следующую покупку."
-    elif p_type == 'stars':
+        pct = min(float(p_val), pb_promo_cap()) if pbcode else p_val
+        if pbcode and pct <= 0:
+            return False, "промокод временно недоступен — попробуйте позже."
+        exp = int(time.time()) + int(row[7]) * 3600 if pbcode and row[7] else None
+        db_query("UPDATE users SET discount = ?, discount_expires = ?, discount_src = ? WHERE user_id = ?", (pct, exp, f"промокод {shown}", user_id), commit=True)
+        text = f"промокод успешно активирован! вы получили скидку {pct:g}% на следующую покупку" + (f" — действует {left_text(exp)}." if exp else ".")
+    elif p_type == 'stars' and not pbcode:
         if not tg_username:
             return False, "для получения звезд по промокоду у вас должен быть установлен @username."
         asyncio.create_task(send_promo_stars(user_id, f"@{tg_username}", int(p_val)))
@@ -3949,7 +4014,9 @@ async def apply_promo_code(user_id: int, tg_username: str | None, code: str, is_
     db_query("UPDATE promocodes SET uses_left = uses_left - 1, used_count = used_count + 1 WHERE code = ?", (promo_code,), commit=True)
     db_query("INSERT OR IGNORE INTO promo_uses (code, user_id, used_at, is_new) VALUES (?, ?, ?, ?)", (promo_code, user_id, int(time.time()), int(bool(is_new))), commit=True)
     uname = f"@{tg_username}" if tg_username else str(user_id)
-    await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> пользователь {user_id} ({html.escape(uname)}) применил промокод <b>{html.escape(promo_code)}</b>" + (f" ({where})" if where != "бот" else ""), TOPIC_PROMO)
+    pbn = f" · партнерский бот @{html.escape((pb_row(pb) or {}).get('username') or str(pb))}" if pbcode else ""
+    await log_to_group(f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> пользователь {user_id} ({html.escape(uname)}) применил промокод <b>{html.escape(shown)}</b>"
+                       + (f" ({where})" if where != "бот" else "") + pbn, TOPIC_PROMO)
     return True, text
 
 async def send_promo_stars(user_id: int, username: str, amount: int):
@@ -7642,7 +7709,7 @@ async def admin_promo_stats(callback: types.CallbackQuery):
 BAL_REASONS = {"ref": "реферальный бонус", "ref_release": "придержанный рефбонус начислен", "purchase": "покупка с баланса", "mix": "часть заказа с баланса",
                "refund": "возврат", "topup": "пополнение", "promo": "промокод", "reward": "награда за достижение", "admin": "изменено админом",
                "open": "остаток на момент включения журнала", "fix": "баланс принят админом (сверка с журналом)", "cashback": "кэшбэк grace plus",
-               "ref_stars": "реф. бонус выведен звездами"}
+               "ref_stars": "реф. бонус выведен звездами", "pb_promo": "промокод партнерского бота"}
 
 def pb_balance(user_id: int, pb: int) -> float:
     r = db_query("SELECT balance FROM pb_balances WHERE user_id = ? AND bot_id = ?", (user_id, pb), fetchone=True)
