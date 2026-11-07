@@ -1019,8 +1019,13 @@ def current_discount_info(user_id: int, amount: int | None = None):
     mn = discount_min_of(psrc) if ppct else 0
     if mn and (amount is None or int(amount) < mn):
         ppct, psrc = 0, None
-    if ppct and CUR_PB.get() and pb_promo_key_of(user_id, psrc):
+    pbk = pb_promo_key_of(user_id, psrc) if ppct and CUR_PB.get() else None
+    if pbk:
         ppct = min(float(ppct), pb_promo_cap())   # код партнера не глубже его наценки (если он ее потом снизил)
+        fo = db_query("SELECT COALESCE(new_only, 0) FROM promocodes WHERE code = ?", (pbk,), fetchone=True)
+        u = get_user(user_id) if fo and fo[0] else None
+        if u and (u[3] or 0) > 0:
+            ppct, psrc = 0, None   # код «только на первую покупку», а человек уже покупал в этом боте — скидка не действует
     fl = flash_best(user_id)
     if fl and fl[0] > (ppct or 0):
         return fl[0], f"акция «{fl[1]}»"

@@ -1029,7 +1029,7 @@ async def pb_promos(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
     for r in rows:
         code = _pr_shown(bot.id, r[1])
         lines.append(f"<code>{html.escape(code)}</code> · {_pr_what(r[2], r[3])} · активаций {r[5] or 0}" + (f" из {(r[4] or 0) + (r[5] or 0)}" if r[4] is not None else "")
-                     + f" · {_pr_state(r)}")
+                     + (" · первая покупка" if r[6] else "") + f" · {_pr_state(r)}")
     text = ("<b>промокоды вашего бота</b>\n\n"
             "работают только в этом боте. скидку и «+₽ на баланс» оплачиваете вы — из вашей наценки и заработка, цена grace не уменьшается.\n"
             f"самая большая скидка сейчас — <b>{cap:g}%</b> (вся ваша наценка {(_row(bot).get('markup') or 0):g}%).\n\n"
@@ -1120,11 +1120,11 @@ def _pr_draft(pr: dict, bot) -> tuple[str, KM]:
     text = (f"<b>новый промокод <code>{html.escape(pr['code'])}</code></b>\n\n"
             f"даёт: {_pr_what(pr['type'], pr['value'])}\n"
             f"активаций: {pr['uses']}\n"
-            f"кому: {'только тем, кто ещё не покупал в вашем боте' if pr.get('new') else 'всем'}\n"
+            f"{'только на первую покупку — для тех, кто ещё не покупал в вашем боте' if pr.get('new') else 'на любую покупку — для всех'}\n"
             f"код действует: {'бессрочно' if not exp else str(exp) + ' дн.'}\n"
             + (f"скидка после активации: {'до первой покупки' if not hrs else str(hrs) + ' ч'}\n" if disc else "")
             + ("\nскидка — из вашей наценки, на нашу цену не влияет." if disc else "\nрубли — из вашего заработка в момент активации."))
-    kb = [[KB(text=f"кому: {'новичкам' if pr.get('new') else 'всем'}", callback_data="pbpr_o_new"),
+    kb = [[KB(text=f"{'✅' if pr.get('new') else '❌'} только первая покупка", callback_data="pbpr_o_new"),
            KB(text=f"срок: {'∞' if not exp else str(exp) + ' дн.'}", callback_data="pbpr_o_exp")]]
     if disc:
         kb.append([KB(text=f"скидка живёт: {'до покупки' if not hrs else str(hrs) + ' ч'}", callback_data="pbpr_o_hrs")])
@@ -1190,7 +1190,7 @@ async def pbpr_go(callback: types.CallbackQuery, state: FSMContext, bot: Bot):
     await state.clear()
     r = _row(bot)
     await B.log_to_group(f"🎟 партнер @{html.escape(r.get('username') or '')} создал промокод <b>{html.escape(pr['code'])}</b>: {_pr_what(pr['type'], pr['value'])}, "
-                         f"активаций {pr['uses']}" + (", только новичкам" if pr.get("new") else ""), B.TOPIC_PROMO)
+                         f"активаций {pr['uses']}" + (", только на первую покупку" if pr.get("new") else ""), B.TOPIC_PROMO)
     rid = B.db_query("SELECT rowid FROM promocodes WHERE code = ?", (key,), fetchone=True)[0]
     await callback.answer("промокод создан")
     await _pr_view(callback, bot, rid)
@@ -1206,7 +1206,7 @@ async def _pr_view(callback, bot, rid: int):
     text = (f"<b>промокод <code>{html.escape(code)}</code></b> · {_pr_state(r)}\n\n"
             f"даёт: {_pr_what(r[2], r[3])}\n"
             f"активаций: {r[5] or 0} · осталось {r[4] or 0}\n"
-            f"кому: {'только новичкам' if r[6] else 'всем'}\n"
+            f"{'только на первую покупку' if r[6] else 'на любую покупку'}\n"
             f"код действует: {'бессрочно' if not r[7] else 'до ' + datetime.fromtimestamp(r[7], B.MSK).strftime('%d.%m.%y %H:%M')}\n"
             + (f"скидка после активации: {'до первой покупки' if not r[8] else str(r[8]) + ' ч'}\n" if r[2] == "discount" else "")
             + (f"покупок со скидкой по коду: {n} на {_rub(rub)}\n" if r[2] == "discount" else f"выдано на баланс: {_rub((r[5] or 0) * r[3])}\n")
