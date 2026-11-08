@@ -717,6 +717,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS user_ips (user_id INTEGER, iph TEXT, first_ts INTEGER, last_ts INTEGER, hits INTEGER DEFAULT 1, PRIMARY KEY (user_id, iph))")
     cursor.execute("CREATE TABLE IF NOT EXISTS ref_holds (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, reason TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', decided_by INTEGER, decided_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS risk_marks (user_id INTEGER PRIMARY KEY, keys TEXT, by INTEGER, ts INTEGER)")
+    try: cursor.execute("ALTER TABLE ref_holds ADD COLUMN pb_id INTEGER")   # придержан в партнерском боте: начислять в его кошелек и делить с партнером
+    except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS risk_seen (user_id INTEGER, key TEXT, ts INTEGER, PRIMARY KEY (user_id, key))")
     try: cursor.execute("ALTER TABLE users ADD COLUMN ref_frozen INTEGER DEFAULT 0")  # реферальные бонусы этому рефоводу придерживаются до решения админа
     except sqlite3.OperationalError: pass
@@ -1124,6 +1126,19 @@ def register_user(user_id: int, username: str, referrer_id: int = None):
             db_query("UPDATE users SET username = ? WHERE user_id = ?", (username, user_id), commit=True)
     return False, None
 
+PB_REF_SHARE = 0.5   # доля рефбонуса, которую в партнерском боте оплачивает партнер (из своего заработка); владелец 08.11.2026 — пополам
+
+def pb_ref_split(rbid: int, referrer_id: int, referee_id: int, bonus: float, pb: int | None = None):
+    """рефбонус за покупку в партнерском боте: рефовод получает его целиком, а половину оплачивает партнер —
+    строка kind 'ref' с минусом в partner_ledger (как его промокоды «+₽»): его заработок меньше, расход grace на партнеров меньше.
+    заработка может не хватить (наценка 0%) — тогда «доступно к выводу» просто 0, долг гасится будущими начислениями"""
+    pb = pb if pb is not None else CUR_PB.get()
+    part = round(float(bonus or 0) * PB_REF_SHARE, 2)
+    if not pb or not rbid or part <= 0:
+        return
+    db_query("INSERT OR IGNORE INTO partner_ledger (bot_id, kind, amount, ref, user_id, ts, meta) VALUES (?, 'ref', ?, ?, ?, ?, ?)",
+             (pb, -part, f"rb{rbid}", referee_id, int(time.time()), f"половина рефбонуса {bonus:.2f} ₽ рефоводу {referrer_id}"), commit=True)
+
 def update_user_stats(user_id: int, amount_rub: float, stars: int):
     user_before = get_user(user_id)
     orders_count = user_before[3] if user_before else 0
@@ -1139,15 +1154,16 @@ def update_user_stats(user_id: int, amount_rub: float, stars: int):
         bonus = amount_rub * bonus_pct
         why = ref_hold_reason(user_before[5], user_id)
         if why:   # спорный бонус не начисляем: ждет решения админа в «подозрительных» (вызывающим возвращаем 0 — рефоводу ничего не пишем)
-            db_query("INSERT INTO ref_holds (referrer_id, referee_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)", (user_before[5], user_id, bonus, why, int(time.time())), commit=True)
+            db_query("INSERT INTO ref_holds (referrer_id, referee_id, amount, reason, created_at, pb_id) VALUES (?, ?, ?, ?, ?, ?)", (user_before[5], user_id, bonus, why, int(time.time()), CUR_PB.get()), commit=True)
             hid = db_query("SELECT MAX(id) FROM ref_holds", fetchone=True)[0]
             _risk_cache["ts"] = 0
             try: asyncio.get_running_loop().create_task(alert_ref_hold(hid))
             except RuntimeError: pass
             return user_before[5], 0
         balance_change(user_before[5], bonus, "ref", f"покупка реферала {user_id}")
-        db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)",
-                 (user_before[5], user_id, bonus, int(time.time())), commit=True)
+        rbid = db_insert("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)",
+                         (user_before[5], user_id, bonus, int(time.time())))
+        pb_ref_split(rbid, user_before[5], user_id, bonus)
         return user_before[5], bonus
     return None, 0
 
@@ -3664,7 +3680,8 @@ def bonus_expense(since: int = 0, until: int | None = None) -> tuple[float, floa
     # пополнение звезд бота владельцем (free-выдачи) в прибыль не входит, поэтому двойного счета нет: деньги, потраченные на звезды для подарков, возвращаются
     # из прибыли по мере отправки подарков, а не «из кармана»
     # промокод партнера «+N ₽ на баланс» — строка kind 'promo' с минусом: оплачен из его заработка, поэтому расход grace на партнеров меньше
-    pbx = db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo') AND ts >= ? AND ts < ?", (since, until), fetchone=True)[0] or 0
+    # половина рефбонусов в партнерских ботах (kind 'ref', с минусом) — оплачена партнером: рефбонус в первой части целиком, здесь его доля партнера вычитается
+    pbx = db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo', 'ref') AND ts >= ? AND ts < ?", (since, until), fetchone=True)[0] or 0
     return ref, free + gift_in_profit(since, until) + float(pbx)   # заработок партнеров (их наценка) — тоже расход: деньги уходят им
 
 def log_fragment_attempt(ok: bool, kind: str, sec: float, err: str = ""):
@@ -7865,9 +7882,15 @@ async def alert_ref_hold(hid: int):
                        "начислить или отклонить: админка → подозрительные → карточка рефовода.", TOPIC_MAIN)
 
 async def ref_hold_decide(hid: int, approve: bool, admin_id: int) -> str:
-    h = db_query("SELECT referrer_id, referee_id, amount, status FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
+    h = db_query("SELECT referrer_id, referee_id, amount, status, pb_id FROM ref_holds WHERE id = ?", (hid,), fetchone=True)
     if not h or h[3] != "pending":
         return "этот бонус уже обработан"
+    if h[4] and not CUR_PB.get():   # бонус из партнерского бота: в кошелек рефовода в этом боте, сообщение — от него, половина — с партнера
+        tok = CUR_PB.set(h[4])
+        try:
+            return await ref_hold_decide(hid, approve, admin_id)
+        finally:
+            CUR_PB.reset(tok)
     rid, eid, amount = h[0], h[1], h[2]
     db_query("UPDATE ref_holds SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?", ("released" if approve else "rejected", admin_id, int(time.time()), hid), commit=True)
     _risk_cache["ts"] = 0
@@ -7875,7 +7898,8 @@ async def ref_hold_decide(hid: int, approve: bool, admin_id: int) -> str:
         await log_to_group(f"<tg-emoji emoji-id='5323469821449382474'>👍</tg-emoji> админ {admin_id} отклонил придержанный рефбонус {amount:.2f} руб. рефоводу {rid} (покупка {eid}).", TOPIC_REF)
         return f"бонус {amount:.2f} руб. отклонен"
     after = balance_change(rid, amount, "ref_release", f"покупка реферала {eid}", admin_id)
-    db_query("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)", (rid, eid, amount, int(time.time())), commit=True)
+    rbid = db_insert("INSERT INTO referral_bonuses (referrer_id, referee_id, amount, created_at) VALUES (?, ?, ?, ?)", (rid, eid, amount, int(time.time())))
+    pb_ref_split(rbid, rid, eid, amount)
     try: await bot.send_message(rid, f"<tg-emoji emoji-id='5323638386030850283'>❤️</tg-emoji> ваш реферал {referee_label(eid, (get_user(eid) or [None, None])[1])} купил звезды! вам начислено <b>{amount:.2f} руб.</b> на баланс.")
     except Exception: pass
     await log_to_group(f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> админ {admin_id} начислил придержанный рефбонус {amount:.2f} руб. юзеру id: {rid}. баланс: {after:.2f} руб.", TOPIC_REF)

@@ -2116,7 +2116,7 @@ def _order_pb(row):
     else:
         return None
     r = B.pb_row(bid) or {}
-    return {"bot": r.get("username"), "name": r.get("name"), "owner": r.get("owner_id"), "markup": r.get("markup"), "cut": round(float(cut or 0), 2), "credited": credited}
+    return {"id": bid, "bot": r.get("username"), "name": r.get("name"), "owner": r.get("owner_id"), "markup": r.get("markup"), "cut": round(float(cut or 0), 2), "credited": credited}
 
 def _order_profit(row):
     """чистая прибыль заказа: полная цена − себестоимость (star_costs этой выдачи) − рефбонус, начисленный за эту покупку.
@@ -2143,8 +2143,12 @@ def _order_profit(row):
     bonus = _tx_ref_bonus(uid, _tid, ts)
     pbi = _order_pb(row)
     partner = pbi["cut"] if pbi else 0.0   # доля партнерского бота (его наценка) — расход grace
+    pb_ref = 0.0
+    if pbi and bonus > 0 and q1("SELECT 1 FROM partner_ledger WHERE bot_id = ? AND user_id = ? AND kind = 'ref' AND ts BETWEEN ? AND ? LIMIT 1", (pbi["id"], uid, ts - 60, ts + 120)):
+        pb_ref = round(bonus * B.PB_REF_SHARE, 2)   # половину рефбонуса оплатил партнер — из его доли
+        partner = round(partner - pb_ref, 2)
     profit = price - cost[0] - bonus - partner
-    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2),
+    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2), "pb_ref": pb_ref,
             "margin": round(profit / price * 100, 1) if price else 0}
 
 _YK_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -2340,7 +2344,7 @@ async def admin_margin(request):
     free = qa(f"SELECT reason, COALESCE(meta, ''), ROUND(SUM(delta), 2), COUNT(*) FROM balance_log WHERE reason IN ({', '.join('?' * len(B.FREE_BALANCE_REASONS))}) "
               "AND ts >= ? AND ts < ? GROUP BY reason, meta ORDER BY SUM(delta) DESC", (*B.FREE_BALANCE_REASONS, st, en))
     gifts = q1("SELECT COALESCE(SUM(cost_rub), 0), COUNT(*) FROM gift_costs WHERE created_at >= ? AND created_at < ?", (st, en)) if B.gifts_in_profit() else (0, 0)
-    partner = q1("SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(kind = 'earn'), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo') AND ts >= ? AND ts < ?", (st, en))   # минус коды партнеров «+₽ на баланс» — как в net_profit
+    partner = q1("SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(kind = 'earn'), 0) FROM partner_ledger WHERE kind IN ('earn', 'promo', 'ref') AND ts >= ? AND ts < ?", (st, en))   # минус коды партнеров «+₽ на баланс» и их половина рефбонусов — как в net_profit
     api_rev, api_cost, api_n = AP.api_profit_rub(st, en)
     gross = revenue + plus_sum - cost + api_rev - api_cost
     names = {"reward": "награды за достижения", "promo": "промокоды на баланс", "admin": "начислено админом", "cashback": "кэшбэк grace plus"}

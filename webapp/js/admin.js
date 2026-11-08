@@ -49,7 +49,7 @@ function orderProfitVals(o) {
   const w = o && o.why, why = Object.assign(rev, { hasWhy: !!(w && w.lines && w.lines.length), whyHead: w ? w.head : '', whyLines: w ? w.lines.map(t => ({ t })) : [] });
   if (!p) return Object.assign({ hasProfit: false, profitText: '', profitSub: '', profitFg: '#FFFFFF' }, why);
   return Object.assign(why, { hasProfit: true, profitFg: p.profit >= 0 ? '#4CE06A' : '#FF8A84', profitText: (p.profit >= 0 ? '+' : '−') + F.money(Math.abs(p.profit)) + ' ₽ · ' + F.num(p.margin, 1) + '%',
-    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + ' · без комиссии платёжки' });
+    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + (p.pb_ref ? ' (половину рефбонуса, ' + F.money(p.pb_ref) + ' ₽, оплатил партнёр)' : '') + ' · без комиссии платёжки' });
 }
 function orderTitle(o) {
   if (o.kind === 'topup') return 'Пополнение баланса';

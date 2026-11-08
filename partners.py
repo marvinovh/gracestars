@@ -199,8 +199,9 @@ def balance(bid: int) -> dict:
     paid = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'paid'", (bid,), fetchone=True)[0] or 0
     pend = B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_payouts WHERE bot_id = ? AND status = 'pending'", (bid,), fetchone=True)[0] or 0
     promo = -(B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE bot_id = ? AND kind = 'promo'", (bid,), fetchone=True)[0] or 0)   # «+₽ на баланс» по его кодам
-    return {"earn": round(earn, 2), "promo": round(promo, 2), "net": round(earn - promo, 2), "paid": round(paid, 2), "pending": round(pend, 2),
-            "avail": round(max(0.0, earn - promo - paid - pend), 2)}
+    ref = -(B.db_query("SELECT COALESCE(SUM(amount), 0) FROM partner_ledger WHERE bot_id = ? AND kind = 'ref'", (bid,), fetchone=True)[0] or 0)   # его половина рефбонусов (B.pb_ref_split)
+    return {"earn": round(earn, 2), "promo": round(promo, 2), "ref": round(ref, 2), "net": round(earn - promo - ref, 2), "paid": round(paid, 2), "pending": round(pend, 2),
+            "avail": round(max(0.0, earn - promo - ref - paid - pend), 2)}
 
 def credit(bid: int, uid: int, amount: float, ref: str, meta: str = ""):
     """начисление партнеру его наценки с выданного заказа (один раз на ref)"""
@@ -276,7 +277,9 @@ def admin_info(owner_id: int) -> list:
                     "roulette": bool(rl), "team": bool(tm), "channel": ch, "users": users, "regs": regs, "buyers": buyers,
                     "orders": len(txs), "turnover": round(turnover, 2), "orders30": t30[0], "turnover30": round(t30[1] or 0, 2),
                     "partner_earn": b["earn"], "paid": b["paid"], "pending": b["pending"], "avail": b["avail"],
-                    "promo_spent": b["promo"], "our_profit": round(turnover - cost - b["net"], 2)})   # без рефбонусов и комиссии, как карточка заказа
+                    "promo_spent": b["promo"], "ref_spent": b["ref"],
+                    # без комиссии платежки; рефбонусы за покупки в боте делим пополам — наша половина равна его половине (b["ref"])
+                    "our_profit": round(turnover - cost - b["net"] - b["ref"], 2)})
     return out
 
 async def _owner_note(bid: int, owner_id: int, text: str, pbot=None):
@@ -503,10 +506,12 @@ async def show_panel(target, bot: Bot):
             f"куплено звёзд: <b>{_n(st['stars'])} ⭐</b>" + (f" · premium: {st['premium']}" if st["premium"] else "") + "\n"
             f"за 30 дней: {st['orders30']} покуп. · {_n(st['stars30'])} ⭐ · {_rub(st['turnover30'])}\n\n"
             f"заработано всего: <b>{b['earn']:.2f} ₽</b>\n"
-            + (f"потрачено на промокоды «+₽ на баланс»: {b['promo']:.2f} ₽\n" if b["promo"] else "") +
+            + (f"потрачено на промокоды «+₽ на баланс»: {b['promo']:.2f} ₽\n" if b["promo"] else "")
+            + (f"ваша половина реферальных бонусов: {b['ref']:.2f} ₽\n" if b["ref"] else "") +
             f"выплачено: {b['paid']:.2f} ₽" + (f" · в обработке: {b['pending']:.2f} ₽" if b["pending"] else "") + "\n"
             f"доступно к выводу: <b>{b['avail']:.2f} ₽</b> (от {PB_MIN_PAYOUT} ₽, по СБП)\n\n"
-            f"звёзды выдаёт grace, оплата — через нашу кассу. вы приводите людей и зарабатываете на наценке.")
+            f"звёзды выдаёт grace, оплата — через нашу кассу. вы приводите людей и зарабатываете на наценке.\n"
+            f"реферальные бонусы в вашем боте (15% с первой покупки друга, 5% с остальных) оплачиваем пополам: половина — из вашего заработка.")
     kb = _panel_kb(r)
     if isinstance(target, types.CallbackQuery):
         try:
