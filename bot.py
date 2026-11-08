@@ -2812,6 +2812,10 @@ async def show_home(event, promo_msg: str = ""):
     live_home[chat_id] = {"msg_id": res["message_id"], "user_id": user_id, "is_admin": is_admin, "expires": time.time() + LIVE_TTL,
                                 "key": _home_key(unit, user_id), "edited_at": time.time()}
 
+# временные ответы telegram: 08.11.2026 при 502 у telegram таблица цен навсегда остановилась у 7 человек
+TG_TRANSIENT = ("bad gateway", "gateway timeout", "internal server error", "service unavailable",
+                "canceled by new edit", "retry after")
+
 async def _update_live_home(chat_id: int, st: dict, unit: float):
     unit = await get_unit_price(st["user_id"])  # цена зависит от пользователя (у новичков фиксированная наценка)
     discount = get_user_discount(st["user_id"])
@@ -2833,8 +2837,8 @@ async def _update_live_home(chat_id: int, st: dict, unit: float):
     low = err.lower()
     if "not modified" in low:
         return
-    if "too many requests" in low or low.startswith("network:"):
-        return  # пропустим этот тик, в следующий раз повторим (сбой сети — не повод переставать обновлять меню человеку)
+    if "too many requests" in low or low.startswith("network:") or any(w in low for w in TG_TRANSIENT):
+        return  # пропустим этот тик, в следующий раз повторим (сбой сети или telegram — не повод переставать обновлять меню человеку)
     # сообщение удалено / недоступно / бот заблокирован — перестаем его обновлять
     if live_home.get(chat_id) is st:
         live_home.pop(chat_id, None)
@@ -3104,9 +3108,45 @@ def note_api(name: str, good: bool, err="") -> None:
 class _ErrRing(logging.Handler):
     def emit(self, record):
         try:
-            ERR_RING.append((record.created, record.name, record.getMessage()[:300]))
+            msg = record.getMessage()
+            if record.name == "aiogram.dispatcher" and "Failed to fetch updates" in msg:
+                return  # сбой telegram на getUpdates — aiogram повторяет сам; длинный перерыв сообщает _PollWatch
+            ERR_RING.append((record.created, record.name, msg[:300]))
         except Exception:
             pass
+
+POLL_DOWN = {"since": 0.0, "n": 0}
+POLL_DOWN_REPORT = 60   # сообщать, если telegram не отдавал апдейты дольше минуты
+
+class _PollWatch(logging.Handler):
+    """следит за getUpdates: aiogram пишет «Failed to fetch updates» на каждую неудачу и «Connection established»
+    после восстановления. Отдельные 502 — шум (так 08.11.2026 пришёл алерт «много ошибок»), а перерыв дольше
+    минуты — повод знать, что клиенты ждали ответа"""
+    def emit(self, record):
+        try:
+            msg = record.getMessage()
+            if "Failed to fetch updates" in msg:
+                if not POLL_DOWN["since"]:
+                    POLL_DOWN["since"] = record.created
+                POLL_DOWN["n"] += 1
+            elif "Connection established" in msg and POLL_DOWN["since"]:
+                t0, n = POLL_DOWN["since"], POLL_DOWN["n"]
+                POLL_DOWN["since"], POLL_DOWN["n"] = 0.0, 0
+                if record.created - t0 >= POLL_DOWN_REPORT:
+                    asyncio.get_running_loop().create_task(_poll_down_note(t0, record.created, n, msg))
+        except Exception:
+            pass
+
+async def _poll_down_note(t0: float, t1: float, n: int, err: str):
+    f = lambda t: datetime.datetime.fromtimestamp(t, MSK).strftime("%H:%M:%S")
+    mins = (t1 - t0) / 60
+    try:
+        await log_to_group(
+            f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>telegram не отдавал боту сообщения {mins:.1f} мин</b>\n"
+            f"с {f(t0)} до {f(t1)} мск, неудачных запросов: {n}. сбой на стороне telegram, бот повторял сам; "
+            f"сообщения и нажатия клиентов за это время не потерялись — пришли с задержкой", TOPIC_MAIN)
+    except Exception as e:
+        logging.warning(f"poll_down_note: {e}")
 
 async def _noted(name: str, coro):
     try:
@@ -13467,6 +13507,7 @@ async def main():
     init_db()
     logging.basicConfig(level=logging.INFO)
     logging.getLogger().addHandler(_ErrRing(level=logging.ERROR))
+    logging.getLogger("aiogram.dispatcher").addHandler(_PollWatch(level=logging.INFO))
     await bot.delete_webhook(drop_pending_updates=False)
     await get_home_photo_id()
     if fragment_pause_kind() == 'auth':
