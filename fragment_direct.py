@@ -365,10 +365,30 @@ class FragmentSite:
             raise DirectError(f"fragment: {err}", code=code)
         return j
 
+    async def _find(self, page: str, method: str, username: str, **extra):
+        """поиск получателя. fragment иногда отвечает «No Telegram users found» на живой ник
+        (07–08.11.2026: тот же ник через минуту находился) — повторяем, прежде чем сдаться.
+        это до создания заявки: деньги не уходят"""
+        last = None
+        for pause in (0, 1.5, 3):
+            if pause:
+                await asyncio.sleep(pause)
+            try:
+                j = await self._call(page, method=method, query=username.lstrip("@"), **extra)
+            except DirectError as e:
+                if e.code != "USER_NOT_FOUND":
+                    raise
+                last = e
+                continue
+            rec = (j.get("found") or {}).get("recipient")
+            if rec:
+                return rec
+            last = DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
+        raise last
+
     async def stars_order(self, username: str, quantity: int, pay: str = "ton") -> dict:
         """заявка на покупку звезд: {address, amount, payload, text, req_id} — перевод, который осталось подписать"""
-        j = await self._call("stars/buy", method="searchStarsRecipient", query=username.lstrip("@"), quantity=str(quantity))
-        rec = (j.get("found") or {}).get("recipient")
+        rec = await self._find("stars/buy", "searchStarsRecipient", username, quantity=str(quantity))
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
         j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity), payment_method=pay)
@@ -379,8 +399,7 @@ class FragmentSite:
         return self._tx(j, req_id)
 
     async def premium_order(self, username: str, months: int, pay: str = "ton") -> dict:
-        j = await self._call("premium/gift", method="searchPremiumGiftRecipient", query=username.lstrip("@"), months=str(months))
-        rec = (j.get("found") or {}).get("recipient")
+        rec = await self._find("premium/gift", "searchPremiumGiftRecipient", username, months=str(months))
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
         j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months), payment_method=pay)
