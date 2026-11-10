@@ -5501,7 +5501,7 @@ def roulette_label(prize_type: str, prize_val: int) -> str:
 # шансы в процентах: скидки 3/5/7 — основные, 10 и 15 — редкие, 50⭐ только тем, кто уже покупал
 ROULETTE_ODDS_DEFAULT = [('discount', 3, 23), ('discount', 5, 22), ('discount_fast', 7, 5), ('discount_min', 7, 5), ('discount', 10, 1), ('discount', 15, 1),
                          ('vpn_std', 1, 5), ('vpn_bypass', 1, 1),
-                         ('bonus_stars', 10, 5), ('friend', 5, 5), ('trust', 5, 3)]   # 50 ⭐ и подарки telegram убраны (владелец, 24.10.2026)
+                         ('friend', 5, 5), ('trust', 5, 3)]   # 50 ⭐ и подарки telegram убраны (владелец, 24.10.2026); «+10 ⭐ к покупке» убран 10.11.2026
 # новые призы (13.10.2026): discount_fast — скидка на DISC_FAST_HOURS часов; discount_min — скидка на заказ от DISC_MIN_STARS ⭐;
 # bonus_stars — «+N ⭐ к следующей покупке»; friend — промокод на скидку другу (первая покупка); gift_* — подарок telegram без подписи (только покупавшим)
 GIFT_HEART_ID = os.getenv("GIFT_HEART_ID", "5170145012310081615")
@@ -5585,6 +5585,15 @@ def roulette_add_trust():
         ROULETTE_ODDS.append(("trust", 5, 3))
         _save_odds()
     _set_setting("roulette_prize_trust", "1")
+
+def roulette_drop_bonus_stars():
+    """один раз (владелец, 10.11.2026): приз «+N ⭐ к следующей покупке» убран из рулетки — его доля уходит в «пусто»"""
+    if _setting("roulette_no_bonus_stars"):
+        return
+    if any(t == "bonus_stars" for t, _, _ in ROULETTE_ODDS):
+        ROULETTE_ODDS[:] = [x for x in ROULETTE_ODDS if x[0] != "bonus_stars"]
+        _save_odds()
+    _set_setting("roulette_no_bonus_stars", "1")
 
 ROULETTE_ODDS = list(ROULETTE_ODDS_DEFAULT)
 
@@ -10839,7 +10848,7 @@ PZ_DONE = pz_done("slide", 3)   # старый вид (3×3) — для запу
 CATCH_TRIES = 3
 CATCH_TRIES_PLUS = 5
 CATCH_BUY_BONUS_MAX = 3
-CATCH_PRIZES = [(120, "disc", 3), (220, "disc", 5), (350, "stars", 10)]   # (очки, вид, размер): скидка % на сутки / +N ⭐ к покупке
+CATCH_PRIZES = [(120, "disc", 3), (220, "disc", 5), (350, "disc", 7)]   # 350 очков: было +10 ⭐ к покупке, с 10.11.2026 — скидка 7% (бонусные звёзды из игр убраны)   # (очки, вид, размер): скидка % на сутки / +N ⭐ к покупке
 CATCH_TICK = 0.05
 CATCH_BASE_TICKS = 600
 CATCH_MAX_TICKS = 900
@@ -11025,7 +11034,7 @@ WORDLE_TOP_MAX = 3      # угадал с 1..3 попытки — WORDLE_PCT_TOP
 WORDLE_PCT_TOP = 7.0
 WORDLE_MID_MAX = 5      # с 4..5 — WORDLE_PCT_MID
 WORDLE_PCT_MID = 5.0
-WORDLE_STARS = 5        # с остальных (6-й) — +N ⭐ к следующей покупке
+WORDLE_STARS = 0        # с остальных (6-й) — +N ⭐ к следующей покупке
 WORDLE_DISC_HOURS = 24
 WORDLE_BONUS_CAP = 15   # бонусных звёзд у человека уже столько — звёзды за слово не начисляем (копилку забирают покупкой); 0 — без предела
 WL_RE = re.compile(r"^[а-я]{5}$")
@@ -13541,6 +13550,7 @@ async def main():
     cfg_apply_all()
     roulette_migrate_v2()
     roulette_add_trust()
+    roulette_drop_bonus_stars()
     discount_src_backfill()
     wordle_seed()   # стартовый словарь «5 букв» (один раз)
     asyncio.create_task(owner_funding_backfill())

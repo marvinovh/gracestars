@@ -2042,6 +2042,16 @@ def _pay_name(pid, method):
         return "CryptoBot"
     return "ЮKassa"
 
+def _tx_order_rows(cond, args, limit):
+    """продажи без заказа в orders (оплата с баланса) — строки списка оплат с id «T<n>»"""
+    out = []
+    for tid, tu, un, amt, stars, recip, created, h, pm, dsec in qa(
+            "SELECT t.id, t.user_id, u.username, t.amount_rub, t.stars, t.recipient, t.created_at, t.tx_hash, COALESCE(t.premium_months, 0), t.deliver_sec FROM transactions t LEFT JOIN users u ON u.user_id = t.user_id "
+            f"WHERE {cond} ORDER BY t.created_at DESC LIMIT ?", args + (limit,)):
+        out.append({"id": f"T{tid}", "uid": tu, "user": uname_of(un, tu), "item": f"Premium {pm} мес" if pm else f"{stars:,} ★".replace(",", " "), "to": recip or "—", "sum": amt,
+                    "st": "completed", "pay": "Баланс", "created": created, "paid_at": created, "pid": "—", "reason": "", "kind": "premium" if pm else "stars", "stars": pm or stars, "tx": h, "sec": dsec})
+    return out
+
 def _orders_rows(limit=300, uid=None):
     problems = {o["id"]: o for o in B.find_problem_orders()}
     where, args = ("WHERE o.user_id = ?", (uid,)) if uid else ("", ())
@@ -2082,11 +2092,7 @@ def _orders_rows(limit=300, uid=None):
         out.append({"id": oid, "uid": ouid, "user": uname_of(un, ouid), "item": item, "to": to, "sum": round(amt + bpart, 2), "bal": bpart, "invoice": round(amt, 2), "st": st, "pay": _pay_name(pid, pm) + (" + баланс" if bpart else ""),
                     "created": created, "paid_at": paid_at, "pid": pid, "reason": reason, "kind": ptype, "stars": stars})
     if not uid:
-        for tid, tu, un, amt, stars, recip, created, h, pm, dsec in qa(
-                "SELECT t.id, t.user_id, u.username, t.amount_rub, t.stars, t.recipient, t.created_at, t.tx_hash, COALESCE(t.premium_months, 0), t.deliver_sec FROM transactions t LEFT JOIN users u ON u.user_id = t.user_id "
-                "WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = t.user_id AND o.status = 'paid' AND ABS(COALESCE(o.paid_at, o.created_at) - t.created_at) < 3600) ORDER BY t.created_at DESC LIMIT 60"):
-            out.append({"id": f"T{tid}", "uid": tu, "user": uname_of(un, tu), "item": f"Premium {pm} мес" if pm else f"{stars:,} ★".replace(",", " "), "to": recip or "—", "sum": amt,
-                        "st": "completed", "pay": "Баланс", "created": created, "paid_at": created, "pid": "—", "reason": "", "kind": "premium" if pm else "stars", "stars": pm or stars, "tx": h, "sec": dsec})
+        out += _tx_order_rows("NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = t.user_id AND o.status = 'paid' AND ABS(COALESCE(o.paid_at, o.created_at) - t.created_at) < 3600)", (), 60)
     out.sort(key=lambda r: -r["created"])
     return out[:limit]
 
@@ -2249,8 +2255,14 @@ async def admin_orders(request):
     return ok(rows=rows, found=found, page=page, pages=pages, per=per, counts=counts)
 
 async def admin_order(request):
-    oid = int(request.match_info["oid"])
-    o = next((r for r in _orders_rows(limit=2000) if r["id"] == oid), None)
+    oid = request.match_info["oid"]
+    if oid.startswith("T"):     # оплата с баланса: строки нет в orders — ищем саму продажу (в списке только 60 последних)
+        o = next(iter(_tx_order_rows("t.id = ?", (int(oid[1:]),), 1)), None)
+    elif oid.startswith("P"):   # оплата grace plus
+        o = next((r for r in _orders_rows(limit=2000) if r["id"] == oid), None)
+    else:
+        oid = int(oid)
+        o = next((r for r in _orders_rows(limit=2000) if r["id"] == oid), None)
     if not o:
         return err("заказ не найден", 404)
     o["tx"], o["sec"] = _tx_for(o)
@@ -3506,7 +3518,7 @@ def make_app() -> web.Application:
     r.add_post("/api/admin/funnel/nudges", A(admin_funnel_toggle, "marketing", "переключение авто-напоминаний"))
     r.add_get("/api/admin/delivery", A(admin_delivery, "stats"))
     r.add_get("/api/admin/orders", A(admin_orders, "orders_view"))
-    r.add_get("/api/admin/order/{oid:\\d+}", A(admin_order, "orders_view"))
+    r.add_get("/api/admin/order/{oid:[TP]?\\d+}", A(admin_order, "orders_view"))
     r.add_post("/api/admin/order/{oid:\\d+}/{action}", A(admin_order_action, "orders_manage", lambda r, d: f"заказ #{r.match_info['oid']}: " + {'redeliver': 'повторная выдача', 'refund': 'возврат на баланс', 'resolve': 'засчитан выполненным'}.get(r.match_info['action'], r.match_info['action'])))
     r.add_get("/api/admin/clients", A(admin_clients, "clients_view"))
     r.add_get("/api/admin/user/{uid:\\d+}", A(admin_user, "clients_view"))

@@ -244,7 +244,7 @@ class AdminOrders extends Screen {
     });
     const rows = d.rows.map(o => {
       const s = ORDER_ST[o.st];
-      return { title: orderTitle(o), id: o.id, sum: F.money(o.sum), time: F.time(o.created), status: s.label, color: s.color, tint: s.tint, href: typeof o.id === 'number' ? 'Order.dc.html?id=' + o.id : '#' };
+      return { title: orderTitle(o), id: o.id, sum: F.money(o.sum), time: F.time(o.created), status: s.label, color: s.color, tint: s.tint, href: 'Order.dc.html?id=' + o.id };
     });
     return Object.assign({
       chips, rows, empty: rows.length === 0, emptyText: String(st.q).trim() ? 'Ничего не найдено' : 'Нет заказов с этим статусом',
@@ -272,13 +272,13 @@ class AdminOrder extends Screen {
   }
   renderVals() {
     const self = this, o = this.o, s = ORDER_ST[o.st];
-    const prem = o.kind === 'premium', top = o.kind === 'topup';
+    const prem = o.kind === 'premium', top = o.kind === 'topup', plus = o.kind === 'plus';
     const badge = o.problem ? (prem ? 'Оплачен, Premium не подключён' : 'Оплачен, звёзды не выданы') : s.label;
     const to = o.to && o.to !== '—' ? o.to : '';
     return {
       glow: o.problem ? 'rgba(255,69,58,0.2)' : s.glow,
       bBg: o.problem ? 'rgba(255,105,97,0.16)' : s.tint, bFg: o.problem ? '#FF8A84' : s.color, bDot: o.problem ? '#FF453A' : s.color, bText: badge,
-      head: 'Заказ #' + o.id + ' · ' + o.pay, big: top ? F.money(o.sum) + ' ₽' : prem ? o.item : F.money(o.stars),
+      head: 'Заказ #' + o.id + ' · ' + o.pay, big: top ? F.money(o.sum) + ' ₽' : prem || plus ? o.item : F.money(o.stars),
       forText: (to ? 'для ' + to + ' · ' : '') + F.money(o.sum) + ' ₽' + (o.bal ? ' (' + F.money(o.bal) + ' ₽ с баланса + ' + F.money(o.invoice) + ' ₽ по счёту)' : ''),
       userHref: 'User.dc.html?id=' + o.uid, initial: F.initial(o.user), user: o.user, uid: o.uid,
       paidLabel: o.paid_at ? 'Оплачен' : 'Создан', paidText: F.time(o.paid_at || o.created) + ' · ' + F.ago(o.paid_at || o.created),
