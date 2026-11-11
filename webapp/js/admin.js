@@ -38,6 +38,9 @@ function pagerVals(page, pages, found, per, go) {
 const PAGER_HTML = '<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>';
 
 /* чистая прибыль заказа для карточки (мини-апп и десктоп): цена − себестоимость − рефбонус, без комиссии платёжки */
+/* курсовая разница (11.11.2026): прибыль считается по курсу, по которому куплен TON; рост курса после покупки — плюс, падение — минус */
+function fxRub(v) { return (v >= 0 ? '+' : '−') + F.money0(Math.abs(v)) + ' ₽'; }
+function fxNote(v) { return v != null && Math.abs(v) >= 1 ? ' · курс TON ' + fxRub(v) : ''; }
 function orderProfitVals(o) {
   const p = o && o.profit;
   const rv = o && o.review;
@@ -49,7 +52,8 @@ function orderProfitVals(o) {
   const w = o && o.why, why = Object.assign(rev, { hasWhy: !!(w && w.lines && w.lines.length), whyHead: w ? w.head : '', whyLines: w ? w.lines.map(t => ({ t })) : [] });
   if (!p) return Object.assign({ hasProfit: false, profitText: '', profitSub: '', profitFg: '#FFFFFF' }, why);
   return Object.assign(why, { hasProfit: true, profitFg: p.profit >= 0 ? '#4CE06A' : '#FF8A84', profitText: (p.profit >= 0 ? '+' : '−') + F.money(Math.abs(p.profit)) + ' ₽ · ' + F.num(p.margin, 1) + '%',
-    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + (p.pb_ref ? ' (половину рефбонуса, ' + F.money(p.pb_ref) + ' ₽, оплатил партнёр)' : '') + ' · без комиссии платёжки' });
+    profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + (p.pb_ref ? ' (половину рефбонуса, ' + F.money(p.pb_ref) + ' ₽, оплатил партнёр)' : '')
+      + (p.fx != null && Math.abs(p.fx) >= 0.5 ? ' · в т.ч. курс ' + (p.fx_cur || 'TON') + ' ' + (p.fx >= 0 ? '+' : '−') + F.money(Math.abs(p.fx)) + ' ₽ (куплен ' + (p.fx >= 0 ? 'дешевле' : 'дороже') + ', чем стоил при продаже)' : '') + ' · без комиссии платёжки' });
 }
 function orderTitle(o) {
   if (o.kind === 'topup') return 'Пополнение баланса';
@@ -120,7 +124,7 @@ class AdminHome extends Screen {
     return {
       salesBg: d.paused ? 'rgba(255,105,97,0.14)' : 'rgba(50,215,75,0.14)', salesFg: d.paused ? '#FF8A84' : '#4CE06A', salesDot: d.paused ? '#FF453A' : '#32D74B', salesText: d.paused ? 'Продажи на паузе' : 'Продажи идут',
       profitLabel: 'Чистая прибыль · ' + lcase, profitToday: F.money0(per.profit),
-      profitSub: st.p === 'a' ? 'за всё время' : (delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName) + (st.p !== 'a' ? ' · всего ' + F.money0(d.profit_all) + ' ₽' : ''),
+      profitSub: (st.p === 'a' ? 'за всё время' : (delta == null ? 'нет данных для сравнения' : (delta >= 0 ? '▲ ' : '▼ ') + Math.abs(delta) + '% ' + prevName) + (st.p !== 'a' ? ' · всего ' + F.money0(d.profit_all) + ' ₽' : '')) + fxNote(per.fx),
       lineD: line, areaD: line + ' L350 80 L0 80 Z',
       periods: ['t', 'y', '7', 'm', 'a'].map(k => ({ label: labels[k], bg: k === st.p ? GRAD : '#141217', fg: k === st.p ? '#1A0E00' : '#FFFFFF', pick() { self.pick(k); } })),
       kpis: [
@@ -146,6 +150,7 @@ class AdminHome extends Screen {
       chBase: 'база ' + F.num(d.base) + '%', hasWeek: !!d.weekend, fw: (Math.abs(d.weekend || 0) / tot * 100).toFixed(2), chWeek: 'выходные ' + (d.weekend > 0 ? '+' : '') + F.num(d.weekend || 0), chHour: 'по часам ' + (d.hour > 0 ? '+' : '') + d.hour, chSurge: 'всплеск ' + (d.surge > 0 ? '+' : '') + d.surge,
       chComp: 'конкуренты ' + (d.comp > 0 ? '+' : '') + F.num(d.comp), newbieText: 'Новичкам (0 заказов) всегда фиксированная ' + F.num(d.newbie) + '%',
       costRate: d.cost_rate ? F.num(d.cost_rate, 2) + ' ₽' + (d.cost_prem != null ? ' · рынок ' + (d.cost_prem >= 0 ? '+' : '−') + F.num(Math.abs(d.cost_prem) * 100, 1) + '%' : '') : 'не указан (по рынку)', cost: F.num(d.cost, 4), frag: F.num(d.frag_total, 4) + ' TON' + (d.frag_comm ? ' + ' + F.num(d.frag_comm) + '%' : ''), tonRub: F.num(d.ton_rub, 2),
+      avgRate: d.cost_avg ? F.num(d.cost_avg, 2) + ' ₽' + (Math.abs(d.paper || 0) >= 1 ? ' · запас ' + fxRub(d.paper) : '') : 'не указан (по рынку)',
       wallet: F.num(d.wallet, 1) + ' TON', walletUsdt: d.wallet_usdt >= 0.01 ? '+ ' + F.num(d.wallet_usdt, 1) + ' USDT · ' : '', approx: F.int(d.approx), runway: d.runway == null ? 'нет продаж' : '~' + Math.round(d.runway) + ' ' + F.plural(Math.round(d.runway), 'день', 'дня', 'дней'),
       runColor, walletPct: Math.min(100, d.runway == null ? 100 : d.runway / 30 * 100).toFixed(0) + '%', fund: fundBot,
       health: H.items.map(i => ({ label: i.label, text: i.text, dot: HSTATE[i.state] || HSTATE.none })),
@@ -453,7 +458,10 @@ async function showMargin(p) {
   const pct = v => d.gross > 0 ? ' · ' + Math.round(v / d.gross * 100) + '%' : '';
   let h = `<div style="display:flex;gap:6px;flex-wrap:wrap">${MARGIN_P.map(([k, n]) => `<button type="button" data-mp="${k}" style="height:34px;padding:0 12px;border-radius:17px;border:0;font-family:inherit;font-size:13px;font-weight:700;cursor:pointer;background:${k === p ? 'linear-gradient(135deg,#FF8C27,#FCB825)' : '#221F26'};color:${k === p ? '#1A0E00' : '#C9C3CC'}">${n}</button>`).join('')}</div>`;
   h += sec('Наценка с продаж') + row('Выручка · ' + d.sales + ' продаж', F.money(d.revenue) + ' ₽') + (d.plus ? row('Grace Plus', '+' + F.money(d.plus) + ' ₽') : '')
-    + row('Себестоимость (TON)', '−' + F.money(d.cost) + ' ₽', '#FF8A84')
+    + (Math.abs(d.fx || 0) >= 0.5
+      ? row('Себестоимость по курсу в цене', '−' + F.money(d.cost_mkt) + ' ₽', '#FF8A84', 'рынок + обычная переплата обменнику — так считается цена клиенту')
+        + row('Курс TON', (d.fx >= 0 ? '+' : '−') + F.money(Math.abs(d.fx)) + ' ₽', d.fx >= 0 ? '#4CE06A' : '#FF8A84', 'TON куплен ' + (d.fx >= 0 ? 'дешевле' : 'дороже') + ', чем стоил в момент продажи' + (d.fx_partial ? ' · считается с 06.11' : ''))
+      : row('Себестоимость (TON)', '−' + F.money(d.cost) + ' ₽', '#FF8A84'))
     + (d.api_n ? row('API-партнёры · ' + d.api_n + ' выдач', '+' + F.money(d.api) + ' ₽', null, 'наш процент сверху себестоимости') : '') + row('<b>Наценка</b>', F.money(d.gross) + ' ₽', '#FFC46B');
   h += sec('Расходы из наценки · ' + F.money(d.exp_total) + ' ₽' + pct(d.exp_total));
   h += d.expenses.length ? d.expenses.map(x => row(F.esc(x.name), '−' + F.money(x.sum) + ' ₽', '#FF8A84', x.n + ' шт.' + pct(x.sum))).join('') : '<div style="color:#9A949E;font-size:14px;padding:6px 2px">нет</div>';

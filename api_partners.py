@@ -448,8 +448,9 @@ def _set_done(o: dict, ctx: dict, sec: float, rate: float, note: str = ""):
     real = ctx.get("cost_ton")
     real_n = math.ceil(float(real) * NANO) if real else o["cost"] - _net_nano()
     real_n += _net_nano()
-    # себестоимость — по курсу закупки TON (если указан), списание — по рынку. оплачено fragment в USDT — курс из выдачи (real_cost там в пересчете на TON)
-    cost_rate = ctx.get("cost_rate_rub") or B.ton_cost_rate() or rate
+    # себестоимость — по курсу, по которому куплен TON на кошельке (11.11.2026; с 06.11 по 11.11 был плавающий), списание — по рынку.
+    # оплачено fragment в USDT — курс из выдачи (real_cost там в пересчете на TON)
+    cost_rate = ctx.get("cost_rate_rub") or B.hist_rate("TON") or rate
     qc("UPDATE api_orders SET status = 'done', tx_hash = ?, real_cost = ?, rate_rub = ?, cost_rate = ?, done_at = ?, deliver_sec = ?, error = NULL, hook_state = 'pending', hook_tries = 0, hook_next = ? WHERE id = ?",
        (ctx.get("tx_hash"), real_n, rate, cost_rate, int(time.time()), sec, int(time.time()), o["id"]))
 

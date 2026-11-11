@@ -591,6 +591,11 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE star_costs ADD COLUMN usdt REAL")   # 02.11.2026: выдача оплачена fragment в USDT — сколько USDT ушло (NULL — в TON)
     except sqlite3.OperationalError: pass
+    # 11.11.2026: cost_rub — по курсу, по которому TON/USDT реально куплен (в прибыль); cost_mkt_rub — по курсу «как в цене» (рынок + переплата обменнику),
+    # разница — курсовая. ton/usdt — сколько ушло на выдачу (у оплаты в USDT ton — газ), rate/usdt_rate — каким курсом закупки посчитан cost_rub
+    for _ddl in ("ton REAL", "rate REAL", "usdt_rate REAL", "cost_mkt_rub REAL"):
+        try: cursor.execute("ALTER TABLE star_costs ADD COLUMN " + _ddl)
+        except sqlite3.OperationalError: pass
     
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS orders (
@@ -699,6 +704,8 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS scheduled_sent (post_id INTEGER, user_id INTEGER, PRIMARY KEY (post_id, user_id))")
     # подарки от бота (мишка за первую покупку, призы рулетки, ручные): справочный учет стоимости (звезды с баланса бота); в чистую прибыль не входят
     cursor.execute("CREATE TABLE IF NOT EXISTS gift_costs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, stars INTEGER, cost_rub REAL, created_at INTEGER, reason TEXT)")
+    try: cursor.execute("ALTER TABLE gift_costs ADD COLUMN cost_mkt_rub REAL")   # 11.11.2026: подарок по курсу «как в цене» — для курсовой разницы
+    except sqlite3.OperationalError: pass
     # пополнения звёзд бота (на подарки) владельцами из своего кармана: eande.dev пишет их в ДДС расходом (sync_grace_gifts),
     # бот задач E&E ставит @whokoncept задачу «перевести сумму» тому, кто платил (02.11.2026). rub_src: purchase — по его покупке в grace, estimate — оценка
     cursor.execute("CREATE TABLE IF NOT EXISTS bot_fundings (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, payer_id INTEGER, payer TEXT, stars INTEGER, "
@@ -1910,11 +1917,17 @@ async def gift_autotopup(have: int):
         _topup_busy = False
 
 def record_gift_cost(user_id: int, stars: int, reason: str = "", ts: int | None = None, cost_rub: float | None = None):
-    """расход на подарок от бота: звезды × себестоимость звезды сейчас (цена fragment × курс TON). только для справки — в чистую прибыль не входит"""
+    """расход на подарок от бота: звезды × себестоимость звезды сейчас (цена fragment × курс, по которому куплен TON на кошельке).
+    рядом — «как в цене» (рынок + переплата) для курсовой разницы. вычитается из чистой прибыли (gifts_in_profit)"""
     try:
+        mkt = None
         if cost_rub is None:
-            cost_rub = int(stars or 0) * get_star_cost_ton_db() * (ton_cost_rate() or float(_setting("last_ton_rub", 0) or 0))   # по курсу закупки TON
-        db_query("INSERT INTO gift_costs (user_id, stars, cost_rub, created_at, reason) VALUES (?, ?, ?, ?, ?)", (user_id, int(stars or 0), round(cost_rub, 4), int(ts or time.time()), reason), commit=True)
+            ton = int(stars or 0) * get_star_cost_ton_db()
+            last = float(_setting("last_ton_rub", 0) or 0)
+            cost_rub = ton * (hist_rate("TON") or last)   # по курсу закупки TON (11.11.2026; раньше — по курсу «как в цене»)
+            mkt = round(ton * (ton_cost_rate() or last), 4)
+        db_query("INSERT INTO gift_costs (user_id, stars, cost_rub, created_at, reason, cost_mkt_rub) VALUES (?, ?, ?, ?, ?, ?)",
+                 (user_id, int(stars or 0), round(cost_rub, 4), int(ts or time.time()), reason, mkt), commit=True)
     except Exception as e:
         logging.error(f"record_gift_cost: {e}")
 
@@ -3510,9 +3523,9 @@ async def record_star_cost(stars: int, result=None, free: bool = False):
     оплачено в USDT — USDT по курсу закупки USDT + газ перевода"""
     try:
         if getattr(result, "currency", "ton") == "usdt":
-            cost_rub = await usdt_cost_rub(result.cost_usdt)
-            db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt) VALUES (?, ?, ?, ?, ?)", (stars, cost_rub, int(time.time()), int(free), result.cost_usdt), commit=True)
-            logging.info(f"себестоимость {stars} ⭐: {result.cost_usdt:.4f} USDT + газ ≈{USDT_GAS_EST_TON} TON = {cost_rub:.4f} руб.")
+            c = await cost_parts(ton=USDT_GAS_EST_TON, usdt=result.cost_usdt)
+            insert_star_cost(stars, c, free)
+            logging.info(f"себестоимость {stars} ⭐: {result.cost_usdt:.4f} USDT + газ ≈{USDT_GAS_EST_TON} TON = {c['cost']:.4f} руб. по курсу закупки (как в цене {c['mkt']:.4f})")
             return
         est_ton = stars * get_star_cost_ton_db()
         actual_ton, src = est_ton, "прайс"
@@ -3528,9 +3541,9 @@ async def record_star_cost(stars: int, result=None, free: bool = False):
                     actual_ton, src = cand, name
                     break
         fee_ton = await get_network_fee_ton()
-        cost_rub = (actual_ton + fee_ton) * await cost_rate_rub()   # курс закупки TON, если указан (иначе рынок)
-        db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (?, ?, ?, ?)", (stars, cost_rub, int(time.time()), int(free)), commit=True)
-        logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {cost_rub:.4f} руб.")
+        c = await cost_parts(ton=actual_ton + fee_ton)   # по курсу, по которому куплен TON на кошельке (+ «как в цене» для курсовой)
+        insert_star_cost(stars, c, free)
+        logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {c['cost']:.4f} руб. по курсу закупки (как в цене {c['mkt']:.4f})")
     except Exception as e:
         logging.error(f"record_star_cost error: {e}")
 
@@ -3762,8 +3775,8 @@ async def pick_pay(kind: str, qty: int, expected_ton: float) -> tuple[str, float
     return ("usdt", exp_u) if 0 < rub_usdt < rub_ton else ("ton", expected_ton)
 
 async def usdt_cost_rub(cost_usdt: float, gas_ton: float | None = None) -> float:
-    """себестоимость оплаты в USDT в рублях: USDT по курсу закупки (иначе рынок) + газ перевода в TON по курсу закупки TON"""
-    return cost_usdt * await usdt_rate_rub() + (USDT_GAS_EST_TON if gas_ton is None else gas_ton) * await cost_rate_rub()
+    """себестоимость оплаты в USDT в рублях по курсу, по которому USDT и TON на газ реально куплены (иначе рынок)"""
+    return (await cost_parts(ton=USDT_GAS_EST_TON if gas_ton is None else gas_ton, usdt=cost_usdt))["cost"]
 
 def _usdt_learn(kind: str, qty: int, cost_usdt: float):
     """запоминаем цену fragment в USDT по факту оплаты (по ней ждем сумму в следующей заявке и пересчитываем USDT в TON)"""
@@ -4823,10 +4836,19 @@ async def build_daily_report(start_ts: int, end_ts: int, title_dt: datetime.date
     L.append(f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> выручка: <b>{_rub(rev)}</b>")
     # 15.10.2026 по просьбе владельца убраны: динамика к пред. дню, «из них с баланса», маржа, строка «на бонусы», оценки за день и блок «сейчас»
     L.append(f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{_rub(profit)}</b>")
-    if ton_cost_rate():
-        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> себестоимость по курсу закупки TON: <b>{ton_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽" + (f" {cost_prem() * 100:+.1f}% переплата обменнику" if COST_RATE_FLOAT and cost_prem() is not None else "") + ")")
-    if usdt_cost_rate():
-        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> оплаты fragment в USDT — по курсу закупки USDT: <b>{usdt_cost_rate():.2f} ₽</b> (рынок {float(_setting('last_usdt_rub', 0) or 0):.2f} ₽)")
+    fx = fx_gain(start_ts, end_ts)   # 11.11.2026: прибыль — по курсу, по которому куплен TON; часть от изменения курса — отдельной строкой
+    if abs(fx) >= 1:
+        L.append(f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> в т.ч. курс TON: <b>{fx_rub(fx)}</b> ({'подорожал' if fx > 0 else 'подешевел'} после покупки)")
+    if hist_rate("TON"):
+        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> TON куплен по <b>{hist_rate('TON'):.2f} ₽</b> · в цене {ton_cost_rate() or 0:.2f} ₽ (рынок {float(_setting('last_ton_rub', 0) or 0):.2f} ₽" + (f" {cost_prem() * 100:+.1f}%" if COST_RATE_FLOAT and cost_prem() is not None else "") + ")")
+    if hist_rate("USDT"):
+        L.append(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> USDT куплен по <b>{hist_rate('USDT'):.2f} ₽</b> (рынок {float(_setting('last_usdt_rub', 0) or 0):.2f} ₽)")
+    try:
+        wp = await wallet_paper()
+        if abs(wp["paper"]) >= 1:
+            L.append(f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> запас на кошельке по курсу сейчас: <b>{fx_rub(wp['paper'])}</b> (ещё не в прибыли)")
+    except Exception as e:
+        logging.warning(f"daily report wallet_paper: {e}")
     if plus_n:
         L.append(f"<tg-emoji emoji-id='5323408381942212983'>❤️</tg-emoji> grace plus: <b>{plus_n}</b> оплат · {_rub(plus_sum)} (уже в прибыли)")
     if api_n:
@@ -4905,6 +4927,9 @@ async def build_monthly_report(start_ts: int, end_ts: int) -> str:
     L.append(f"\n<b>деньги</b>")
     L.append(f"выручка: <b>{_rub(rev)}</b>{_delta(rev, p_rev)}")
     L.append(f"чистая прибыль: <b>{_rub(profit)}</b>{_delta(profit, p_profit)}" + (f", маржа {profit / rev * 100:.1f}%" if rev else ""))
+    fx = fx_gain(start_ts, end_ts)
+    if abs(fx) >= 1:
+        L.append(f"в т.ч. курс TON: {fx_rub(fx)} ({'подорожал' if fx > 0 else 'подешевел'} после покупки" + (", считается с 06.11" if start_ts < FX_FROM else "") + ")")
     if plus_n:
         L.append(f"grace plus: {plus_n} оплат · {_rub(plus_sum)} (уже в прибыли)")
     gift_exp = gift_in_profit(start_ts, end_ts)
@@ -6980,9 +7005,9 @@ async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to
 async def record_premium_cost(months: int, result=None, free: bool = False):
     try:
         if getattr(result, "currency", "ton") == "usdt":
-            cost_rub = await usdt_cost_rub(result.cost_usdt)
-            db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt) VALUES (0, ?, ?, ?, ?)", (cost_rub, int(time.time()), int(free), result.cost_usdt), commit=True)
-            logging.info(f"себестоимость premium {months} мес.: {result.cost_usdt:.2f} USDT = {cost_rub:.2f} руб.")
+            c = await cost_parts(ton=USDT_GAS_EST_TON, usdt=result.cost_usdt)
+            insert_star_cost(0, c, free)
+            logging.info(f"себестоимость premium {months} мес.: {result.cost_usdt:.2f} USDT = {c['cost']:.2f} руб. по курсу закупки (как в цене {c['mkt']:.2f})")
             return
         est_ton = premium_ton(months)
         actual_ton = est_ton
@@ -6996,9 +7021,9 @@ async def record_premium_cost(months: int, result=None, free: bool = False):
                 if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
                     actual_ton = cand
                     break
-        cost_rub = (actual_ton + await get_network_fee_ton()) * await cost_rate_rub()   # курс закупки TON, если указан
-        db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free) VALUES (0, ?, ?, ?)", (cost_rub, int(time.time()), int(free)), commit=True)
-        logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {cost_rub:.2f} руб.")
+        c = await cost_parts(ton=actual_ton + await get_network_fee_ton())   # по курсу, по которому куплен TON на кошельке
+        insert_star_cost(0, c, free)
+        logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {c['cost']:.2f} руб. по курсу закупки (как в цене {c['mkt']:.2f})")
     except Exception as e:
         logging.error(f"record_premium_cost error: {e}")
 
@@ -7712,11 +7737,16 @@ async def purchase_reminder_scheduler():
 
 # --- статистика по промокодам ---
 
+def tx_costs(stars: int, premium_months: int, bonus_stars: int, ts: int):
+    """(себестоимость по курсу закупки, «как в цене» или None до 06.11) по записи star_costs этой выдачи (ближайшая по времени, ±180 с); None — записи нет"""
+    r = db_query("SELECT cost_rub, cost_mkt_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
+                 (0 if premium_months else int(stars or 0) + int(bonus_stars or 0), ts - 180, ts + 180, ts), fetchone=True)
+    return (r[0], r[1]) if r else None
+
 def tx_real_cost(stars: int, premium_months: int, bonus_stars: int, ts: int):
     """себестоимость продажи по записи star_costs этой выдачи (ближайшая по времени, ±180 с); None — записи нет (старые продажи)"""
-    r = db_query("SELECT cost_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
-                 (0 if premium_months else int(stars or 0) + int(bonus_stars or 0), ts - 180, ts + 180, ts), fetchone=True)
-    return r[0] if r else None
+    c = tx_costs(stars, premium_months, bonus_stars, ts)
+    return c[0] if c else None
 
 async def promo_stats(code: str) -> dict:
     """окупаемость промокода: что купили активировавшие его после активации. прибыль — по настоящей себестоимости каждой продажи
@@ -11624,6 +11654,11 @@ async def process_admin_panel(callback: types.CallbackQuery):
     day_start = int(datetime.datetime.now(MSK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     _, _, profit_all = net_profit()
     _, _, profit_today = net_profit(day_start)
+    fx_all, fx_today = fx_gain(), fx_gain(day_start)
+    try:
+        paper = (await wallet_paper())["paper"]
+    except Exception:
+        paper = 0.0
     
     text = (
         "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>админ-панель</b>\n\n"
@@ -11633,6 +11668,7 @@ async def process_admin_panel(callback: types.CallbackQuery):
         f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> всего заказов: <b>{total_orders}</b>\n"
         f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> общий оборот: <b>{total_spent:.2f} руб.</b>\n"
         f"<tg-emoji emoji-id='5323616932669203686'>📈</tg-emoji> чистая прибыль: <b>{profit_all:.2f} руб.</b> (сегодня: {profit_today:.2f} руб.)\n"
+        f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> в т.ч. курс TON: <b>{fx_rub(fx_all)}</b> с 06.11 (сегодня {fx_rub(fx_today)}) · запас на кошельке по курсу сейчас: {fx_rub(paper)}\n"
         f"<tg-emoji emoji-id='5323575945796298626'>❤️</tg-emoji> конверсия подписки: <b>{sub_conv_rate:.1f}% ({passed_sub_checks} из {total_sub_checks})</b>\n\n"
         f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> текущий курс продажи: <b>{current_price:.4f} руб. / 1 ⭐</b>\n"
         f"<tg-emoji emoji-id='5323623654293023163'>🎭</tg-emoji> текущая наценка: <b>{current_markup:g}%</b> (базовая {get_base_markup():g}%{(', выходные +' + format(base_markup_now() - get_base_markup(), 'g') + ' п.п.') if base_markup_now() != get_base_markup() else ''}, по времени суток {markup_adjust_now():+d} п.п.{(', всплеск спроса +' + str(surge_adjust_now()) + ' п.п.') if surge_adjust_now() else ''}{(', по конкурентам ' + format(comp_adjust_now(max(1.0, base_markup_now() + markup_adjust_now() + surge_adjust_now())), '+g') + ' п.п.') if comp_adjust_now(max(1.0, base_markup_now() + markup_adjust_now() + surge_adjust_now())) else ''}); у пользователей с 0 заказов всегда фиксированная {NEWBIE_MARKUP:g}%\n"
@@ -13023,9 +13059,182 @@ async def asset_market(asset: str) -> float:
     return await usdt_rub_market() if asset == "USDT" else await get_ton_rub()
 
 async def cost_rate_rub() -> float:
-    """курс для себестоимости: курс закупки, если указан, иначе рыночный"""
+    """курс TON «как в цене»: рынок + средняя переплата обменнику (плавающий), иначе фиксированный средний, иначе рынок.
+    по нему — цены клиентам, вывод реф. бонуса и себестоимость «как в цене» (cost_mkt_rub). прибыль — по hist_rate (11.11.2026)"""
     m = await get_ton_rub()
     return ton_cost_rate(m) or m
+
+# ---------------------------------------------------------------- прибыль по курсу закупки и курсовая разница (11.11.2026)
+# владелец: «купил TON по 95, он вырос до 101 — я же заработал?». да: цена клиенту идёт за рынком, а TON на кошельке куплен дешевле.
+# себестоимость выдачи (star_costs.cost_rub → вся чистая прибыль) теперь по курсу, по которому реально куплено то, что лежит на кошельке
+# (средний по остатку: settings.ton_cost_rate / usdt_cost_rate), а «как в цене» (рынок + переплата) пишется рядом в cost_mkt_rub.
+# разница — курсовая: TON подорожал после покупки → плюс к прибыли, подешевел → минус. до FX_FROM «как в цене» не записывалось.
+# запас на кошельке (ещё не потрачен) в прибыль не входит — показывается рядом «по курсу сейчас» (wallet_paper).
+
+FX_FROM = 1793964567   # 06.11.2026 14:29 мск: с этого момента себестоимость писалась по плавающему курсу; fx_backfill пересчитал её по курсу закупки
+
+def hist_rate(asset: str = "TON") -> float | None:
+    """курс, по которому РЕАЛЬНО куплено то, что лежит на кошельке (средний по остатку: пополнение пересчитывает, выдачи не меняют).
+    по нему — себестоимость и прибыль. None — курс ещё ни разу не указан"""
+    try:
+        v = float(_setting("usdt_cost_rate" if asset == "USDT" else "ton_cost_rate") or 0)
+    except ValueError:
+        v = 0.0
+    return v if v > 0 else None
+
+async def hist_rate_rub(asset: str = "TON") -> float:
+    """курс закупки для себестоимости; не указан — рыночный"""
+    return hist_rate(asset) or await asset_market(asset)
+
+async def cost_parts(ton: float = 0.0, usdt: float = 0.0) -> dict:
+    """себестоимость выдачи: cost — по курсу закупки (идёт в прибыль), mkt — по курсу «как в цене» (рынок + переплата, так считается цена клиенту).
+    mkt − cost — курсовая разница этой выдачи. ton — TON (с комиссией сети; у оплаты в USDT — газ), usdt — USDT"""
+    tr, tm = await hist_rate_rub("TON"), await cost_rate_rub()
+    ur = um = 0.0
+    if usdt:
+        ur, um = await hist_rate_rub("USDT"), await usdt_rate_rub()
+    return {"ton": ton, "usdt": usdt or None, "rate": tr, "usdt_rate": ur or None, "cost": ton * tr + (usdt or 0) * ur, "mkt": ton * tm + (usdt or 0) * um}
+
+def insert_star_cost(stars: int, c: dict, free: bool = False):
+    db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt, ton, rate, usdt_rate, cost_mkt_rub) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (stars, c["cost"], int(time.time()), int(free), c["usdt"], c["ton"], c["rate"], c["usdt_rate"], c["mkt"]), commit=True)
+
+def fx_gain(since: int = 0, until: int | None = None) -> float:
+    """курсовая разница, вошедшая в чистую прибыль за период: выдачи (и подарки бота) из TON/USDT, купленного дешевле (+) или дороже (−),
+    чем он стоил «как в цене» в момент выдачи. до FX_FROM не считается — там «как в цене» не записывалось"""
+    until = until if until is not None else 1 << 40
+    a = db_query("SELECT COALESCE(SUM(cost_mkt_rub - cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0 "
+                 "AND cost_mkt_rub IS NOT NULL", (since, until), fetchone=True)[0] or 0.0
+    g = 0.0
+    if gifts_in_profit():
+        g = db_query("SELECT COALESCE(SUM(cost_mkt_rub - cost_rub), 0) FROM gift_costs WHERE created_at >= ? AND created_at < ? AND cost_mkt_rub IS NOT NULL",
+                     (since, until), fetchone=True)[0] or 0.0
+    return float(a) + float(g)
+
+async def wallet_paper() -> dict:
+    """запас на кошельке: по чём куплен и сколько стоит по курсу «как в цене» сейчас. paper — переоценка в рублях;
+    в прибыль не входит, пока не потрачен (TON может и откатиться)"""
+    try:
+        ton = max(0.0, float(_setting("last_wallet_ton", 0) or 0))
+        usdt = max(0.0, float(_setting("last_wallet_usdt", 0) or 0))
+        th, uh = hist_rate("TON"), hist_rate("USDT")
+        tm = await cost_rate_rub()
+        um = await usdt_rate_rub() if usdt > 0 else 0.0
+        paper = (ton * (tm - th) if th and tm else 0.0) + (usdt * (um - uh) if uh and um and usdt > 0 else 0.0)
+        return {"ton": round(ton, 4), "usdt": round(usdt, 2), "ton_hist": th, "ton_now": tm, "usdt_hist": uh, "usdt_now": um, "paper": round(paper, 2)}
+    except Exception as e:
+        logging.warning(f"wallet_paper: {e}")
+        return {"ton": 0, "usdt": 0, "ton_hist": None, "ton_now": None, "usdt_hist": None, "usdt_now": None, "paper": 0.0}
+
+def recost_after_lot(lot: dict) -> int:
+    """пополнение получило курс позже, чем прошли продажи (владелец ответил не сразу): выдачи от этого пополнения до следующего учтённого
+    пересчитываем по новому среднему — они тратили уже смешанный остаток. возвращает число пересчитанных строк"""
+    asset = lot["asset"]
+    new = hist_rate(asset)
+    if not new:
+        return 0
+    nxt = db_query("SELECT MIN(ts) FROM ton_lots WHERE COALESCE(asset, 'TON') = ? AND status = 'set' AND ts > ?", (asset, lot["ts"]), fetchone=True)
+    end = nxt[0] if nxt and nxt[0] else 1 << 40
+    col, rcol = ("usdt", "usdt_rate") if asset == "USDT" else ("ton", "rate")
+    n = db_query(f"SELECT COUNT(*) FROM star_costs WHERE created_at >= ? AND created_at < ? AND {col} IS NOT NULL AND {rcol} IS NOT NULL AND ABS({rcol} - ?) > 0.0001",
+                 (lot["ts"], end, new), fetchone=True)[0]
+    if n:
+        db_query(f"UPDATE star_costs SET cost_rub = cost_rub + {col} * (? - {rcol}), {rcol} = ? WHERE created_at >= ? AND created_at < ? "
+                 f"AND {col} IS NOT NULL AND {rcol} IS NOT NULL", (new, new, lot["ts"], end), commit=True)
+        logging.info(f"recost_after_lot: пополнение #{lot['id']} ({asset}) — {n} выдач пересчитаны по курсу закупки {new:.2f} ₽")
+    return n
+
+def _lot_rate_at(asset: str, t: int) -> float | None:
+    """средний курс закупки после последнего учтённого пополнения до момента t"""
+    r = db_query("SELECT avg_after FROM ton_lots WHERE COALESCE(asset, 'TON') = ? AND status = 'set' AND avg_after > 0 AND ts <= ? ORDER BY ts DESC LIMIT 1",
+                 (asset, t), fetchone=True)
+    return float(r[0]) if r else None
+
+async def _wallet_out_msgs(since: int) -> list | None:
+    """исходящие сообщения кошелька не старше since (toncenter, постранично): [(utime, out_msg)]; None — сеть не ответила"""
+    out, lt, hsh = [], None, None
+    headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+    try:
+        async with aiohttp.ClientSession() as session:
+            for _ in range(60):
+                params = {"address": WALLET_ADDRESS, "limit": 100, "archival": "true"}
+                if lt:
+                    params.update(lt=lt, hash=hsh)
+                await tc_pace()
+                async with session.get("https://toncenter.com/api/v2/getTransactions", params=params, headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                    data = await resp.json()
+                if not data.get("ok"):
+                    return None
+                res = data.get("result") or []
+                if lt and res:
+                    res = res[1:]   # с lt/hash toncenter отдаёт и саму эту транзакцию
+                if not res:
+                    break
+                for t in res:
+                    out += [(int(t["utime"]), m) for m in t.get("out_msgs") or []]
+                lt, hsh = res[-1]["transaction_id"]["lt"], res[-1]["transaction_id"]["hash"]
+                if int(res[-1]["utime"]) < since:
+                    break
+    except Exception as e:
+        logging.warning(f"_wallet_out_msgs: {e}")
+        return None
+    return out
+
+async def fx_backfill():
+    """один раз (11.11.2026): выдачи с FX_FROM (06.11 14:29 мск), записанные по плавающему курсу, пересчитываем по курсу закупки на тот момент.
+    TON — по переводу в сети (точно, без оценок), старая сумма остаётся в cost_mkt_rub. подарки — тем же отношением курсов, что у ближайшей выдачи"""
+    if _setting("fx_backfilled") or not WALLET_ADDRESS:
+        return
+    rows = db_query("SELECT id, stars, cost_rub, created_at, usdt, COALESCE(free, 0) FROM star_costs WHERE created_at >= ? AND cost_mkt_rub IS NULL ORDER BY created_at", (FX_FROM,), fetchall=True) or []
+    grows = db_query("SELECT id, cost_rub, created_at FROM gift_costs WHERE created_at >= ? AND cost_mkt_rub IS NULL", (FX_FROM,), fetchall=True) or []
+    chain = await _wallet_out_msgs(min(r[3] for r in rows) - 900) if rows else []
+    if chain is None:
+        return   # toncenter не ответил — попробуем при следующем запуске
+    fee = await get_network_fee_ton()
+    used, ok, miss, delta, implied = set(), 0, 0, 0.0, []
+    for rid, n, old, t, usdt, free in rows:
+        tr = _lot_rate_at("TON", t)
+        if usdt is not None:
+            ur = _lot_rate_at("USDT", t)
+            if tr and ur:
+                new = usdt * ur + USDT_GAS_EST_TON * tr
+                db_query("UPDATE star_costs SET cost_mkt_rub = cost_rub, cost_rub = ?, ton = ?, rate = ?, usdt_rate = ? WHERE id = ?", (new, USDT_GAS_EST_TON, tr, ur, rid), commit=True)
+                ok += 1; delta += 0 if free else new - old   # пополнения звёзд бота владельцем (free) в прибыль не входят
+            else:
+                db_query("UPDATE star_costs SET cost_mkt_rub = cost_rub WHERE id = ?", (rid,), commit=True); miss += 1
+            continue
+        key = f"{int(n)} Telegram Stars" if n else "Telegram Premium"
+        cands = [(abs(t - u), i) for i, (u, m) in enumerate(chain) if i not in used and t - 900 <= u <= t + 60 and str(m.get("message") or "").startswith(key)]
+        if not cands or not tr:
+            db_query("UPDATE star_costs SET cost_mkt_rub = cost_rub WHERE id = ?", (rid,), commit=True); miss += 1
+            continue
+        i = min(cands)[1]
+        used.add(i)
+        ton = int(chain[i][1].get("value") or 0) / 1e9 + fee
+        new = ton * tr
+        implied.append((t, old / ton if ton > 0 else 0))
+        db_query("UPDATE star_costs SET cost_mkt_rub = cost_rub, cost_rub = ?, ton = ?, rate = ? WHERE id = ?", (new, ton, tr, rid), commit=True)
+        ok += 1; delta += 0 if free else new - old
+    gd = 0.0
+    for gid, old, t in grows:
+        tr = _lot_rate_at("TON", t)
+        near = min(implied, key=lambda x: abs(x[0] - t)) if implied else None
+        if tr and near and near[1] > 0:
+            new = round(old * tr / near[1], 4)
+            db_query("UPDATE gift_costs SET cost_mkt_rub = cost_rub, cost_rub = ? WHERE id = ?", (new, gid), commit=True)
+            gd += new - old
+        else:
+            db_query("UPDATE gift_costs SET cost_mkt_rub = cost_rub WHERE id = ?", (gid,), commit=True)
+    _set_setting("fx_backfilled", "1")
+    msg = (f"себестоимость выдач с 06.11 (14:29 мск) пересчитана по курсу, по которому куплен TON/USDT: {ok} выдач, без пары в сети — {miss}; "
+           f"себестоимость {delta:+.2f} ₽, подарки {gd:+.2f} ₽ → чистая прибыль за это время {-(delta + gd):+.2f} ₽")
+    logging.info("fx_backfill: " + msg)
+    if ok or grows:
+        await log_to_group(f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> {msg}", TOPIC_MAIN)
+
+def fx_rub(v: float) -> str:
+    """курсовая разница для текста: «+12 ₽» / «−7 ₽»"""
+    return ("+" if v >= 0 else "−") + f"{abs(v):,.0f}".replace(",", " ") + " ₽"
 
 def _ton_lot(lot_id: int):
     r = db_query("SELECT id, ts, ton, bal_before, market, rate, status, msg_id, kind, COALESCE(asset, 'TON') FROM ton_lots WHERE id = ?", (lot_id,), fetchone=True)
@@ -13060,6 +13269,10 @@ def ton_lot_apply(lot_id: int, rate: float | None) -> float | None:
     db_query("UPDATE ton_lots SET status = 'set', rate = ?, avg_after = ?, answered_at = ? WHERE id = ?", (rate, avg, int(time.time()), lot_id), commit=True)
     _set_setting(key, round(avg, 4))
     _set_setting(("usdt" if asset == "USDT" else "ton") + "_cost_prem", round(prem, 6))
+    try:
+        recost_after_lot(lot)   # выдачи, прошедшие до ответа, — по новому курсу закупки (11.11.2026)
+    except Exception as e:
+        logging.error(f"recost_after_lot: {e}")
     return asset_cost_rate(asset) or avg
 
 def cost_prem_init():
@@ -13084,14 +13297,14 @@ async def ask_ton_rate(ton: float, bal_before: float, kind: str = "topup", asset
     market = await asset_market(asset)
     lot_id = db_insert("INSERT INTO ton_lots (ts, ton, bal_before, market, status, kind, asset) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
                        (int(time.time()), ton, bal_before, market, kind, asset))
-    avg = asset_cost_rate(asset)
+    avg = hist_rate(asset)
     head = (f"<tg-emoji emoji-id='5323785381286554819'>❤️</tg-emoji> <b>кошелёк пополнен на {ton:.2f} {asset}</b>" if kind == "topup" else
             f"<tg-emoji emoji-id='5323266149805240687'>⚽️</tg-emoji> <b>сейчас на кошельке {ton:.2f} {asset}</b>")
     ask = (f"сколько рублей потратил на эти {ton:.2f} {asset}?" if kind == "topup" else f"сколько рублей стоили эти {ton:.2f} {asset}?")
     text = (head + f"\n\n{ask} <b>ответь на это сообщение суммой в рублях</b> (например <code>{math.ceil(ton * market * 1.05 / 10) * 10:.0f}</code>) — курс посчитаю сам.\n"
             f"по рынку это было бы ≈ {ton * market:,.0f} ₽ ({market:.2f} ₽ за {asset})".replace(",", " ") + (f" · средний курс закупки сейчас: {avg:.2f} ₽" if avg else "") +
             ("\n\n<i>по этому курсу считается себестоимость звёзд, оплаченных fragment в USDT, и расход в ДДС.</i>" if asset == "USDT" else
-             "\n\n<i>по этому курсу считаются себестоимость, прибыль и цены для клиентов.</i>"))
+             "\n\n<i>по нему считается прибыль: TON подорожает после покупки — заработаешь и на курсе. цены клиентам — по рынку + твоя средняя переплата обменнику.</i>"))
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"по рынку · {market:.2f} ₽", callback_data=f"admin_tonr_m_{lot_id}", icon_custom_emoji_id="5323300187421059466")],
         [InlineKeyboardButton(text="не учитывать (это не покупка)", callback_data=f"admin_tonr_s_{lot_id}", icon_custom_emoji_id="5323458882167676451")]])
@@ -13114,12 +13327,13 @@ async def _ton_rate_done(lot_id: int, rate: float | None, by: int, rub: float | 
     a = lot["asset"]
     what = ("не учитывается (не покупка)" if rate is None else
             f"за {rub:,.2f}".replace(",", " ").replace(".", ",") + f" ₽ → курс {rate:.2f}".replace(".", ",") + " ₽")
+    hist = hist_rate(a) or avg
+    in_price = (f" · в цене {avg:.2f} ₽ (рынок {lot['market']:.2f} ₽, переплата {cost_prem(a) * 100:+.1f}%)" if COST_RATE_FLOAT and cost_prem(a) is not None else f" (рынок {lot['market']:.2f} ₽)")
     await log_to_group(f"<tg-emoji emoji-id='5323300187421059466'>❤️</tg-emoji> курс закупки {a}: пополнение {lot['ton']:.2f} {a} {what} · "
-                       f"курс закупки {a} теперь <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽"
-                       + (f", переплата {cost_prem(a) * 100:+.1f}%" if COST_RATE_FLOAT and cost_prem(a) is not None else "") + f") · указал {user_tag(by)}", TOPIC_MAIN)
+                       f"на кошельке теперь в среднем по <b>{hist:.2f} ₽</b>{in_price} · указал {user_tag(by)}", TOPIC_MAIN)
     return (f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> записал: {lot['ton']:.2f} {a} {what}.\n"
-            f"курс закупки {a} по кошельку: <b>{avg:.2f} ₽</b> (рынок {lot['market']:.2f} ₽" + (f", средняя переплата обменнику {cost_prem(a) * 100:+.1f}%" if COST_RATE_FLOAT and cost_prem(a) is not None else "") + ") — по нему теперь считается себестоимость."
-            + ("\nкурс закупки плавает вместе с рынком: подешевеет TON — подешевеет и он, переплата обменнику сохранится." if COST_RATE_FLOAT and a == "TON" else ""))
+            f"{a} на кошельке куплен в среднем по <b>{hist:.2f} ₽</b> — по нему считается прибыль{in_price}."
+            + ("\nцена клиентам идёт за рынком: TON подорожает — продашь дороже, чем купил, и это пойдёт в прибыль (подешевеет — наоборот)." if COST_RATE_FLOAT and a == "TON" else ""))
 
 @dp.callback_query(F.data.regexp(r"^admin_tonr_(m|s)_\d+$"))
 async def admin_ton_rate_btn(callback: types.CallbackQuery):
@@ -13581,6 +13795,7 @@ async def main():
     except Exception as e:
         logging.error(f"cost_prem_init: {e}")
     asyncio.create_task(ton_rate_initial())
+    asyncio.create_task(fx_backfill())   # разово: выдачи с 06.11 — по курсу закупки (11.11.2026)
     asyncio.create_task(api_partners.worker())
     asyncio.create_task(api_partners.hooks_scheduler())
     asyncio.create_task(api_partners.deposits_scheduler())

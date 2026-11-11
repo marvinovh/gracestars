@@ -1785,6 +1785,7 @@ async def admin_summary(request):
         price=price, markup=B.get_markup_percent(), base=base, weekend=weekend, hour=hour, surge=surge, comp=comp, newbie=B.NEWBIE_MARKUP,
         cost=cost_ton * (B.ton_cost_rate() or ton_rub), frag_base=float(B._setting("star_base_ton", cost_ton)), frag_total=cost_ton, frag_comm=float(B._setting("star_commission_pct", 0)),
         ton_rub=ton_rub, cost_rate=B.ton_cost_rate(), cost_prem=(B.cost_prem() if B.COST_RATE_FLOAT else None), wallet=wallet, wallet_usdt=round(wallet_usdt, 2), usdt_cost_rate=B.usdt_cost_rate(), approx=approx, runway=run_days, rate=rate,
+        cost_avg=B.hist_rate("TON"), usdt_avg=B.hist_rate("USDT"), paper=(await B.wallet_paper())["paper"], fx_all=round(B.fx_gain(), 2), fx_from=B.FX_FROM,
         bot_stars=await bot_star_balance(), stars_low=B.LOW_STARS_LIMIT,
         problems=[{"id": o["id"], "item": (f"Premium {o['stars']} мес" if o.get("premium") else f"{o['stars']} ★"), "to": o["recipient"], "sum": o["amount"],
                    "reason": o["reason"] or ("выдача не завершилась" if o["status"] != "failed" else "fragment отказал"), "ago": B.humanize_sec(time.time() - o["paid_at"])} for o in problems],
@@ -1793,7 +1794,7 @@ async def admin_summary(request):
         median24=B._percentile(dl24, 0.5) if dl24 else None,
         paused=B.fragment_paused(),
         period={"rev": rev, "prof": prof, "xl": xl, "pl": pl, "pords": pords, "pstars": pstars, "profit": p_profit, "prev_profit": prev_profit, "turnover": turn[0] + topups + B.plus_income(int(st), int(en))[1], "stars": turn[1],
-                "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS],
+                "orders": turn[2], "new_users": new_users, "sub_total": sg[0], "sub_passed": sg[1], "funnel": [pfc[s] for s, _ in B.FUNNEL_STEPS], "fx": round(B.fx_gain(int(st), en), 2),
                 "devices": device_stats(int(st), int(en))},
         recent=recent, health=B.health_report(limit=5), days7=days7)
 
@@ -2142,7 +2143,7 @@ def _order_profit(row):
         return None
     _tid, price, ts, uid, gift_n = tx   # gift_n — бонусные звезды из рулетки, ушедшие этим же переводом: себестоимость записана на сумму с ними
     # себестоимость пишется сразу после продажи; берем ближайшую по времени запись на то же количество (у premium stars = 0)
-    cost = q1("SELECT cost_rub FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
+    cost = q1("SELECT cost_rub, cost_mkt_rub, usdt FROM star_costs WHERE stars = ? AND COALESCE(free, 0) = 0 AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?) LIMIT 1",
               (0 if prem else int(row["stars"]) + int(gift_n or 0), ts - 180, ts + 180, ts))
     if not cost:
         return None
@@ -2155,7 +2156,8 @@ def _order_profit(row):
         partner = round(partner - pb_ref, 2)
     profit = price - cost[0] - bonus - partner
     return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2), "pb_ref": pb_ref,
-            "margin": round(profit / price * 100, 1) if price else 0}
+            "margin": round(profit / price * 100, 1) if price else 0,
+            "fx": round(cost[1] - cost[0], 2) if cost[1] is not None else None, "fx_cur": "USDT" if cost[2] is not None else "TON"}   # курсовая: куплен дешевле (+) / дороже (−), чем стоил при продаже
 
 _YK_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -2339,7 +2341,9 @@ async def admin_margin(request):
     txs = qa("SELECT id, amount_rub, stars, COALESCE(premium_months, 0), COALESCE(bonus_stars, 0), created_at, COALESCE(discount_pct, 0), COALESCE(discount_src, ''), user_id, pb_id "
              f"FROM transactions WHERE created_at >= ? AND created_at < ? AND {B.TX_REAL}", (st, en))
     revenue = sum(t[1] or 0 for t in txs)
-    cost = q1("SELECT COALESCE(SUM(cost_rub), 0) FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (st, en))[0] or 0
+    cost, fx = q1("SELECT COALESCE(SUM(cost_rub), 0), COALESCE(SUM(CASE WHEN cost_mkt_rub IS NOT NULL THEN cost_mkt_rub - cost_rub ELSE 0 END), 0) "
+                  "FROM star_costs WHERE created_at >= ? AND created_at < ? AND COALESCE(free, 0) = 0", (st, en))
+    cost, fx = cost or 0, fx or 0
     plus_n, plus_sum = B.plus_income(st, en)
     disc = {}
     loss = []
@@ -2348,10 +2352,13 @@ async def admin_margin(request):
             k = src or "без источника"
             k = "рулетка" if k.startswith("рулетка") else k
             v = disc.setdefault(k, [0.0, 0]); v[0] += amt / (1 - d / 100.0) - amt; v[1] += 1
-        c = B.tx_real_cost(stars, pm, bonus, ts)
+        cc = B.tx_costs(stars, pm, bonus, ts)
+        c = cc[0] if cc else None
         if c is not None and amt - c < 2:   # продано почти в ноль или в минус
+            why = ((f"скидка {d:g}% ({src})" if d else "") or ("+%d бонусных ⭐" % bonus if bonus else "")
+                   or ("TON куплен дороже, чем стоил при продаже" if cc[1] is not None and amt - cc[1] >= 2 else "низкая наценка"))
             loss.append({"id": tid, "uid": uid, "name": uname_of((B.get_user(uid) or [0, None])[1], uid), "stars": stars, "pm": pm, "price": round(amt, 2),
-                         "cost": round(c, 2), "margin": round(amt - c, 2), "why": (f"скидка {d:g}% ({src})" if d else "") or ("+%d бонусных ⭐" % bonus if bonus else "низкая наценка")})
+                         "cost": round(c, 2), "margin": round(amt - c, 2), "why": why})
     ref = q1("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM referral_bonuses WHERE created_at >= ? AND created_at < ?", (st, en))
     free = qa(f"SELECT reason, COALESCE(meta, ''), ROUND(SUM(delta), 2), COUNT(*) FROM balance_log WHERE reason IN ({', '.join('?' * len(B.FREE_BALANCE_REASONS))}) "
               "AND ts >= ? AND ts < ? GROUP BY reason, meta ORDER BY SUM(delta) DESC", (*B.FREE_BALANCE_REASONS, st, en))
@@ -2374,6 +2381,7 @@ async def admin_margin(request):
     disc_list = sorted(({"name": k, "sum": round(v[0], 2), "n": v[1]} for k, v in disc.items()), key=lambda x: -x["sum"])
     loss.sort(key=lambda x: x["margin"])
     return ok(p=p, revenue=round(revenue, 2), plus=round(plus_sum, 2), cost=round(cost, 2), gross=round(gross, 2), sales=len(txs),
+              fx=round(fx, 2), cost_mkt=round(cost + fx, 2), fx_partial=st < B.FX_FROM,
               api=round(api_rev - api_cost, 2), api_n=api_n,
               discounts=disc_list, disc_total=round(sum(d["sum"] for d in disc_list), 2), expenses=items, exp_total=round(sum(i["sum"] for i in items), 2),
               net=round(net, 2), loss=loss[:15], loss_n=len(loss))
