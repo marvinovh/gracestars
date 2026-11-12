@@ -329,6 +329,8 @@ async def main():
     print("\n=== 8. опрос оплат не встает из-за одного зависшего запроса")
     from yookassa import Configuration as _YC
     check("таймаут sdk юkassa 8 с вместо 1800", _YC.timeout == 8 and _YC.max_attempts == 2, f"{_YC.timeout} / {_YC.max_attempts}")
+    _s = B.yookassa.client.ApiClient.get_session(B.SimpleNamespace(max_attempts=2, timeout=8))
+    check("у запроса sdk юkassa настоящий таймаут (sdk сам его не передает — 12.11.2026 запросы висели ~15 мин)", getattr(_s.request, "keywords", {}).get("timeout") == B.YOO_HTTP_TIMEOUT, str(getattr(_s.request, "keywords", None)))
     B.db_query("UPDATE orders SET status = 'canceled_test' WHERE status = 'pending'", commit=True)
     nowi = int(time.time())
     for pid in ("hang-1", "paid-1", "err-1"):
@@ -349,7 +351,7 @@ async def main():
     await asyncio.sleep(1.0)
     check("оплаченный счет подхвачен за секунду, хотя соседний запрос висит", done_orders == ["paid-1"], str(done_orders))
     await asyncio.sleep(4.5)
-    check("зависший запрос обрывается по пределу и повторяется, сбойный — тоже повторяется", calls.get("hang-1", 0) >= 2 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
+    check("зависший запрос не ждем дольше предела, но и не дублируем, пока он висит (иначе потоки копятся); сбойный — повторяется", calls.get("hang-1", 0) == 1 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
     await asyncio.sleep(12)
     check("счет старше 15 минут (оплата через 24 мин, заказ #348) подхватывается без рестарта бота", "late-1" in done_orders, str(done_orders))
     check("сбои опроса пишутся в лог (раньше молчали)", "опрос оплат" in buf.getvalue(), buf.getvalue()[:120])
