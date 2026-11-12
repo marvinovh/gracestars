@@ -34,6 +34,9 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.client.session.aiohttp import AiohttpSession
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
+import yookassa.client
+import functools
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from fragment_api.exceptions import RateLimitError, FragmentAPIError, FragmentServiceError, InvalidResponseError, QueueTimeoutError, AuthenticationError, InsufficientBalanceError, UserNotFoundError, ValidationError
 from dotenv import load_dotenv
@@ -98,6 +101,24 @@ Configuration.secret_key = YOO_SECRET
 # 13.10.2026 из-за этого опрос оплат встал, и оплаченный заказ #223 выдали через 256 с — когда клиент сам нажал «проверить»
 Configuration.timeout = 8
 Configuration.max_attempts = 2
+# 12.11.2026: но Configuration.timeout в сам запрос не попадает — sdk зовет session.request без timeout (число идет только в паузу между
+# повторами). связь отсюда с юkassa временами «глотает» tls-рукопожатие, и такой запрос висел ~15 мин, пока не сдастся ядро. опрос оплат
+# бросал его через 12 с и спрашивал снова — каждый раз новым потоком общего пула asyncio (12 потоков). за 15–20 минут пул занимался целиком,
+# и вставало всё, что идет через потоки, вместе с dns для telegram: бот переставал отвечать, мини-апп не грузил цены — помогал только перезапуск
+YOO_HTTP_TIMEOUT = (5, 15)   # с: соединение вместе с tls-рукопожатием / ожидание ответа
+_yk_get_session = yookassa.client.ApiClient.get_session
+
+def _yk_session_with_timeout(self):
+    s = _yk_get_session(self)
+    s.request = functools.partial(s.request, timeout=YOO_HTTP_TIMEOUT)
+    return s
+
+yookassa.client.ApiClient.get_session = _yk_session_with_timeout
+# у запросов к юkassa свой пул потоков: даже если она снова зависнет, общий пул (dns для telegram, fragment, бэкапы) останется свободен
+YK_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="yookassa")
+
+async def yk_thread(fn, *args):
+    return await asyncio.get_running_loop().run_in_executor(YK_POOL, functools.partial(fn, *args))
 
 def _net_retry_safe(api_method: str, err_text: str) -> bool:
     """можно ли повторить запрос после сетевой ошибки, не рискуя дублем. «не удалось соединиться» — запрос до telegram не доходил, повтор безопасен
@@ -3120,7 +3141,7 @@ async def create_yookassa_payment(amount_rub: float, description: str, pay_metho
             "capture": True,
             "description": description
         }, uuid.uuid4())
-    return await asyncio.to_thread(_create)
+    return await yk_thread(_create)
 
 API_HEALTH: dict = {}
 ERR_RING = deque(maxlen=300)
@@ -3192,13 +3213,13 @@ async def check_yookassa_payment(payment_id: str):
     if payment_id.startswith("cryptobot:"):
         return await check_cryptobot_payment(payment_id)
     def _check(): return Payment.find_one(payment_id)
-    return await _noted("yookassa", asyncio.to_thread(_check))
+    return await _noted("yookassa", yk_thread(_check))
 
 PROBE_PAYMENT_ID = "00000000-0000-4000-8000-000000000000"
 
 async def probe_payment_apis():
     try:
-        await asyncio.to_thread(Payment.find_one, PROBE_PAYMENT_ID)
+        await yk_thread(Payment.find_one, PROBE_PAYMENT_ID)
         note_api("yookassa", True)
     except NotFoundError:
         note_api("yookassa", True)
@@ -4566,10 +4587,13 @@ async def auto_payment_watcher_scheduler():
     warn = {"ts": 0.0, "n": 0}
 
     async def check(o):
+        req = None
         try:
             async with sem:
-                # жесткий предел на один запрос: зависшая проверка одного счета не должна задерживать остальные
-                payment = await asyncio.wait_for(check_yookassa_payment(o[1]), WATCH_CHECK_TIMEOUT)
+                # жесткий предел на один запрос: зависшая проверка одного счета не должна задерживать остальные.
+                # сам запрос в потоке не отменить — счет остается «в полете», пока он не кончится, и второй запрос по нему не идет
+                req = asyncio.ensure_future(check_yookassa_payment(o[1]))
+                payment = await asyncio.wait_for(asyncio.shield(req), WATCH_CHECK_TIMEOUT)
             if payment.status == "succeeded":
                 cap = getattr(payment, "captured_at", None)
                 logging.info(f"⏱ заказ #{o[0]}: оплата обнаружена (captured_at={cap})")
@@ -4580,7 +4604,14 @@ async def auto_payment_watcher_scheduler():
                 logging.warning(f"опрос оплат: {warn['n']} сбоев за минуту, последний по заказу #{o[0]}: {type(e).__name__} {str(e)[:120]}")
                 warn.update(ts=time.time(), n=0)
         finally:
-            flying.discard(o[1])
+            if req is None or req.done():
+                flying.discard(o[1])
+            else:   # не дождались — запрос еще идет (кончится сам по таймауту YOO_HTTP_TIMEOUT)
+                def _late(f, pid=o[1]):
+                    flying.discard(pid)
+                    if not f.cancelled():
+                        f.exception()   # итог уже не нужен; забираем ошибку, иначе asyncio пишет «Task exception was never retrieved»
+                req.add_done_callback(_late)
 
     while True:
         cycle += 1
@@ -6158,7 +6189,7 @@ async def plus_start_payment(user_id: int, auto: bool = True) -> str:
             "save_payment_method": auto,
             "description": _plus_payment_desc(user_id, price),
         }, uuid.uuid4())
-    payment = await _noted("yookassa", asyncio.to_thread(_create))
+    payment = await _noted("yookassa", yk_thread(_create))
     url = payment.confirmation.confirmation_url
     db_query("INSERT OR REPLACE INTO pay_urls (payment_id, url) VALUES (?, ?)", (payment.id, url), commit=True)
     db_query("INSERT INTO plus_payments (user_id, payment_id, amount, days, kind, status, created_at, auto) VALUES (?, ?, ?, ?, 'first', 'pending', ?, ?)", (user_id, payment.id, price, PLUS_DAYS, now, 1 if auto else 0), commit=True)
@@ -6280,7 +6311,7 @@ async def plus_renew_pass():
                 "description": _plus_payment_desc(uid, amount),
             }, key)
         try:
-            payment = await _noted("yookassa", asyncio.to_thread(_charge))
+            payment = await _noted("yookassa", yk_thread(_charge))
         except Exception as e:
             logging.error(f"plus: списание продления {uid}: {e}")
             continue
