@@ -393,23 +393,37 @@ class FragmentSite:
         rec = await self._find("stars/buy", "searchStarsRecipient", username, quantity=str(quantity))
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("stars/buy", method="initBuyStarsRequest", recipient=rec, quantity=str(quantity), payment_method=pay)
-        req_id = j.get("req_id")
-        if not req_id:
-            raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
-        j = await self._call("stars/buy", method="getBuyStarsLink", id=req_id, show_sender="0", transaction="1")
-        return self._tx(j, req_id)
+        return await self._checkout("stars/buy", "initBuyStarsRequest", "getBuyStarsLink",
+                                    recipient=rec, quantity=str(quantity), payment_method=pay)
 
     async def premium_order(self, username: str, months: int, pay: str = "ton") -> dict:
         rec = await self._find("premium/gift", "searchPremiumGiftRecipient", username, months=str(months))
         if not rec:
             raise DirectError("fragment: получатель не найден", code="USER_NOT_FOUND")
-        j = await self._call("premium/gift", method="initGiftPremiumRequest", recipient=rec, months=str(months), payment_method=pay)
-        req_id = j.get("req_id")
-        if not req_id:
-            raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
-        j = await self._call("premium/gift", method="getGiftPremiumLink", id=req_id, show_sender="0", transaction="1")
-        return self._tx(j, req_id)
+        return await self._checkout("premium/gift", "initGiftPremiumRequest", "getGiftPremiumLink",
+                                    recipient=rec, months=str(months), payment_method=pay)
+
+    async def _checkout(self, page: str, init_method: str, link_method: str, **params) -> dict:
+        """после смены цены повторяем оформление для уже выбранного получателя"""
+        mode = "new"
+        dh = ""
+        for delay in (1.2, 2.4, 4.8, None):
+            try:
+                j = await self._call(page, method=init_method, **params)
+                req_id = j.get("req_id")
+                if not req_id:
+                    raise DirectError(f"fragment: заявка не создана ({str(j)[:120]})")
+                j = await self._call(page, method=link_method, id=req_id, show_sender="0", transaction="1")
+                return self._tx(j, req_id)
+            except DirectError as exc:
+                if exc.sent or exc.code != "CHECKOUT_PRICE_CHANGED" or delay is None:
+                    raise
+            await asyncio.sleep(delay)
+            if page == "stars/buy":
+                # Браузер обновляет состояние формы между нажатиями.
+                state = await self._call(page, method="updateStarsBuyState", mode=mode, dh=dh)
+                mode = state.get("mode") or mode
+                dh = state.get("dh") or dh
 
     @staticmethod
     def _tx(j: dict, req_id: str) -> dict:
@@ -529,14 +543,7 @@ async def buy(site: FragmentSite, wallet: Wallet, kind: str, username: str, qty:
             raise DirectError("на кошельке нет USDT", code="INSUFFICIENT_BALANCE")
     method = "usdt_ton" if pay == "usdt" else "ton"
     order_fn = site.premium_order if kind == "premium" else site.stars_order
-    for attempt in range(3):
-        try:
-            order = await order_fn(username, qty, method)
-            break
-        except DirectError as exc:
-            if exc.sent or exc.code != "CHECKOUT_PRICE_CHANGED" or attempt == 2:
-                raise
-            await asyncio.sleep(attempt + 1)
+    order = await order_fn(username, qty, method)
     what = "Telegram Premium" if kind == "premium" else f"{qty} Telegram Stars"
     check_order(order, expected, what, own=wallet.address, jetton_wallet=jw)
     if (order.get("jetton") is not None) != (pay == "usdt"):
