@@ -36,7 +36,8 @@ def parse_lame(t):   # с 15.10 СБП у них нет — цена с кноп
             return last_num(pat, t)
     raise ValueError("сумма не найдена: " + re.sub(r"\s+", " ", t)[-160:])
 def parse_starsov(t):   # с 15.10 «SPB #2» нет, «SPB #1» → pally.info «К оплате: 812,00 ₽»; раньше «SPB #2» → card.valtor.me: «Сумма платежа: 812,00 RUB»; при ошибке страницы — «Заказ # 12239667 812,00 RUB»; старый pally — «К оплате: 812 ₽»
-    for pat in (r"Сумма платежа:\s*([\d\s.,]+)\s*RUB", r"К оплате:\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
+    header = rf"([\d., \u00a0\u202f]+)\s*₽\s*ОПЛАТА ЗАКАЗА\s+{AMOUNT}\s+Telegram Stars\b"
+    for pat in (header, r"Сумма платежа:\s*([\d\s.,]+)\s*RUB", r"К оплате:\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
         if re.search(pat, t):
             return last_num(pat, t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
@@ -44,7 +45,7 @@ def parse_starsov(t):   # с 15.10 «SPB #2» нет, «SPB #1» → pally.info 
 COLT_STEPS = [
     "say:/start", "Купить Stars", "Купить себе",
     rf"re:^\s*(?:⭐️?\s*)?{AMOUNT}\s*(?:зв[её]зд\b|·\s*[\d., \u00a0\u202f]+\s*₽\s*$)",
-    "СБП 2", "url:Оплатить",
+    r"re:СБП\s+[12]\s*$", "url:Оплатить",
 ]
 
 BOTS = {
