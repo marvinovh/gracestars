@@ -362,6 +362,8 @@ class FragmentSite:
         if j.get("error"):
             err = str(j["error"])
             code = "USER_NOT_FOUND" if "username" in err.lower() or "not found" in err.lower() else "INVALID_COOKIES" if "access denied" in err.lower() else ""
+            if "price was changed" in err.lower():
+                code = "CHECKOUT_PRICE_CHANGED"
             raise DirectError(f"fragment: {err}", code=code)
         return j
 
@@ -526,12 +528,17 @@ async def buy(site: FragmentSite, wallet: Wallet, kind: str, username: str, qty:
         if not jw or units <= 0:
             raise DirectError("на кошельке нет USDT", code="INSUFFICIENT_BALANCE")
     method = "usdt_ton" if pay == "usdt" else "ton"
-    if kind == "premium":
-        order = await site.premium_order(username, qty, method)
-        check_order(order, expected, "Telegram Premium", own=wallet.address, jetton_wallet=jw)
-    else:
-        order = await site.stars_order(username, qty, method)
-        check_order(order, expected, f"{qty} Telegram Stars", own=wallet.address, jetton_wallet=jw)
+    order_fn = site.premium_order if kind == "premium" else site.stars_order
+    for attempt in range(3):
+        try:
+            order = await order_fn(username, qty, method)
+            break
+        except DirectError as exc:
+            if exc.sent or exc.code != "CHECKOUT_PRICE_CHANGED" or attempt == 2:
+                raise
+            await asyncio.sleep(attempt + 1)
+    what = "Telegram Premium" if kind == "premium" else f"{qty} Telegram Stars"
+    check_order(order, expected, what, own=wallet.address, jetton_wallet=jw)
     if (order.get("jetton") is not None) != (pay == "usdt"):
         raise DirectError(f"fragment прислал перевод не в той валюте (ждали {pay})", code="PAYMENT_METHOD")
     return await pay_order(wallet, order, site)

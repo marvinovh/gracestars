@@ -4543,7 +4543,7 @@ async def _process_successful_order(order_tuple, paid_ts: float | None = None):
                 await check_wallet_and_adjust_markup()
             else:
                 db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
-                if fctx.get("ambiguous"): mark_ambiguous(oid)
+                if fctx.get("ambiguous") or _fragment_requires_review(fctx.get("err_text")): mark_ambiguous(oid)
                 if fctx.get("ambiguous"):
                     await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, дошли ли звезды — оплата не потеряна, напишем сразу, как разберемся.", kb)
                     await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче {stars} звезд для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). звезды могли дойти — <b>не выдавайте повторно вслепую</b>: кнопка «выдать повторно» в «проблемных заказах» сама проверит кошелек.", TOPIC_MAIN)
@@ -7245,7 +7245,7 @@ async def process_premium_paid(oid: int, user_id: int, amount_rub: float, months
     else:
         u = get_user(user_id)
         db_query("UPDATE orders SET delivery_status = 'failed', fail_reason = ? WHERE id = ?", (str(fctx.get("err_text", ""))[:200], oid), commit=True)
-        if fctx.get("ambiguous"): mark_ambiguous(oid)
+        if fctx.get("ambiguous") or _fragment_requires_review(fctx.get("err_text")): mark_ambiguous(oid)
         if fctx.get("ambiguous"):
             await edit_or_send_screen(chat_id or user_id, msg_id, "<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> fragment долго отвечает. мы проверяем, активировался ли premium — оплата не потеряна, напишем сразу, как разберемся.", kb)
             await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> @cakewatch таймаут fragment при выдаче premium: {PREMIUM_NAMES[months]} для {html.escape(recipient)} (покупатель id: {user_id}, заказ #{oid}). оплаты в кошельке не нашел — <b>не выдавайте повторно, пока не проверите кошелек и fragment</b> (кнопка «выдать повторно» сама проверит кошелек).", TOPIC_MAIN)
@@ -9429,6 +9429,10 @@ PB_RETRY_TRIES = 1            # автоматических повторов н
 PB_RETRY_TEMP_AT = [90, 300, 900, 1800]
 _FRAG_TEMP_RX = re.compile(r"TEMPORARY_FRAGMENT|ключ api|http 5\d\d|нет связи с fragment|Internal Server Error", re.I)
 
+def _fragment_requires_review(reason) -> bool:
+    return "FRAGMENT_PRICE_CHANGED" in str(reason or "").upper()
+
+
 def _frag_temp(reason) -> bool:
     return bool(reason) and bool(_FRAG_TEMP_RX.search(str(reason)))
 
@@ -9458,7 +9462,7 @@ async def problem_auto_retry():
         n = int(tries.get(str(oid), 0))
         temp = _frag_temp(o.get("reason"))
         plan = PB_RETRY_TEMP_AT if temp else [PB_RETRY_DELAY] * PB_RETRY_TRIES
-        if o["status"] != "failed" or oid in ambiguous or n >= len(plan):
+        if o["status"] != "failed" or oid in ambiguous or n >= len(plan) or _fragment_requires_review(o.get("reason")):
             continue
         if o["paid_at"] < since or now - o["paid_at"] < plan[n] or now - o["paid_at"] > PB_RETRY_MAX_AGE:
             continue
@@ -9486,7 +9490,7 @@ async def problem_auto_retry():
                 await log_to_group(f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>автоповтор: заказ #{oid} выдан</b>\n\n{what} для {html.escape(str(o['recipient']))}, "
                                    f"первая попытка не удалась ({html.escape(str(o['reason'] or 'без причины')[:120])}). клиент уведомлен, продажа записана.", TOPIC_MAIN)
             else:
-                if fctx.get("ambiguous"): mark_ambiguous(oid)
+                if fctx.get("ambiguous") or _fragment_requires_review(fctx.get("err_text")): mark_ambiguous(oid)
                 elif not last_try and _frag_temp(fctx.get("err_text")):
                     logging.warning(f"автоповтор #{oid}: fragment всё ещё сбоит ({str(fctx.get('err_text'))[:100]}) — попытка {n + 1} из {len(plan)}, повторю позже")
                     continue
