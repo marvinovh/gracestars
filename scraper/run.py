@@ -41,10 +41,16 @@ def parse_starsov(t):   # с 15.10 «SPB #2» нет, «SPB #1» → pally.info 
             return last_num(pat, t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 
+COLT_STEPS = [
+    "say:/start", "Купить Stars", "Купить себе",
+    rf"re:^\s*(?:⭐️?\s*)?{AMOUNT}\s*(?:зв[её]зд\b|·\s*[\d., \u00a0\u202f]+\s*₽\s*$)",
+    "СБП 2", "url:Оплатить",
+]
+
 BOTS = {
-    "@coltmarketbot": ("coltmarketbot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
-    "@stars901_bot": ("stars901_bot", ["say:/start", "Купить Stars", "Купить себе", rf"re:(^|\D){AMOUNT} звезд", "СБП 2", "url:Оплатить"], parse_colt),
-    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:SPB \(Rubles\)", "url:Pay"], parse_starsov),
+    "@coltmarketbot": ("coltmarketbot", COLT_STEPS, parse_colt),
+    "@stars901_bot": ("stars901_bot", COLT_STEPS, parse_colt),
+    "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:^\s*S(?:BP|PB)\s+\(Rubles\)(?:\s+#1)?\s*$", "url:Pay"], parse_starsov),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе"], parse_lame),
     "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$"], parse_fish),   # цена — из карточки заказа (см. parse_fish)
@@ -104,14 +110,15 @@ async def run_bot(page, user, steps):
             finally:
                 await ext.close()
         else:
-            btn = page.locator(".reply-markup-button").filter(has_text=(__import__("re").compile(s[3:]) if s.startswith("re:") else s)).last
+            btn = page.locator(".reply-markup-button").filter(has_text=(re.compile(s[3:]) if s.startswith("re:") else s)).last
             for attempt in range(4):
                 await dismiss_popups(page)
                 try:
                     await btn.click(timeout=8000)
                     break
-                except Exception:
-                    if attempt == 3: raise
+                except Exception as exc:
+                    if attempt == 3:
+                        raise RuntimeError(f"не удалось нажать кнопку {s!r}: {type(exc).__name__}") from exc
                     await dismiss_popups(page)
                     if since_say == 0 and last_say == "say:/start":   # бот иногда не отвечает на первый /start (npm 06.10) — шлем ещё раз
                         await page.locator("div.input-message-input").first.click(force=True)
