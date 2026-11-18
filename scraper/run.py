@@ -1,6 +1,7 @@
 # фоновый парсер цен конкурентов через telegram web (сессия в /data/profile).
 # раз в INTERVAL минут обходит ботов и пишет цену за 1 звезду в /out/prices.json (бот читает файл только на чтение).
 import asyncio, json, os, random, re, time, traceback
+from urllib.parse import parse_qs, urlsplit
 from playwright.async_api import async_playwright
 
 INTERVAL = int(os.environ.get("SCRAPE_INTERVAL_MIN", "180")) * 60
@@ -23,6 +24,13 @@ def parse_colt(t):   # «СБП 2» → antilopay: «Общая сумма 722,2
             return last_num(pat, t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 def parse_fish(t):   # с 25.10.2026 «Proceed to payment» ничего не создаёт (кнопки «Pay N RUB» нет) — цена из карточки заказа после выбора количества:
+    # С 18.11 бот ведёт на split.tg. Цена СБП — из публичного расчёта формы сайта.
+    if t.lstrip().startswith("{"):
+        quote = json.loads(t)
+        message = quote.get("message") or {}
+        if quote.get("ok") is not True or message.get("currency") != "RUB":
+            raise ValueError("Split не вернул расчёт в RUB")
+        return num(str(message["amount"])) / AMOUNT
     # «Payment method: RUB (SBP) #2 · Quantity: 500 (~749.77₽)»; последняя карточка в чате — самая свежая. запасной вариант — старая кнопка «Pay 749.45 RUB»
     pat = rf"Quantity:\s*{AMOUNT}\D{{0,6}}\(~\s*([\d\s.,]+?)\s*₽\)"
     if re.search(pat, t):
@@ -54,7 +62,7 @@ BOTS = {
     "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:^\s*S(?:BP|PB)\s+\(Rubles\)(?:\s+#1)?\s*$", "url:Pay"], parse_starsov),
     "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе"], parse_lame),
-    "@FishStarsBot": ("FishStarsBot", ["say:/start", "Buy Stars", "re:^Stars", "re:^@", "Cards", r"re:RUB \(SBP\)", f"re:^{AMOUNT}$"], parse_fish),   # цена — из карточки заказа (см. parse_fish)
+    "@FishStarsBot": ("FishStarsBot", ["say:/start", "split:Buy Stars"], parse_fish),
 }
 
 def load():
@@ -84,6 +92,21 @@ async def dismiss_popups(page):
             pass
         break
 
+async def split_quote(page, href):
+    url = urlsplit(href or "")
+    params = parse_qs(url.query)
+    if (url.scheme != "https" or url.hostname != "split.tg"
+            or params.get("item") != ["stars"] or params.get("method") != ["platega_sbp"]):
+        raise ValueError("кнопка Split больше не ведёт на покупку звёзд через СБП")
+    response = await page.context.request.post(
+        "https://api.split.tg/buy/estimate",
+        data={"quantity": AMOUNT, "method": "platega_sbp", "product": "stars"},
+        timeout=30000,
+    )
+    if not response.ok:
+        raise ValueError(f"расчёт Split: HTTP {response.status}")
+    return await response.text()
+
 async def run_bot(page, user, steps):
     await page.goto("https://web.telegram.org/k/")
     await asyncio.sleep(5)
@@ -100,9 +123,12 @@ async def run_bot(page, user, steps):
             last_say, since_say, prev_btn = s, 0, None
             await page.locator("div.input-message-input").first.click(force=True)
             await page.keyboard.type(s[4:]); await page.keyboard.press("Enter")
-        elif s.startswith("url:"):
-            link = page.locator("a.reply-markup-button").filter(has_text=s[4:]).last
+        elif s.startswith(("url:", "split:")):
+            kind, label = s.split(":", 1)
+            link = page.locator("a.reply-markup-button").filter(has_text=label).last
             href = await link.get_attribute("href", timeout=10000)
+            if kind == "split":
+                return await split_quote(page, href)
             ext = await page.context.new_page()
             try:
                 await ext.goto(href, timeout=30000)
