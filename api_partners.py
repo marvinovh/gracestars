@@ -444,15 +444,17 @@ async def _tell(uid: int, text: str):
 
 # ---------------------------------------------------------------- выдача
 
-def _set_done(o: dict, ctx: dict, sec: float, rate: float, note: str = ""):
-    real = ctx.get("cost_ton")
-    real_n = math.ceil(float(real) * NANO) if real else o["cost"] - _net_nano()
-    real_n += _net_nano()
-    # себестоимость — по курсу, по которому куплен TON на кошельке (11.11.2026; с 06.11 по 11.11 был плавающий), списание — по рынку.
-    # оплачено fragment в USDT — курс из выдачи (real_cost там в пересчете на TON)
-    cost_rate = ctx.get("cost_rate_rub") or B.hist_rate("TON") or rate
+def _set_done(o: dict, ctx: dict, sec: float, rate: float, done_at: int, cost: dict | None = None):
+    if cost and cost["rate"] > 0:
+        # Для USDT храним эквивалент полной себестоимости в TON по курсу закупки TON.
+        cost_rate = cost["rate"]
+        real_n = round(cost["cost"] / cost_rate * NANO)
+    else:
+        real = ctx.get("cost_ton")
+        real_n = math.ceil(float(real) * NANO) + _net_nano() if real else o["cost"]
+        cost_rate = B.hist_rate("TON") or rate
     qc("UPDATE api_orders SET status = 'done', tx_hash = ?, real_cost = ?, rate_rub = ?, cost_rate = ?, done_at = ?, deliver_sec = ?, error = NULL, hook_state = 'pending', hook_tries = 0, hook_next = ? WHERE id = ?",
-       (ctx.get("tx_hash"), real_n, rate, cost_rate, int(time.time()), sec, int(time.time()), o["id"]))
+       (ctx.get("tx_hash"), real_n, rate, cost_rate, done_at, sec, int(time.time()), o["id"]))
 
 
 _net = {"v": 0}
@@ -506,8 +508,13 @@ async def _deliver(o: dict):
     p = partner(o["partner_id"])
     what = f"{o['qty']} ⭐" if o["kind"] == "stars" else f"premium {o['qty']} мес."
     if okk:
-        await _refresh_net()
-        _set_done(o, ctx, time.time() - t0, float(await B.get_ton_rub() or 0))
+        done_at, sec = int(time.time()), time.time() - t0
+        rate = float(await B.get_ton_rub() or 0)
+        cost_task = ctx.get("cost_task")
+        cost = await cost_task if cost_task is not None else None
+        if not cost:
+            await _refresh_net()
+        _set_done(o, ctx, sec, rate, done_at, cost)
     elif ctx.get("wallet_empty"):   # у нас на кошельке не хватило TON: заказ ждёт в очереди (продажи на паузе до пополнения), деньги партнёра не трогаем
         qc("UPDATE api_orders SET status = 'queued', started_at = NULL WHERE id = ?", (o["id"],))
     elif ctx.get("ambiguous"):
@@ -538,8 +545,15 @@ async def _check_pass():
             continue
         p = partner(o["partner_id"])
         if paid:
-            await _refresh_net()
-            _set_done(o, {"tx_hash": paid[2], "cost_ton": paid[1]}, paid[0] - t0, float(await B.get_ton_rub() or 0))
+            done_at = int(time.time())
+            rate = float(await B.get_ton_rub() or 0)
+            spend = await B.fragment_wallet_spend(paid[2], premium=o["kind"] == "premium")
+            if spend is None:
+                await _refresh_net()
+                cost = None
+            else:
+                cost = await B.cost_parts(ton=spend[0], usdt=spend[1])
+            _set_done(o, {"tx_hash": paid[2], "cost_ton": paid[1]}, paid[0] - t0, rate, done_at, cost)
             await B.log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> API @{p['bot_username']}: заказ #{o['id']} на самом деле выдан — отправка найдена в кошельке.", B.TOPIC_API)
         elif now - t0 > CHECK_GIVEUP:
             _set_failed(o, "fragment не выдал — отправки в кошельке нет")

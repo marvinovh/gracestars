@@ -3465,16 +3465,17 @@ async def fetch_wallet_out_txs(limit: int = 30) -> list:
 
 _FRAG_ADDRS: set = set()
 
-def _usdt_to_fragment(m: dict) -> float | None:
+def _usdt_to_fragment(m: dict, fragment_address: str | None = None) -> float | None:
     """исходящее сообщение — перевод USDT на адрес fragment? сколько USDT, иначе None"""
-    body = (m.get("msg_data") or {}).get("body")
+    body = (m.get("msg_data") or m.get("message_content") or {}).get("body")
     if not body or fragment_direct is None:
         return None
     try:
         if not _FRAG_ADDRS:
             _FRAG_ADDRS.update({_raw_addr(fragment_direct.FRAGMENT_TON_ADDRESS), _raw_addr(fragment_direct.FRAGMENT_PREMIUM_ADDRESS)})
         jt = fragment_direct.parse_jetton_transfer(fragment_direct.Cell.one_from_boc(fragment_direct.b64any(body)))
-        if jt and jt["dest"] is not None and _raw_addr(jt["dest"].to_str()) in _FRAG_ADDRS:
+        addresses = {fragment_address} if fragment_address else _FRAG_ADDRS
+        if jt and jt["dest"] is not None and _raw_addr(jt["dest"].to_str()) in addresses:
             return jt["amount"] / 1e6
     except Exception:
         pass
@@ -3539,34 +3540,110 @@ async def tx_hash_backfill_scheduler():
             logging.error(f"tx_hash_backfill: {e}")
         await asyncio.sleep(120)
 
-async def record_star_cost(stars: int, result=None, free: bool = False):
-    """реальная себестоимость выдачи: сколько TON ушло на fragment (из ответа api; иначе по прайсу) + комиссия сети.
-    оплачено в USDT — USDT по курсу закупки USDT + газ перевода"""
+def _wallet_tx_spend_nano(tx: dict) -> int:
+    before = (tx.get("account_state_before") or {}).get("balance")
+    after = (tx.get("account_state_after") or {}).get("balance")
+    if before is not None and after is not None:
+        return int(before) - int(after)
+    # Toncenter может не вернуть промежуточный баланс между отправкой и возвратом газа.
+    # Из баланса также уходит остаток комиссии маршрутизации, приложенный к исходящему сообщению.
+    outgoing = sum(int(m.get("value") or 0) + int(m.get("fwd_fee") or 0) + int(m.get("ihr_fee") or 0)
+                   for m in tx.get("out_msgs") or [])
+    incoming = int((tx.get("in_msg") or {}).get("value") or 0)
+    return int(tx["total_fees"]) + outgoing - incoming
+
+def _fragment_trace_spend(trace: dict, wallet: str, tx_hash: str, fragment_address: str) -> tuple[float, float] | None:
+    """Расход TON кошелька за всю цепочку, включая комиссию и возврат газа, и сумма перевода USDT."""
+    info = trace.get("trace_info") or {}
+    if trace.get("is_incomplete") is not False or info.get("pending_messages") != 0:
+        return None
+    txs = trace["transactions"]
+    root_hash = trace["trace"]["tx_hash"]
+    if root_hash != tx_hash:
+        return None
+    root = txs[root_hash]
+    if _raw_addr(root["account"]) != wallet or root["description"].get("aborted") or root.get("emulated"):
+        return None
+    messages = root["out_msgs"]
+    usdt = sum(_usdt_to_fragment(m, fragment_address) or 0 for m in messages)
+    if not usdt and not any(_raw_addr(m.get("destination")) == fragment_address for m in messages):
+        return None
+    # Вычитаем состояния каждой транзакции отдельно: между ними могли пройти другие платежи.
+    ton = sum(_wallet_tx_spend_nano(t) for t in txs.values() if _raw_addr(t["account"]) == wallet) / 1e9
+    return (ton, usdt) if ton > 0 else None
+
+async def fragment_wallet_spend(tx_hash: str | None, *, premium: bool = False) -> tuple[float, float] | None:
+    if not tx_hash or not WALLET_ADDRESS or fragment_direct is None:
+        return None
     try:
-        if getattr(result, "currency", "ton") == "usdt":
-            c = await cost_parts(ton=USDT_GAS_EST_TON, usdt=result.cost_usdt)
-            insert_star_cost(stars, c, free)
-            logging.info(f"себестоимость {stars} ⭐: {result.cost_usdt:.4f} USDT + газ ≈{USDT_GAS_EST_TON} TON = {c['cost']:.4f} руб. по курсу закупки (как в цене {c['mkt']:.4f})")
-            return
-        est_ton = stars * get_star_cost_ton_db()
-        actual_ton, src = est_ton, "прайс"
-        if result is not None and est_ton > 0:
+        raw = bytes.fromhex(tx_hash) if re.fullmatch(r"[a-fA-F0-9]{64}", tx_hash) else fragment_direct.b64any(tx_hash)
+        if len(raw) != 32:
+            return None
+        tx_hash = base64.b64encode(raw).decode()
+    except (ValueError, TypeError):
+        return None
+    wallet = _raw_addr(WALLET_ADDRESS)
+    fragment_address = _raw_addr(fragment_direct.FRAGMENT_PREMIUM_ADDRESS if premium else fragment_direct.FRAGMENT_TON_ADDRESS)
+    headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=4)) as session:
+        for delay in (0, 3):
+            if delay:
+                await asyncio.sleep(delay)
             try:
-                cost = float(getattr(result, "cost_ton", None) or 0)
-                comm = float(getattr(result, "commission_ton", None) or 0)
-            except (TypeError, ValueError):
-                cost = comm = 0.0
-            logging.info(f"fragment result: cost_ton={cost} commission_ton={comm} (прайс {est_ton:.9f})")
-            for cand, name in ((cost, "cost_ton"), (cost + comm, "cost_ton+commission_ton")):
-                if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
-                    actual_ton, src = cand, name
-                    break
-        fee_ton = await get_network_fee_ton()
-        c = await cost_parts(ton=actual_ton + fee_ton)   # по курсу, по которому куплен TON на кошельке (+ «как в цене» для курсовой)
-        insert_star_cost(stars, c, free)
-        logging.info(f"себестоимость {stars} ⭐: {actual_ton:.9f} TON ({src}) + сеть {fee_ton:.6f} TON = {c['cost']:.4f} руб. по курсу закупки (как в цене {c['mkt']:.4f})")
-    except Exception as e:
-        logging.error(f"record_star_cost error: {e}")
+                await tc_pace()
+                async with session.get("https://toncenter.com/api/v3/traces", params={"tx_hash": tx_hash}) as resp:
+                    resp.raise_for_status()
+                    data = await resp.json()
+                for trace in data.get("traces", []):
+                    spend = _fragment_trace_spend(trace, wallet, tx_hash, fragment_address)
+                    if spend is not None:
+                        return spend
+            except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError, TypeError) as e:
+                logging.warning(f"сверка себестоимости Fragment {tx_hash[:12]}: {type(e).__name__}")
+    return None
+
+async def _record_fragment_cost(stars: int, est_ton: float, result, free: bool, tx_hash: str | None):
+    """Сначала пишем оценку, затем уточняем ту же строку по завершённой цепочке TON."""
+    try:
+        tx_hash = tx_hash or getattr(result, "transaction_hash", None)
+        usdt = _to_float(getattr(result, "cost_usdt", None)) or 0.0
+        if usdt > 0 and math.isfinite(usdt):
+            ton = USDT_GAS_EST_TON
+        else:
+            usdt = 0.0
+            reported = _to_float(getattr(result, "cost_ton", None)) or 0.0
+            commission = _to_float(getattr(result, "commission_ton", None)) or 0.0
+            amounts = [v for v in (reported, reported + commission) if v > 0 and math.isfinite(v)]
+            ton = min(amounts, key=lambda v: abs(v - est_ton)) if amounts else est_ton
+            ton += await get_network_fee_ton()
+        c = await cost_parts(ton=ton, usdt=usdt)
+        row_id = insert_star_cost(stars, c, free)
+    except Exception:
+        logging.exception("не удалось записать себестоимость Fragment")
+        return None
+    try:
+        spend = await fragment_wallet_spend(tx_hash, premium=stars == 0)
+        if spend is not None:
+            ton, actual_usdt = spend
+            usdt_rate = (c["usdt_rate"] or await hist_rate_rub("USDT")) if actual_usdt else 0.0
+            usdt_market = (c["usdt_market"] or await usdt_rate_rub()) if actual_usdt else 0.0
+            cost = ton * c["rate"] + actual_usdt * usdt_rate
+            market = ton * c["ton_market"] + actual_usdt * usdt_market
+            db_query("UPDATE star_costs SET ton = ?, usdt = ?, usdt_rate = ?, cost_rub = ?, cost_mkt_rub = ? WHERE id = ?",
+                     (ton, actual_usdt or None, usdt_rate or None, cost, market, row_id), commit=True)
+            c.update(ton=ton, usdt=actual_usdt or None, usdt_rate=usdt_rate or None, cost=cost, mkt=market)
+        logging.info(f"себестоимость Fragment ({'кошелёк' if spend else 'оценка'}): {c['cost']:.4f} руб.")
+    except Exception:
+        logging.exception("не удалось уточнить себестоимость Fragment по кошельку")
+    return c
+
+async def record_star_cost(stars: int, result=None, free: bool = False, *, tx_hash: str | None = None):
+    return await _record_fragment_cost(stars, stars * get_star_cost_ton_db(), result, free, tx_hash)
+
+def schedule_fragment_cost(record, ctx: dict | None, free: bool):
+    task = asyncio.create_task(record)
+    if ctx is not None and free:
+        ctx["cost_task"] = task   # у API-заказа себестоимость также хранится в api_orders
 
 async def backfill_star_costs():
     """разово: оценка себестоимости уже проданных звезд по текущему курсу"""
@@ -3795,10 +3872,6 @@ async def pick_pay(kind: str, qty: int, expected_ton: float) -> tuple[str, float
     rub_usdt = exp_u * await usdt_rate_rub() + USDT_GAS_EST_TON * ton_rate
     return ("usdt", exp_u) if 0 < rub_usdt < rub_ton else ("ton", expected_ton)
 
-async def usdt_cost_rub(cost_usdt: float, gas_ton: float | None = None) -> float:
-    """себестоимость оплаты в USDT в рублях по курсу, по которому USDT и TON на газ реально куплены (иначе рынок)"""
-    return (await cost_parts(ton=USDT_GAS_EST_TON if gas_ton is None else gas_ton, usdt=cost_usdt))["cost"]
-
 def _usdt_learn(kind: str, qty: int, cost_usdt: float):
     """запоминаем цену fragment в USDT по факту оплаты (по ней ждем сумму в следующей заявке и пересчитываем USDT в TON)"""
     try:
@@ -4001,10 +4074,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             if ctx is not None:
                 ctx["tx_hash"] = h
                 ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))   # сколько TON реально ушло (API-партнеры считают по нему)
-                if getattr(result, "currency", "ton") == "usdt" and result.cost_ton > 0:   # оплачено в USDT: cost_ton — в пересчете, курс себестоимости — свой
-                    ctx["pay_cur"] = "usdt"
-                    ctx["cost_rate_rub"] = await usdt_cost_rub(result.cost_usdt) / result.cost_ton
-            asyncio.create_task(record_star_cost(clean_amount, result, free))
+            schedule_fragment_cost(record_star_cost(clean_amount, result, free, tx_hash=h), ctx, free)
             
         return getattr(result, 'success', False)
         
@@ -4029,7 +4099,7 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
                     if ctx is not None:
                         ctx["tx_hash"], ctx["from_wallet"], ctx["cost_ton"] = paid[2], True, paid[1]
                     log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
-                    asyncio.create_task(record_star_cost(int(amount), SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
+                    schedule_fragment_cost(record_star_cost(int(amount), SimpleNamespace(cost_ton=paid[1], transaction_hash=paid[2]), free), ctx, free)
                     return True
             logging.warning(f"временная ошибка fragment ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
             await asyncio.sleep(8 if tk == "busy" else 3)
@@ -7033,30 +7103,8 @@ async def find_wallet_payment(est: float, t_from: float, wait: float = 0.0, t_to
             return None
         await asyncio.sleep(5)
 
-async def record_premium_cost(months: int, result=None, free: bool = False):
-    try:
-        if getattr(result, "currency", "ton") == "usdt":
-            c = await cost_parts(ton=USDT_GAS_EST_TON, usdt=result.cost_usdt)
-            insert_star_cost(0, c, free)
-            logging.info(f"себестоимость premium {months} мес.: {result.cost_usdt:.2f} USDT = {c['cost']:.2f} руб. по курсу закупки (как в цене {c['mkt']:.2f})")
-            return
-        est_ton = premium_ton(months)
-        actual_ton = est_ton
-        if result is not None and est_ton > 0:
-            try:
-                cost = float(getattr(result, "cost_ton", None) or 0)
-                comm = float(getattr(result, "commission_ton", None) or 0)
-            except (TypeError, ValueError):
-                cost = comm = 0.0
-            for cand in (cost, cost + comm):
-                if cand > 0 and abs(cand - est_ton) / est_ton <= 0.03:
-                    actual_ton = cand
-                    break
-        c = await cost_parts(ton=actual_ton + await get_network_fee_ton())   # по курсу, по которому куплен TON на кошельке
-        insert_star_cost(0, c, free)
-        logging.info(f"себестоимость premium {months} мес.: {actual_ton:.4f} TON = {c['cost']:.2f} руб. по курсу закупки (как в цене {c['mkt']:.2f})")
-    except Exception as e:
-        logging.error(f"record_premium_cost error: {e}")
+async def record_premium_cost(months: int, result=None, free: bool = False, *, tx_hash: str | None = None):
+    return await _record_fragment_cost(0, premium_ton(months), result, free, tx_hash)
 
 async def issue_premium_via_fragment(username: str, months: int, ctx: dict | None = None, _try: int = 0, free: bool = False):
     global KYC_ACTIVE
@@ -7111,10 +7159,7 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
         if ctx is not None:
             ctx["tx_hash"] = h
             ctx["cost_ton"] = _to_float(getattr(result, "cost_ton", None))
-            if getattr(result, "currency", "ton") == "usdt" and result.cost_ton > 0:
-                ctx["pay_cur"] = "usdt"
-                ctx["cost_rate_rub"] = await usdt_cost_rub(result.cost_usdt) / result.cost_ton
-        asyncio.create_task(record_premium_cost(months, result, free))
+        schedule_fragment_cost(record_premium_cost(months, result, free, tx_hash=h), ctx, free)
         return True
     except Exception as e:
         logging.error(f"Критическая ошибка fragment api (premium): {e}")
@@ -7135,7 +7180,7 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                     if ctx is not None:
                         ctx["tx_hash"], ctx["from_wallet"], ctx["cost_ton"] = paid[2], True, paid[1]
                     log_fragment_attempt(True, "ok (подтверждено по кошельку после обрыва)", time.time() - t_call)
-                    asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
+                    schedule_fragment_cost(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], transaction_hash=paid[2]), free), ctx, free)
                     return True
             logging.warning(f"временная ошибка fragment premium ({tk}): {e} — повтор {_try + 1}/{FRAG_RETRIES}")
             await asyncio.sleep(8 if tk == "busy" else 3)
@@ -7149,7 +7194,7 @@ async def issue_premium_via_fragment(username: str, months: int, ctx: dict | Non
                     ctx["tx_hash"], ctx["cost_ton"] = paid[2], paid[1]
                     ctx["from_wallet"] = True
                 log_fragment_attempt(True, "ok (подтверждено по кошельку после таймаута)", time.time() - t_start, str(e)[:120])
-                asyncio.create_task(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], commission_ton=0), free))
+                schedule_fragment_cost(record_premium_cost(months, SimpleNamespace(cost_ton=paid[1], transaction_hash=paid[2]), free), ctx, free)
                 return True
             if ctx is not None:
                 ctx["ambiguous"] = True
@@ -9349,7 +9394,7 @@ async def problem_auto_check():
             buyer = html.escape(_uname((get_user(o["user_id"]) or [0, None])[1]))
             if prior:
                 await _problem_delivered(None, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку автоматически")
-                res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+                res = SimpleNamespace(cost_ton=prior[1], transaction_hash=prior[2])
                 await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
                 await log_to_group(
                     f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>автопроверка: заказ #{oid} на самом деле выдан</b>\n\n"
@@ -9395,7 +9440,7 @@ async def recover_interrupted():
                 if prior:
                     done.add(oid)
                     await _problem_delivered(None, oid, o, {"tx_hash": prior[2]}, "выдача прервана перезапуском — подтверждено по кошельку")
-                    res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+                    res = SimpleNamespace(cost_ton=prior[1], transaction_hash=prior[2])
                     await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
                     await log_to_group(f"<tg-emoji emoji-id='5323479888852727676'>🧐</tg-emoji> <b>заказ #{oid}: выдача прервана перезапуском бота</b>\n\n"
                                        f"{what} для {html.escape(str(o['recipient']))} — в кошельке есть отправка через {humanize_sec(max(0, prior[0] - t0))} после оплаты "
@@ -9556,7 +9601,7 @@ async def pb_premium_fix(callback: types.CallbackQuery):
         if not prior:
             return await callback.answer("оплаты в кошельке не нашел — зафиксировать нечего", show_alert=True)
         await callback.answer()
-        res = SimpleNamespace(cost_ton=prior[1], commission_ton=0)
+        res = SimpleNamespace(cost_ton=prior[1], transaction_hash=prior[2])
         asyncio.create_task(record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
         await _problem_delivered(callback, oid, o, {"tx_hash": prior[2]}, "подтверждено по кошельку админом")
     finally:
@@ -9589,7 +9634,7 @@ async def mark_problem_done(o: dict, admin_id: int, src: str = "") -> str:
     find = find_premium_payment if o.get("premium") else find_stars_payment
     prior = await find(o.get("send", o["stars"]), t0 - 30, t_to=t0 + PB_AUTO_WINDOW, min_age=300, limit=100)
     await _problem_delivered(None, oid, o, {"tx_hash": prior[2] if prior else None}, f"помечен выполненным админом {admin_id}{src}")
-    res = SimpleNamespace(cost_ton=prior[1], commission_ton=0) if prior else None
+    res = SimpleNamespace(cost_ton=prior[1], transaction_hash=prior[2]) if prior else None
     await (record_premium_cost(o["stars"], res) if o.get("premium") else record_star_cost(o.get("send", o["stars"]), res))
     what = f"premium {PREMIUM_NAMES.get(o['stars'], o['stars'])}" if o.get("premium") else f"{o['stars']} ⭐"
     cost_note = (f"себестоимость по кошельку: {prior[1]:.4f} TON, <a href=\"https://tonviewer.com/transaction/{prior[2]}\">транзакция</a>" if prior
@@ -13128,11 +13173,12 @@ async def cost_parts(ton: float = 0.0, usdt: float = 0.0) -> dict:
     ur = um = 0.0
     if usdt:
         ur, um = await hist_rate_rub("USDT"), await usdt_rate_rub()
-    return {"ton": ton, "usdt": usdt or None, "rate": tr, "usdt_rate": ur or None, "cost": ton * tr + (usdt or 0) * ur, "mkt": ton * tm + (usdt or 0) * um}
+    return {"ton": ton, "usdt": usdt or None, "rate": tr, "usdt_rate": ur or None, "ton_market": tm, "usdt_market": um,
+            "cost": ton * tr + usdt * ur, "mkt": ton * tm + usdt * um}
 
-def insert_star_cost(stars: int, c: dict, free: bool = False):
-    db_query("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt, ton, rate, usdt_rate, cost_mkt_rub) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-             (stars, c["cost"], int(time.time()), int(free), c["usdt"], c["ton"], c["rate"], c["usdt_rate"], c["mkt"]), commit=True)
+def insert_star_cost(stars: int, c: dict, free: bool = False) -> int:
+    return db_insert("INSERT INTO star_costs (stars, cost_rub, created_at, free, usdt, ton, rate, usdt_rate, cost_mkt_rub) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (stars, c["cost"], int(time.time()), int(free), c["usdt"], c["ton"], c["rate"], c["usdt_rate"], c["mkt"]))
 
 def fx_gain(since: int = 0, until: int | None = None) -> float:
     """курсовая разница, вошедшая в чистую прибыль за период: выдачи (и подарки бота) из TON/USDT, купленного дешевле (+) или дороже (−),
