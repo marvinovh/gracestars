@@ -118,7 +118,14 @@ yookassa.client.ApiClient.get_session = _yk_session_with_timeout
 YK_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="yookassa")
 
 async def yk_thread(fn, *args):
-    return await asyncio.get_running_loop().run_in_executor(YK_POOL, functools.partial(fn, *args))
+    try:
+        return await asyncio.get_running_loop().run_in_executor(YK_POOL, functools.partial(fn, *args))
+    except AttributeError as e:
+        # sdk читает response.status_code даже при сетевом сбое, когда http-ответа нет.
+        original = e.__context__
+        if isinstance(original, requests.RequestException) and original.response is None:
+            raise original from None
+        raise
 
 def _net_retry_safe(api_method: str, err_text: str) -> bool:
     """можно ли повторить запрос после сетевой ошибки, не рискуя дублем. «не удалось соединиться» — запрос до telegram не доходил, повтор безопасен
@@ -518,6 +525,7 @@ class PromoCreate(StatesGroup):
     ptype = State()
     pval = State()
     puses = State()
+    deadline = State()
     code = State()
     add_uses_amount = State()
 
@@ -584,7 +592,7 @@ def init_db():
     except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE promocodes ADD COLUMN deleted_at INTEGER")
     except sqlite3.OperationalError: pass
-    for col in ("pb_id INTEGER", "expires_at INTEGER", "disc_hours INTEGER", "created_at INTEGER"):   # промокоды партнерских ботов (07.11.2026)
+    for col in ("pb_id INTEGER", "expires_at INTEGER", "disc_hours INTEGER", "created_at INTEGER", "deactivated_at INTEGER"):
         try: cursor.execute(f"ALTER TABLE promocodes ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
     
@@ -664,9 +672,6 @@ def init_db():
 
     for col in ("streak_count INTEGER DEFAULT 0", "streak_last TEXT", "bonus_spins INTEGER DEFAULT 0", "discount_expires INTEGER"):
         try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col}")
-        except sqlite3.OperationalError: pass
-    for col in ("used_at INTEGER", "is_new INTEGER DEFAULT 0"):
-        try: cursor.execute(f"ALTER TABLE promo_uses ADD COLUMN {col}")
         except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE transactions ADD COLUMN tx_hash TEXT")
     except sqlite3.OperationalError: pass
@@ -763,6 +768,9 @@ def init_db():
     try: cursor.execute("ALTER TABLE live_home ADD COLUMN expires INTEGER")
     except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS promo_uses (code TEXT, user_id INTEGER, PRIMARY KEY (code, user_id))")
+    for col in ("used_at INTEGER", "is_new INTEGER DEFAULT 0"):
+        try: cursor.execute(f"ALTER TABLE promo_uses ADD COLUMN {col}")
+        except sqlite3.OperationalError: pass
     try: cursor.execute("ALTER TABLE orders ADD COLUMN reminded INTEGER DEFAULT 0")
     except sqlite3.OperationalError: pass
     cursor.execute("""
@@ -1618,7 +1626,7 @@ STATE_PERMS = {
     "new_price": "settings", "new_markup": "settings", "comp_price": "settings", "cfg_value": "settings", "cfg_hours": "settings", "cfg_roul_chance": "settings", "cfg_roul_add": "settings",
     "broadcast_msg": "marketing", "bc_filter": "marketing", "bc_btn_choice": "marketing", "bc_custom_text": "marketing", "bc_custom_url": "marketing", "bc_btn_style": "marketing", "bc_confirm": "marketing",
     "flash_title": "marketing", "flash_pct": "marketing", "flash_hours": "marketing",
-    "ptype": "marketing", "pval": "marketing", "puses": "marketing", "code": "marketing", "add_uses_amount": "marketing",
+    "ptype": "marketing", "pval": "marketing", "puses": "marketing", "deadline": "marketing", "code": "marketing", "add_uses_amount": "marketing",
 }
 # кнопки, меняющие данные: попадают в журнал (навигация по экранам — нет)
 CB_AUDIT = [
@@ -1628,7 +1636,9 @@ CB_AUDIT = [
     (r"^rh_ok_(\d+)$", "начислен придержанный бонус #{1}"), (r"^rh_no_(\d+)$", "отклонён придержанный бонус #{1}"),
     (r"^ucard_block_(\d+)$", "блокировка клиента {1}"), (r"^ucard_unwarn_(\d+)$", "снятие предупреждения #{1}"), (r"^ucard_unblock_(\d+)$", "разблокировка клиента {1}"), (r"^ucard_delyes_(\d+)$", "удаление аккаунта {1}"),
     (r"^ucard_setrole_(\d+)_(\w+)$", "роль клиента {1}: {2}"),
-    (r"^promo_del_(.+)$", "удаление промокода {1}"), (r"^promo_adduse_(.+)$", "добавление активаций промокода {1}"),
+    (r"^promo_del_(.+)$", "удаление промокода {1}"),
+    (r"^promo_off_(.+)$", "деактивация промокода {1}"), (r"^promo_on_(.+)$", "включение промокода {1}"),
+    (r"^promo_adduse_(.+)$", "добавление активаций промокода {1}"),
     (r"^fl_end_(\d+)$", "завершение акции #{1}"), (r"^fl_go_(\d)$", "запуск акции"), (r"^bc_confirm_send$", "запуск рассылки"),
     (r"^cfg_hours_reset$", "сброс расписания наценки по часам"), (r"^cfg_rl_reset$", "сброс шансов рулетки"), (r"^admin_funnel_nudge_", "переключение авто-напоминаний"),
 ]
@@ -4115,6 +4125,8 @@ async def issue_stars_via_fragment(username: str, amount: int, ctx: dict | None 
             await pause_fragment(kind, str(e))
         return False
 
+PROMO_CODE_RE = re.compile(r"[a-z0-9_-]{2,40}")
+
 def promo_resolve(code: str):
     """ключ промокода в таблице: в партнерском боте сначала его собственный код, потом коды grace; в grace — только коды grace"""
     c = str(code or "").strip().lower()
@@ -4130,17 +4142,18 @@ async def apply_promo_code(user_id: int, tg_username: str | None, code: str, is_
     (успех, текст для человека). правила те же: один раз на человека, личный промокод «другу» — не себе и только новичкам.
     коды партнерского бота (pb_id) работают только в нем; его скидку и «+₽ на баланс» оплачивает партнер из своей доли"""
     promo_code = str(code or "").strip().lower()
-    if not re.fullmatch(r"[a-z0-9_\-]{2,40}", promo_code):
+    if not PROMO_CODE_RE.fullmatch(promo_code):
         return False, "неверный или уже истекший промокод."
     shown = promo_code
     pb = CUR_PB.get()
     promo_code = promo_resolve(promo_code)
-    row = db_query("SELECT type, value, uses_left, owner_id, COALESCE(new_only, 0), pb_id, expires_at, disc_hours FROM promocodes WHERE code = ? AND deleted_at IS NULL",
+    row = db_query("SELECT type, value, uses_left, owner_id, COALESCE(new_only, 0), pb_id, expires_at, disc_hours FROM promocodes "
+                   "WHERE code = ? AND deleted_at IS NULL AND deactivated_at IS NULL",
                    (promo_code,), fetchone=True)
     if row and row[5] and row[5] != pb:
         row = None   # код партнерского бота — только в его боте
     me_row = get_user(user_id)
-    if not row or row[2] <= 0 or (row[6] and row[6] < time.time()):
+    if not row or row[2] <= 0 or (row[6] and row[6] <= time.time()):
         return False, "неверный или уже истекший промокод."
     promo = row[:3]
     friend = (row[3], row[4])
@@ -4657,13 +4670,14 @@ async def auto_payment_watcher_scheduler():
     warn = {"ts": 0.0, "n": 0}
 
     async def check(o):
-        req = None
         try:
-            async with sem:
-                # жесткий предел на один запрос: зависшая проверка одного счета не должна задерживать остальные.
-                # сам запрос в потоке не отменить — счет остается «в полете», пока он не кончится, и второй запрос по нему не идет
-                req = asyncio.ensure_future(check_yookassa_payment(o[1]))
-                payment = await asyncio.wait_for(asyncio.shield(req), WATCH_CHECK_TIMEOUT)
+            try:
+                async with sem:
+                    req = asyncio.create_task(check_yookassa_payment(o[1]))
+                    payment = await asyncio.wait_for(asyncio.shield(req), WATCH_CHECK_TIMEOUT)
+            except asyncio.TimeoutError:
+                # освобождаем место для других счетов, но используем поздний ответ по этому счету
+                payment = await req
             if payment.status == "succeeded":
                 cap = getattr(payment, "captured_at", None)
                 logging.info(f"⏱ заказ #{o[0]}: оплата обнаружена (captured_at={cap})")
@@ -4674,14 +4688,7 @@ async def auto_payment_watcher_scheduler():
                 logging.warning(f"опрос оплат: {warn['n']} сбоев за минуту, последний по заказу #{o[0]}: {type(e).__name__} {str(e)[:120]}")
                 warn.update(ts=time.time(), n=0)
         finally:
-            if req is None or req.done():
-                flying.discard(o[1])
-            else:   # не дождались — запрос еще идет (кончится сам по таймауту YOO_HTTP_TIMEOUT)
-                def _late(f, pid=o[1]):
-                    flying.discard(pid)
-                    if not f.cancelled():
-                        f.exception()   # итог уже не нужен; забираем ошибку, иначе asyncio пишет «Task exception was never retrieved»
-                req.add_done_callback(_late)
+            flying.discard(o[1])
 
     while True:
         cycle += 1
@@ -12113,22 +12120,37 @@ async def admin_reset_roulette_process(message: types.Message, state: FSMContext
 
 # --- УПРАВЛЕНИЕ ПРОМОКОДАМИ ---
 
+def promo_status(uses_left: int, expires_at: int | None, deactivated_at: int | None) -> str:
+    if deactivated_at is not None:
+        return "деактивирован"
+    if expires_at and expires_at <= time.time():
+        return "срок истёк"
+    return "действует" if uses_left > 0 else "активации закончились"
+
+
+def promo_deadline_text(expires_at: int | None) -> str:
+    if not expires_at:
+        return "без срока"
+    last_day = datetime.datetime.fromtimestamp(expires_at - 1, MSK)
+    return f"{last_day:%d.%m.%Y} включительно (мск)"
+
+
 @dp.callback_query(F.data == "admin_promos")
 async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id):
         return
     await state.clear()
     
-    promos = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL AND owner_id IS NULL", fetchall=True)   # личные коды «для друга» из рулетки в списке не показываем
+    promos = db_query("SELECT code, type, value, uses_left, expires_at, deactivated_at FROM promocodes "
+                      "WHERE deleted_at IS NULL AND owner_id IS NULL AND pb_id IS NULL", fetchall=True)
     kb_buttons = [[InlineKeyboardButton(text="создать промокод", callback_data="promo_add", icon_custom_emoji_id="5323449209901326661"),
                    InlineKeyboardButton(text="статистика", callback_data="admin_promo_stats", icon_custom_emoji_id="5321210703011422112")]]
     
     row = []
-    for p in promos:
-        code, ptype, val, uses_left, used_count = p
-        val_str = f"{int(val)}" if val.is_integer() else f"{val}"
+    for code, ptype, val, uses_left, expires_at, deactivated_at in promos:
         type_icon = "₽" if ptype == 'balance' else ("%" if ptype == 'discount' else "⭐️")
-        btn_text = f"{code} ({val_str}{type_icon} | ост: {uses_left})"
+        status = promo_status(uses_left, expires_at, deactivated_at)
+        btn_text = f"{code} ({val:g}{type_icon} | ост: {uses_left})" if status == "действует" else f"{code} · {status}"
         row.append(InlineKeyboardButton(text=btn_text, callback_data=f"promo_info_{code}"))
         if len(row) == 2:
             kb_buttons.append(row)
@@ -12148,18 +12170,19 @@ async def admin_promos(callback: types.CallbackQuery, state: FSMContext):
 @dp.callback_query(F.data.startswith("promo_info_"))
 async def promo_info_view(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id): return
-    code = callback.data.replace("promo_info_", "")
+    await state.clear()
+    code = callback.data.removeprefix("promo_info_")
     await render_promo_details(callback, code)
 
 async def render_promo_details(event, code: str):
-    stats_block = ""
-    promo = db_query("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE code = ? AND deleted_at IS NULL", (code,), fetchone=True)
+    promo = db_query("SELECT code, type, value, uses_left, used_count, expires_at, deactivated_at FROM promocodes "
+                     "WHERE code = ? AND deleted_at IS NULL AND owner_id IS NULL AND pb_id IS NULL", (code,), fetchone=True)
     if not promo:
         if isinstance(event, types.CallbackQuery):
             return await event.answer("промокод не найден.", show_alert=True)
         return
         
-    code, ptype, val, uses_left, used_count = promo
+    code, ptype, val, uses_left, used_count, expires_at, deactivated_at = promo
     type_names = {'balance': 'рубли на баланс', 'discount': 'скидка (%)', 'stars': 'звезды'}
     link = f"https://t.me/{BOT_USERNAME}?start=promo_{code}"
     
@@ -12167,31 +12190,52 @@ async def render_promo_details(event, code: str):
         f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> <b>информация о промокоде:</b> <code>{html.escape(code)}</code>\n\n"
         f"<tg-emoji emoji-id='5323539670502518495'>✉</tg-emoji> <b>тип:</b> {type_names.get(ptype, ptype)}\n"
         f"<tg-emoji emoji-id='5323467815699655644'>💍</tg-emoji> <b>номинал:</b> {val}\n"
+        f"<b>статус:</b> {promo_status(uses_left, expires_at, deactivated_at)}\n"
+        f"<b>срок активации:</b> {promo_deadline_text(expires_at)}\n"
         f"<tg-emoji emoji-id='5323615283401763691'>🥳</tg-emoji> <b>использовано раз:</b> {used_count}\n"
         f"<tg-emoji emoji-id='5321210703011422112'>📉</tg-emoji> <b>осталось активаций:</b> {uses_left}\n\n"
         f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>ссылка для активации:</b>\n<code>{link}</code>\n\n"
         f"<b>окупаемость:</b>\n{await promo_stats_text(code)}"
     )
     
+    toggle = InlineKeyboardButton(text="включить промокод", callback_data=f"promo_on_{code}") if deactivated_at is not None else InlineKeyboardButton(
+        text="деактивировать промокод", callback_data=f"promo_off_{code}")
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [toggle],
         [InlineKeyboardButton(text="добавить активации", callback_data=f"promo_adduse_{code}", icon_custom_emoji_id="5323615283401763691")],
         [InlineKeyboardButton(text="удалить промокод", callback_data=f"promo_del_{code}", icon_custom_emoji_id="5323780888750763308")],
         [InlineKeyboardButton(text="назад к списку", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]
     ])
     await render_screen(event, text, kb)
 
+@dp.callback_query(F.data.startswith(("promo_off_", "promo_on_")))
+async def promo_set_active(callback: types.CallbackQuery, state: FSMContext):
+    if not is_staff(callback.from_user.id): return
+    _, action, code = callback.data.split("_", 2)
+    turn_on = action == "on"
+    now = int(time.time())
+    promo = db_query("UPDATE promocodes SET deactivated_at = ? WHERE code = ? AND deleted_at IS NULL "
+                     "AND owner_id IS NULL AND pb_id IS NULL AND (? = 0 OR expires_at IS NULL OR expires_at = 0 OR expires_at > ?) "
+                     "RETURNING code", (None if turn_on else now, code, int(turn_on), now), fetchone=True, commit=True)
+    if not promo:
+        return await callback.answer("промокод не найден или срок истёк.", show_alert=True)
+    await state.clear()
+    await callback.answer("промокод включён" if turn_on else "промокод деактивирован")
+    await render_promo_details(callback, code)
+
 @dp.callback_query(F.data.startswith("promo_del_"))
 async def promo_delete_handler(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id): return
-    code = callback.data.replace("promo_del_", "")
-    db_query("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL", (int(time.time()), code), commit=True)
+    code = callback.data.removeprefix("promo_del_")
+    db_query("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL AND owner_id IS NULL AND pb_id IS NULL",
+             (int(time.time()), code), commit=True)
     await callback.answer(f"промокод {code} успешно удален!", show_alert=True)
     await admin_promos(callback, state)
 
 @dp.callback_query(F.data.startswith("promo_adduse_"))
 async def promo_add_uses_start(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id): return
-    code = callback.data.replace("promo_adduse_", "")
+    code = callback.data.removeprefix("promo_adduse_")
     await state.update_data(edit_promo_code=code)
     
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"promo_info_{code}", icon_custom_emoji_id="5323458882167676451")]])
@@ -12204,13 +12248,14 @@ async def promo_add_uses_process(message: types.Message, state: FSMContext):
     data = await state.get_data()
     code = data.get('edit_promo_code')
     
-    try:
-        add_val = int(message.text.strip())
-    except ValueError:
+    raw = (message.text or "").strip()
+    add_val = parse_int(raw[1:] if raw.startswith(("-", "+")) else raw, 0, 999_999_999)
+    if add_val is None:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data=f"promo_info_{code}", icon_custom_emoji_id="5323458882167676451")]])
         return await render_screen(message, "пожалуйста, введите целое число:", kb)
-        
-    db_query("UPDATE promocodes SET uses_left = MAX(0, uses_left + ?) WHERE code = ? AND deleted_at IS NULL", (add_val, code), commit=True)
+
+    db_query("UPDATE promocodes SET uses_left = MAX(0, uses_left + ?) WHERE code = ? AND deleted_at IS NULL "
+             "AND owner_id IS NULL AND pb_id IS NULL", (-add_val if raw.startswith("-") else add_val, code), commit=True)
     await state.clear()
     await render_promo_details(message, code)
 
@@ -12218,6 +12263,7 @@ async def promo_add_uses_process(message: types.Message, state: FSMContext):
 async def promo_add_start(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id):
         return
+    await state.clear()
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="на баланс", callback_data="promo_type_balance", icon_custom_emoji_id="5323467815699655644")],
         [InlineKeyboardButton(text="на скидку (%)", callback_data="promo_type_discount", icon_custom_emoji_id="5323479888852727676")],
@@ -12228,7 +12274,10 @@ async def promo_add_start(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("promo_type_"))
 async def promo_type_selected(callback: types.CallbackQuery, state: FSMContext):
-    ptype = callback.data.split("_")[2]
+    if not is_staff(callback.from_user.id): return
+    ptype = callback.data.removeprefix("promo_type_")
+    if ptype not in {"balance", "discount", "stars"}:
+        return await callback.answer("неверный тип промокода", show_alert=True)
     await state.update_data(ptype=ptype)
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
     await render_screen(callback, "введите значение (сумму в руб, % скидки или кол-во звезд):", kb)
@@ -12238,8 +12287,8 @@ async def promo_type_selected(callback: types.CallbackQuery, state: FSMContext):
 async def promo_val_step(message: types.Message, state: FSMContext):
     await message.delete()
     try:
-        val = float(message.text.replace(',', '.'))
-        if val <= 0:
+        val = float((message.text or "").replace(',', '.'))
+        if not math.isfinite(val) or val <= 0:
             raise ValueError
             
         data = await state.get_data()
@@ -12247,9 +12296,9 @@ async def promo_val_step(message: types.Message, state: FSMContext):
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
             return await render_screen(message, "скидка не может быть больше 99%. введите другое число:", kb)
             
-        if data['ptype'] == 'stars' and val < 50:
+        if data['ptype'] == 'stars' and (val < 50 or not val.is_integer()):
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
-            return await render_screen(message, "минимум 50 звезд. введите другое число:", kb)
+            return await render_screen(message, "введите целое количество звезд от 50:", kb)
             
         await state.update_data(pval=val)
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
@@ -12262,27 +12311,54 @@ async def promo_val_step(message: types.Message, state: FSMContext):
 @dp.message(PromoCreate.puses)
 async def promo_uses_step(message: types.Message, state: FSMContext):
     await message.delete()
-    if not message.text.isdigit() or int(message.text) <= 0:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
-        return await render_screen(message, "введите целое число больше 0:", kb)
-        
-    await state.update_data(puses=int(message.text))
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
-    await render_screen(message, "введите текст промокода (на английском, без пробелов, например summer24):", kb)
+    uses = parse_int(message.text, 1, 999_999_999)
+    if uses is None:
+        return await render_screen(message, "введите целое число от 1 до 999999999:", PROMO_CANCEL_KB)
+    await state.update_data(puses=uses)
+    await state.set_state(PromoCreate.deadline)
+    await render_screen(message, PROMO_DEADLINE_PROMPT, PROMO_CANCEL_KB)
+
+
+PROMO_CANCEL_KB = InlineKeyboardMarkup(inline_keyboard=[[
+    InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")
+]])
+PROMO_DEADLINE_PROMPT = "введите последний день активации в формате дд.мм.гггг (до конца дня по мск) или «-» без срока."
+
+
+@dp.message(PromoCreate.deadline)
+async def promo_deadline_step(message: types.Message, state: FSMContext):
+    await message.delete()
+    raw = (message.text or "").strip()
+    expires_at = None
+    if raw != "-":
+        try:
+            if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", raw):
+                raise ValueError
+            day = datetime.datetime.strptime(raw, "%d.%m.%Y").replace(tzinfo=MSK)
+            expires_at = int((day + datetime.timedelta(days=1)).timestamp())
+        except (ValueError, OverflowError):
+            return await render_screen(message, f"неверная дата. {PROMO_DEADLINE_PROMPT}", PROMO_CANCEL_KB)
+        if expires_at <= time.time():
+            return await render_screen(message, "эта дата уже прошла. введите сегодняшнюю дату по мск или позже.", PROMO_CANCEL_KB)
+    await state.update_data(expires_at=expires_at)
     await state.set_state(PromoCreate.code)
+    await render_screen(message, "введите промокод: от 2 до 40 символов, латиница, цифры, дефис или подчёркивание.", PROMO_CANCEL_KB)
 
 @dp.message(PromoCreate.code)
 async def promo_code_step(message: types.Message, state: FSMContext):
     await message.delete()
-    code = message.text.strip().lower()
-    if " " in code or not code:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="отмена", callback_data="admin_promos", icon_custom_emoji_id="5323458882167676451")]])
-        return await render_screen(message, "код не должен содержать пробелы! введите еще раз:", kb)
+    code = (message.text or "").strip().lower()
+    if not PROMO_CODE_RE.fullmatch(code):
+        return await render_screen(message, "код должен содержать от 2 до 40 символов: латиница, цифры, дефис или подчёркивание.", PROMO_CANCEL_KB)
     
     data = await state.get_data()
+    expires_at = data.get('expires_at')
+    if expires_at and expires_at <= time.time():
+        await state.set_state(PromoCreate.deadline)
+        return await render_screen(message, f"выбранная дата уже прошла. {PROMO_DEADLINE_PROMPT}", PROMO_CANCEL_KB)
     try:
-        db_query("INSERT INTO promocodes (code, type, value, uses_left, used_count) VALUES (?, ?, ?, ?, 0)",
-                 (code, data['ptype'], data['pval'], data['puses']), commit=True)
+        db_query("INSERT INTO promocodes (code, type, value, uses_left, used_count, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                 (code, data['ptype'], data['pval'], data['puses'], expires_at, int(time.time())), commit=True)
                  
         link = f"https://t.me/{BOT_USERNAME}?start=promo_{code}"
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -12296,7 +12372,8 @@ async def promo_code_step(message: types.Message, state: FSMContext):
             f"код: <b>{html.escape(code)}</b>\n"
             f"тип: {type_names[data['ptype']]}\n"
             f"значение: {data['pval']}\n"
-            f"активаций: {data['puses']}\n\n"
+            f"активаций: {data['puses']}\n"
+            f"срок активации: {promo_deadline_text(expires_at)}\n\n"
             f"<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> ссылка для отправки пользователям:\n<code>{link}</code>"
         )
         await render_screen(message, text, kb)

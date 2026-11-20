@@ -241,7 +241,7 @@ def sample(h, ctx):
     if h["prefix"]:
         p = re.findall(r'"([^"]+)"', h["prefix"])[0]
         tail = {"amount_": "100", "recipient_": "self", "pay_yoo_": "sbp", "pprem_": "sbp", "my_orders_": "0", "admin_orders_": "0", "admin_roulette_history_": "0",
-                "promo_info_": ctx["promo"], "promo_del_": ctx["promo"], "promo_adduse_": ctx["promo"], "promo_type_": "discount", "comp_set_": "0", "admin_wl_ok:": "nonce"}.get(p)
+                "promo_info_": ctx["promo"], "promo_del_": ctx["promo"], "promo_off_": ctx["promo"], "promo_adduse_": ctx["promo"], "promo_type_": "discount", "comp_set_": "0", "admin_wl_ok:": "nonce"}.get(p)
         return None if tail is None else p + tail
     s = rx.strip("^$")
     num = (str(ctx["problem"]()) if fn.startswith("pb_") else str(ctx["hold"]) if fn == "ref_hold_action" else str(ctx["tx"]) if fn.startswith("review") else
@@ -671,7 +671,7 @@ async def main():
         "админ: счет на пополнение бота": [("c", "admin_fund_bot_start", None, ADMIN), ("m", "admin_fund_bot_target", str(USER), ADMIN), ("m", "admin_fund_bot_amount", "50", ADMIN)],
         "админ: базовая наценка": [("c", "admin_change_markup_start", None, ADMIN), ("m", "admin_change_markup_process", str(bot.get_base_markup()), ADMIN)],
         "админ: сброс рулетки": [("c", "admin_reset_roulette_start", None, ADMIN), ("m", "admin_reset_roulette_process", str(USER), ADMIN)],
-        "админ: новый промокод": [("c", "promo_add_start", None, ADMIN), ("c", "promo_type_selected", "promo_type_discount", ADMIN), ("m", "promo_val_step", "5", ADMIN), ("m", "promo_uses_step", "3", ADMIN), ("m", "promo_code_step", "smokenew", ADMIN)],
+        "админ: новый промокод": [("c", "promo_add_start", None, ADMIN), ("c", "promo_type_selected", "promo_type_discount", ADMIN), ("m", "promo_val_step", "5", ADMIN), ("m", "promo_uses_step", "3", ADMIN), ("m", "promo_deadline_step", bot.streak_today().strftime("%d.%m.%Y"), ADMIN), ("m", "promo_code_step", "smokenew", ADMIN)],
         "админ: добавить активации": [("c", "promo_add_uses_start", "promo_adduse_smoketest", ADMIN), ("m", "promo_add_uses_process", "2", ADMIN)],
         "админ: рассылка (до подтверждения)": [("c", "admin_broadcast_start", None, ADMIN), ("m", "admin_broadcast_msg_received", "тест рассылки", ADMIN)],
         "админ: поиск пользователя": [("c", "admin_user_search_start", None, ADMIN), ("m", "admin_user_search", "smoke", ADMIN)],
@@ -691,6 +691,22 @@ async def main():
         await check(title, flow())
     assert bot.block_reason(990021) is not None, "блокировка с причиной не сработала"
     assert q("SELECT 1 FROM promocodes WHERE code = 'smokenew'"), "промокод из диалога не создан"
+    async def promo_lifecycle():
+        tomorrow = bot.streak_today() + datetime.timedelta(days=1)
+        deadline = int(datetime.datetime.combine(tomorrow, datetime.time(), bot.MSK).timestamp())
+        assert q("SELECT expires_at FROM promocodes WHERE code = 'smokenew'") == [(deadline,)]
+        st = State()
+        await bot.promo_set_active(cb("promo_off_smokenew", ADMIN), st)
+        assert not (await bot.apply_promo_code(USER, "smoke_user", "smokenew"))[0]
+        assert "неверный" in jtext(await W.promo_apply(Req(USER, body={"code": "smokenew"})))["error"]
+        assert q("SELECT uses_left, used_count FROM promocodes WHERE code = 'smokenew'") == [(3, 0)]
+        await bot.promo_set_active(cb("promo_on_smokenew", ADMIN), st)
+        assert (await bot.apply_promo_code(USER, "smoke_user", "smokenew"))[0]
+        assert q("SELECT uses_left, used_count FROM promocodes WHERE code = 'smokenew'") == [(2, 1)]
+        bot.db_query("UPDATE promocodes SET expires_at = ? WHERE code = 'smokenew'", (int(time.time()),), commit=True)
+        assert "истекший" in (await bot.apply_promo_code(USER, "smoke_user", "smokenew"))[1]
+        bot.db_query("UPDATE users SET discount = 0, discount_src = NULL WHERE user_id = ?", (USER,), commit=True)
+    await check("промокод: срок по мск, деактивация, включение и истечение", promo_lifecycle())
 
     section("api: запросы на изменение")
     pend = q("SELECT id FROM orders WHERE status = 'pending' AND user_id = ? ORDER BY id DESC LIMIT 1", (FRIEND,))

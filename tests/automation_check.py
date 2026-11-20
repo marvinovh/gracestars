@@ -331,9 +331,19 @@ async def main():
     check("таймаут sdk юkassa 8 с вместо 1800", _YC.timeout == 8 and _YC.max_attempts == 2, f"{_YC.timeout} / {_YC.max_attempts}")
     _s = B.yookassa.client.ApiClient.get_session(B.SimpleNamespace(max_attempts=2, timeout=8))
     check("у запроса sdk юkassa настоящий таймаут (sdk сам его не передает — 12.11.2026 запросы висели ~15 мин)", getattr(_s.request, "keywords", {}).get("timeout") == B.YOO_HTTP_TIMEOUT, str(getattr(_s.request, "keywords", None)))
+    _s.close()
+    from unittest.mock import patch
+    net_timeout = B.requests.ReadTimeout("таймаут ответа юkassa")
+    try:
+        with patch.object(B.yookassa.client.ApiClient, "execute", side_effect=net_timeout):
+            await B.yk_thread(B.Payment.find_one, B.PROBE_PAYMENT_ID)
+    except Exception as e:
+        check("опрос оплат получает исходную сетевую ошибку sdk", e is net_timeout, str(e))
+    else:
+        check("опрос оплат получает исходную сетевую ошибку sdk", False)
     B.db_query("UPDATE orders SET status = 'canceled_test' WHERE status = 'pending'", commit=True)
     nowi = int(time.time())
-    for pid in ("hang-1", "paid-1", "err-1"):
+    for pid in ("hang-1", "paid-1", "err-1", "slow-paid-1"):
         B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES (?, ?, 70, 50, '@x', 'stars', 'pending', ?, 0, ?, 0)", (pid, USER, nowi, USER), commit=True)
     B.db_query("INSERT INTO orders (payment_id, user_id, amount_rub, stars, recipient, pay_type, status, created_at, unpaid_logged, chat_id, msg_id) VALUES ('late-1', ?, 70, 50, '@x', 'stars', 'pending', ?, 0, ?, 0)", (USER, int(time.time()) - 24 * 60, USER), commit=True)   # оплатят через 24 мин после счета (заказ #348)
     calls, done_orders = collections.Counter() if False else {}, []
@@ -341,6 +351,7 @@ async def main():
     async def _chk(pid):
         calls[pid] = calls.get(pid, 0) + 1
         if pid == "hang-1": await asyncio.sleep(3600)
+        if pid == "slow-paid-1": await asyncio.sleep(2.5)
         if pid == "err-1": raise RuntimeError("dns timeout")
         return _P()
     async def _proc(o, paid_ts=None): done_orders.append(o[1]); B.db_query("UPDATE orders SET status = 'paid' WHERE payment_id = ?", (o[1],), commit=True)
@@ -352,6 +363,7 @@ async def main():
     check("оплаченный счет подхвачен за секунду, хотя соседний запрос висит", done_orders == ["paid-1"], str(done_orders))
     await asyncio.sleep(4.5)
     check("зависший запрос не ждем дольше предела, но и не дублируем, пока он висит (иначе потоки копятся); сбойный — повторяется", calls.get("hang-1", 0) == 1 and calls.get("err-1", 0) >= 3 and calls.get("paid-1") == 1, str(calls))
+    check("поздний ответ об оплате используется без повторной проверки", calls.get("slow-paid-1") == 1 and done_orders.count("slow-paid-1") == 1, str(done_orders))
     await asyncio.sleep(12)
     check("счет старше 15 минут (оплата через 24 мин, заказ #348) подхватывается без рестарта бота", "late-1" in done_orders, str(done_orders))
     check("сбои опроса пишутся в лог (раньше молчали)", "опрос оплат" in buf.getvalue(), buf.getvalue()[:120])
