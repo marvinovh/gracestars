@@ -708,6 +708,29 @@ async def main():
         bot.db_query("UPDATE users SET discount = 0, discount_src = NULL WHERE user_id = ?", (USER,), commit=True)
     await check("промокод: срок по мск, деактивация, включение и истечение", promo_lifecycle())
 
+    async def desktop_promo():
+        day = bot.streak_today().strftime("%d.%m.%Y")
+        code = "smoke-desk"
+        data = {"code": code, "type": "discount", "value": 5, "uses": 3}
+        assert (await W.admin_promo_create(Req(ADMIN, body={**data, "deadline": "31.02.2099"}))).status == 400
+        assert jtext(await W.admin_promo_create(Req(ADMIN, body={**data, "deadline": day})))["link"].endswith(code)
+        match = {"code": code}
+        bot.db_query("INSERT INTO web_sessions (token, user_id, created_at, expires_at) VALUES ('smoke-desk', ?, ?, ?)",
+                     (ADMIN, int(time.time()), int(time.time()) + 60), commit=True)
+        async def change(active):
+            request = Req(ADMIN, match=match, body={"active": active})
+            request.method = "POST"
+            request.headers["X-Session"] = "smoke-desk"
+            return await W.need_admin(W.admin_promo_active, "marketing")(request)
+        assert (await change(False)).status == 200
+        info = jtext(await W.admin_promo_info(Req(ADMIN, match=match)))
+        assert info["deactivated"] and info["deadline"].startswith(day) and info["left"] == 3, info
+        assert "неверный" in jtext(await W.promo_apply(Req(FRIEND, body={"code": code})))["error"]
+        assert (await change(True)).status == 200
+        bot.db_query("UPDATE promocodes SET expires_at = ? WHERE code = ?", (int(time.time()), code), commit=True)
+        assert (await change(True)).status == 409
+    await check("десктоп-админка: создание промокода со сроком, управление статусом", desktop_promo())
+
     section("api: запросы на изменение")
     pend = q("SELECT id FROM orders WHERE status = 'pending' AND user_id = ? ORDER BY id DESC LIMIT 1", (FRIEND,))
     POSTS = [

@@ -12,6 +12,7 @@ import hmac
 import html
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -2857,7 +2858,11 @@ def _seg_counts():
     return {k: len(B.get_filtered_users_for_broadcast(k)) for k in ("all", "0", "1", "2plus")}
 
 async def admin_marketing(request):
-    promos = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4]} for r in qa("SELECT code, type, value, uses_left, used_count FROM promocodes WHERE deleted_at IS NULL AND owner_id IS NULL ORDER BY rowid DESC")]
+    promos = [{"code": code, "type": ptype, "value": value, "left": left, "used": used,
+               "expires_at": expires_at, "deactivated": deactivated_at is not None, "status": B.promo_status(left, expires_at, deactivated_at)}
+              for code, ptype, value, left, used, expires_at, deactivated_at in qa(
+                  "SELECT code, type, value, uses_left, used_count, expires_at, deactivated_at FROM promocodes "
+                  "WHERE deleted_at IS NULL AND owner_id IS NULL AND pb_id IS NULL ORDER BY rowid DESC")]
     promos_deleted = [{"code": r[0], "type": r[1], "value": r[2], "left": r[3], "used": r[4], "deleted_at": r[5]} for r in qa("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE deleted_at IS NOT NULL AND owner_id IS NULL ORDER BY deleted_at DESC")]
     now = int(time.time())
     flashes = []
@@ -2879,29 +2884,47 @@ async def admin_promo_create(request):
         uses = int(str(d.get("uses", "")))
     except ValueError:
         return err("проверьте значения")
-    code = re.sub(r"\s", "", str(d.get("code", ""))).lower()
-    if not code or not re.fullmatch(r"[a-z0-9_]{2,32}", code):
-        return err("код: латиница и цифры, без пробелов")
-    if uses <= 0 or val <= 0 or (ptype == "stars" and val < 50) or (ptype == "discount" and val > 90):
+    code = str(d.get("code", "")).strip().lower()
+    if not B.PROMO_CODE_RE.fullmatch(code):
+        return err("код должен содержать от 2 до 40 символов: латиница, цифры, дефис или подчёркивание")
+    if not (1 <= uses <= 999_999_999) or not math.isfinite(val) or val <= 0 or (ptype == "stars" and (val < 50 or not val.is_integer())) or (ptype == "discount" and val > 90):
         return err("проверьте значение и число активаций")
+    try:
+        expires_at = B.parse_promo_deadline(str(d.get("deadline") or ""))
+    except ValueError as e:
+        return err(str(e))
     existing = q1("SELECT deleted_at FROM promocodes WHERE code = ?", (code,))
     if existing:
         return err("код занят удалённым промокодом (статистика сохранена), придумайте другой" if existing[0] else "такой промокод уже есть")
-    qc("INSERT INTO promocodes (code, type, value, uses_left, used_count) VALUES (?, ?, ?, ?, 0)", (code, ptype, val, uses))
+    qc("INSERT INTO promocodes (code, type, value, uses_left, used_count, expires_at, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+       (code, ptype, val, uses, expires_at, int(time.time())))
     await B.log_to_group(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> админ {uid_of(request)} создал промокод {html.escape(code)} ({ptype} {val:g}, активаций {uses}) (мини-апп)", B.TOPIC_PROMO)
     return ok(link=f"https://t.me/{B.BOT_USERNAME}?start=promo_{code}")
 
 async def admin_promo_info(request):
     code = request.match_info["code"]
-    p = q1("SELECT code, type, value, uses_left, used_count, deleted_at FROM promocodes WHERE code = ?", (code,))
+    p = q1("SELECT type, value, uses_left, used_count, deleted_at, expires_at, deactivated_at FROM promocodes "
+           "WHERE code = ? AND owner_id IS NULL AND pb_id IS NULL", (code,))
     if not p:
         return err("промокод не найден", 404)
-    return ok(code=p[0], type=p[1], value=p[2], left=p[3], used=p[4], deleted=bool(p[5]), deleted_at=p[5],
-              stats=await B.promo_stats(p[0]))
+    ptype, value, left, used, deleted_at, expires_at, deactivated_at = p
+    return ok(code=code, type=ptype, value=value, left=left, used=used, deleted=bool(deleted_at), deleted_at=deleted_at,
+              expires_at=expires_at, deadline=B.promo_deadline_text(expires_at), deactivated=deactivated_at is not None,
+              status=B.promo_status(left, expires_at, deactivated_at), stats=await B.promo_stats(code))
+
+async def admin_promo_active(request):
+    code = request.match_info["code"]
+    data = await body(request)
+    active = data.get("active") if isinstance(data, dict) else None
+    if not isinstance(active, bool):
+        return err("укажите, включить или деактивировать промокод")
+    if not B.set_admin_promo_active(code, active):
+        return err("промокод не найден или срок истёк", 409)
+    return ok()
 
 async def admin_promo_delete(request):
     code = request.match_info["code"]
-    if not q1("SELECT 1 FROM promocodes WHERE code = ? AND deleted_at IS NULL", (code,)):
+    if not q1("SELECT 1 FROM promocodes WHERE code = ? AND deleted_at IS NULL AND owner_id IS NULL AND pb_id IS NULL", (code,)):
         return err("промокод не найден или уже удалён", 404)
     qc("UPDATE promocodes SET deleted_at = ? WHERE code = ? AND deleted_at IS NULL", (int(time.time()), code))
     await B.log_to_group(f"<tg-emoji emoji-id='5323439980016610880'>🏆</tg-emoji> админ {uid_of(request)} удалил промокод {html.escape(code)} (мини-апп)", B.TOPIC_PROMO)
@@ -3536,6 +3559,7 @@ def make_app() -> web.Application:
     r.add_get("/api/admin/marketing", A(admin_marketing, "marketing"))
     r.add_post("/api/admin/promo", A(admin_promo_create, "marketing", "создан промокод"))
     r.add_get("/api/admin/promo/{code}", A(admin_promo_info, "marketing"))
+    r.add_post("/api/admin/promo/{code}/active", A(admin_promo_active, "marketing", lambda r, d: f"изменён статус промокода {r.match_info['code']}"))
     r.add_post("/api/admin/promo/{code}/delete", A(admin_promo_delete, "marketing", lambda r, d: f"удалён промокод {r.match_info['code']}"))
     r.add_post("/api/admin/flash", A(admin_flash_create, "marketing", "создана акция"))
     r.add_post("/api/admin/flash/{sid:\\d+}/stop", A(admin_flash_stop, "marketing", lambda r, d: f"завершена акция #{r.match_info['sid']}"))

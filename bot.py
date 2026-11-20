@@ -30,7 +30,7 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, FSInputFile, LabeledPrice, PreCheckoutQuery, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.client.session.aiohttp import AiohttpSession
 from yookassa import Configuration, Payment
 from yookassa.domain.exceptions import NotFoundError
@@ -140,7 +140,34 @@ class RetrySession(AiohttpSession):
     """лимит telegram (429 «retry after N») — это отказ без выполнения запроса, поэтому его безопасно повторить после паузы.
     без этого при наплыве клиентов ответы бота молча терялись бы: aiogram сам 429 не повторяет.
     так же повторяем короткие сбои сети до telegram (сброс соединения, таймаут) — до 3 попыток, если повтор безопасен (_net_retry_safe)"""
+    _poll_since = 0.0
+    _poll_failures = 0
+
+    async def _get_updates(self, bot, method):
+        started = time.time()
+        try:
+            # aiogram сам повторяет polling с backoff; даем запас сверх времени long polling.
+            updates = await super().make_request(bot, method, timeout=(method.timeout or 0) + 10)
+        except (TelegramNetworkError, TelegramServerError):
+            if not self._poll_failures:
+                self._poll_since = started
+            self._poll_failures += 1
+            raise
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+            raise
+        if self._poll_failures:
+            since, failures = self._poll_since, self._poll_failures
+            self._poll_since, self._poll_failures = 0.0, 0
+            now = time.time()
+            if now - since >= POLL_DOWN_REPORT:
+                asyncio.create_task(_poll_down_note(since, now, failures))
+        return updates
+
     async def make_request(self, bot, method, timeout=None):
+        name = getattr(method, "__api_method__", type(method).__name__)
+        if name == "getUpdates":
+            return await self._get_updates(bot, method)
         for attempt in range(3):
             try:
                 return await super().make_request(bot, method, timeout)
@@ -150,7 +177,6 @@ class RetrySession(AiohttpSession):
                 logging.warning(f"telegram 429 на {type(method).__name__}: ждем {e.retry_after} с и повторяем")
                 await asyncio.sleep(e.retry_after + 0.3)
             except TelegramNetworkError as e:
-                name = getattr(method, "__api_method__", type(method).__name__)
                 if attempt == 2 or not _net_retry_safe(name, str(e)):
                     raise
                 logging.info(f"сеть до telegram на {name}: {e} — повтор {attempt + 1}")
@@ -2474,13 +2500,12 @@ _http_session: aiohttp.ClientSession | None = None
 _net_log_ts: dict = {}
 
 def _log_net_error(method: str, msg: str):
-    """сетевой сбой после всех повторов: в журнал ошибок — не чаще раза в минуту на метод (при длинном сбое их были бы сотни)"""
+    """пишем в журнал не чаще раза в минуту на метод; таблица цен обновится на следующем тике"""
     now = time.time()
     if now - _net_log_ts.get(method, 0) >= 60:
         _net_log_ts[method] = now
-        logging.error(f"tg_api {method} network error: {msg}")
-    else:
-        logging.info(f"tg_api {method} network error (повтор в журнале пропущен): {msg}")
+        log = logging.warning if method == "editMessageText" else logging.error
+        log(f"tg_api {method} network error: {msg}")
 
 async def tg_api(method: str, payload: dict, _retry: bool = False):
     """возвращает (result, error_description). error_description == None при успехе."""
@@ -2488,14 +2513,16 @@ async def tg_api(method: str, payload: dict, _retry: bool = False):
     if _http_session is None or _http_session.closed:
         _http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
     data = None
-    for attempt in range(3):
+    attempts = 1 if method == "editMessageText" else 3
+    request_opts = {"timeout": aiohttp.ClientTimeout(total=5)} if attempts == 1 else {}
+    for attempt in range(attempts):
         try:
-            async with _http_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload) as resp:
+            async with _http_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, **request_opts) as resp:
                 data = await resp.json()
             break
-        except Exception as e:
-            msg = f"{type(e).__name__}: {e}".rstrip(": ")   # у таймаута текст пустой — раньше в журнале была просто пустая строка
-            if attempt < 2 and _net_retry_safe(method, msg):
+        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as e:
+            msg = f"{type(e).__name__}: {e}".rstrip(": ").replace(BOT_TOKEN, "[скрыто]")
+            if attempt + 1 < attempts and _net_retry_safe(method, msg):
                 await asyncio.sleep(0.7 * (attempt + 1))
                 continue
             _log_net_error(method, msg)
@@ -2892,12 +2919,10 @@ async def _update_live_home(chat_id: int, st: dict, unit: float):
         "rich_message": home_rich_message(html_text),
         "reply_markup": kb_to_json(main_menu_kb(st["is_admin"], st["user_id"])),
     })
-    if not err:
+    if not err or "not modified" in err.lower():
         st["key"], st["edited_at"] = key, time.time()
         return
     low = err.lower()
-    if "not modified" in low:
-        return
     if "too many requests" in low or low.startswith("network:") or any(w in low for w in TG_TRANSIENT):
         return  # пропустим этот тик, в следующий раз повторим (сбой сети или telegram — не повод переставать обновлять меню человеку)
     # сообщение удалено / недоступно / бот заблокирован — перестаем его обновлять
@@ -3170,42 +3195,23 @@ class _ErrRing(logging.Handler):
     def emit(self, record):
         try:
             msg = record.getMessage()
-            if record.name == "aiogram.dispatcher" and "Failed to fetch updates" in msg:
-                return  # сбой telegram на getUpdates — aiogram повторяет сам; длинный перерыв сообщает _PollWatch
+            if record.name == "aiogram.dispatcher" and msg.startswith(
+                ("Failed to fetch updates - TelegramNetworkError:", "Failed to fetch updates - TelegramServerError:")
+            ):
+                return  # временный сбой связи с telegram; о восстановлении сообщает сессия polling
             ERR_RING.append((record.created, record.name, msg[:300]))
         except Exception:
             pass
 
-POLL_DOWN = {"since": 0.0, "n": 0}
 POLL_DOWN_REPORT = 60   # сообщать, если telegram не отдавал апдейты дольше минуты
 
-class _PollWatch(logging.Handler):
-    """следит за getUpdates: aiogram пишет «Failed to fetch updates» на каждую неудачу и «Connection established»
-    после восстановления. Отдельные 502 — шум (так 08.11.2026 пришёл алерт «много ошибок»), а перерыв дольше
-    минуты — повод знать, что клиенты ждали ответа"""
-    def emit(self, record):
-        try:
-            msg = record.getMessage()
-            if "Failed to fetch updates" in msg:
-                if not POLL_DOWN["since"]:
-                    POLL_DOWN["since"] = record.created
-                POLL_DOWN["n"] += 1
-            elif "Connection established" in msg and POLL_DOWN["since"]:
-                t0, n = POLL_DOWN["since"], POLL_DOWN["n"]
-                POLL_DOWN["since"], POLL_DOWN["n"] = 0.0, 0
-                if record.created - t0 >= POLL_DOWN_REPORT:
-                    asyncio.get_running_loop().create_task(_poll_down_note(t0, record.created, n, msg))
-        except Exception:
-            pass
-
-async def _poll_down_note(t0: float, t1: float, n: int, err: str):
+async def _poll_down_note(t0: float, t1: float, n: int):
     f = lambda t: datetime.datetime.fromtimestamp(t, MSK).strftime("%H:%M:%S")
     mins = (t1 - t0) / 60
     try:
         await log_to_group(
-            f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>telegram не отдавал боту сообщения {mins:.1f} мин</b>\n"
-            f"с {f(t0)} до {f(t1)} мск, неудачных запросов: {n}. сбой на стороне telegram, бот повторял сам; "
-            f"сообщения и нажатия клиентов за это время не потерялись — пришли с задержкой", TOPIC_MAIN)
+            f"<tg-emoji emoji-id='5321324858947184957'>❤️</tg-emoji> <b>бот восстановил получение обновлений Telegram</b>\n"
+            f"перерыв {mins:.1f} мин, с {f(t0)} до {f(t1)} мск. неудачных запросов: {n}.", TOPIC_MAIN)
     except Exception as e:
         logging.warning(f"poll_down_note: {e}")
 
@@ -12128,6 +12134,21 @@ def promo_status(uses_left: int, expires_at: int | None, deactivated_at: int | N
         return "срок истёк"
     return "действует" if uses_left > 0 else "активации закончились"
 
+def parse_promo_deadline(raw: str) -> int | None:
+    raw = raw.strip()
+    if raw in {"", "-"}:
+        return None
+    try:
+        if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", raw):
+            raise ValueError
+        day = datetime.datetime.strptime(raw, "%d.%m.%Y").replace(tzinfo=MSK)
+        expires_at = int((day + datetime.timedelta(days=1)).timestamp())
+    except (ValueError, OverflowError):
+        raise ValueError("неверная дата. используйте формат дд.мм.гггг.") from None
+    if expires_at <= time.time():
+        raise ValueError("эта дата уже прошла. введите сегодняшнюю дату по мск или позже.")
+    return expires_at
+
 
 def promo_deadline_text(expires_at: int | None) -> str:
     if not expires_at:
@@ -12209,16 +12230,18 @@ async def render_promo_details(event, code: str):
     ])
     await render_screen(event, text, kb)
 
+def set_admin_promo_active(code: str, turn_on: bool) -> bool:
+    now = int(time.time())
+    return bool(db_query("UPDATE promocodes SET deactivated_at = ? WHERE code = ? AND deleted_at IS NULL "
+                     "AND owner_id IS NULL AND pb_id IS NULL AND (? = 0 OR expires_at IS NULL OR expires_at = 0 OR expires_at > ?) "
+                     "RETURNING code", (None if turn_on else now, code, int(turn_on), now), fetchone=True, commit=True))
+
 @dp.callback_query(F.data.startswith(("promo_off_", "promo_on_")))
 async def promo_set_active(callback: types.CallbackQuery, state: FSMContext):
     if not is_staff(callback.from_user.id): return
     _, action, code = callback.data.split("_", 2)
     turn_on = action == "on"
-    now = int(time.time())
-    promo = db_query("UPDATE promocodes SET deactivated_at = ? WHERE code = ? AND deleted_at IS NULL "
-                     "AND owner_id IS NULL AND pb_id IS NULL AND (? = 0 OR expires_at IS NULL OR expires_at = 0 OR expires_at > ?) "
-                     "RETURNING code", (None if turn_on else now, code, int(turn_on), now), fetchone=True, commit=True)
-    if not promo:
+    if not set_admin_promo_active(code, turn_on):
         return await callback.answer("промокод не найден или срок истёк.", show_alert=True)
     await state.clear()
     await callback.answer("промокод включён" if turn_on else "промокод деактивирован")
@@ -12329,18 +12352,12 @@ PROMO_DEADLINE_PROMPT = "введите последний день актива
 @dp.message(PromoCreate.deadline)
 async def promo_deadline_step(message: types.Message, state: FSMContext):
     await message.delete()
-    raw = (message.text or "").strip()
-    expires_at = None
-    if raw != "-":
-        try:
-            if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", raw):
-                raise ValueError
-            day = datetime.datetime.strptime(raw, "%d.%m.%Y").replace(tzinfo=MSK)
-            expires_at = int((day + datetime.timedelta(days=1)).timestamp())
-        except (ValueError, OverflowError):
-            return await render_screen(message, f"неверная дата. {PROMO_DEADLINE_PROMPT}", PROMO_CANCEL_KB)
-        if expires_at <= time.time():
-            return await render_screen(message, "эта дата уже прошла. введите сегодняшнюю дату по мск или позже.", PROMO_CANCEL_KB)
+    if not (message.text or "").strip():
+        return await render_screen(message, PROMO_DEADLINE_PROMPT, PROMO_CANCEL_KB)
+    try:
+        expires_at = parse_promo_deadline(message.text)
+    except ValueError as e:
+        return await render_screen(message, str(e), PROMO_CANCEL_KB)
     await state.update_data(expires_at=expires_at)
     await state.set_state(PromoCreate.code)
     await render_screen(message, "введите промокод: от 2 до 40 символов, латиница, цифры, дефис или подчёркивание.", PROMO_CANCEL_KB)
@@ -13913,7 +13930,6 @@ async def main():
     init_db()
     logging.basicConfig(level=logging.INFO)
     logging.getLogger().addHandler(_ErrRing(level=logging.ERROR))
-    logging.getLogger("aiogram.dispatcher").addHandler(_PollWatch(level=logging.INFO))
     await bot.delete_webhook(drop_pending_updates=False)
     await get_home_photo_id()
     if fragment_pause_kind() == 'auth':

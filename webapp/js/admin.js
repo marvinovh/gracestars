@@ -776,15 +776,18 @@ const Mk = {
   async createPromo(scr) {
     const st = scr.state, pv = parseInt(String(st.pval).replace(/\D/g, ''), 10), uses = parseInt(String(st.puses).replace(/\D/g, ''), 10);
     const code = String(st.pcode).toUpperCase().replace(/\s/g, '');
+    if (st.pcreating) return;
     if (!code || isNaN(pv) || isNaN(uses)) return UI.toast('заполните сумму, активации и код', 'err');
+    scr.setState({ pcreating: true });
     try {
-      const r = await api('/admin/promo', { body: { type: st.ptype, value: pv, uses, code } });
+      const r = await api('/admin/promo', { body: { type: st.ptype, value: pv, uses, code, deadline: st.pdeadline || '' } });
       UI.toast('промокод создан');
       UI.copy(r.link, 'ссылка на промокод скопирована');
-      scr.setState({ sheet: null, pval: '', puses: '', pcode: '' });
+      scr.setState({ sheet: null, pval: '', puses: '', pcode: '', pdeadline: '' });
       scr.d = await api('/admin/marketing'); App.schedule();
       return true;
     } catch (e) { UI.err(e); }
+    finally { scr.setState({ pcreating: false }); }
   },
   async launch(scr, notify) {
     const st = scr.state;

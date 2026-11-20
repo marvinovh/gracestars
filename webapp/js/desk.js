@@ -289,31 +289,38 @@ class DeskClients extends Screen {
 }
 
 class DeskMarketing extends Screen {
-  constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy', psel: null, pstat: null }; }
+  constructor(p) { super(p); this.state = { ptype: 'discount', pval: '', puses: '', pcode: '', pdeadline: '', ftitle: '', fpct: 7, fdur: 24, fseg: 'all', seg: 'all', msg: '', btn: 'buy', psel: null, pstat: null }; }
   async load() {
     const [d] = await Promise.all([api('/admin/marketing'), loadSidebar()]); this.d = d;
     deskLive(this, async () => { const [d] = await Promise.all([api('/admin/marketing'), loadSidebar(true)]); this.d = d; });
   }
   async showPromo(code) {
+    const request = this.promoRequest = {};
     this.setState({ psel: code, pstat: null });
     try {
       const r = await api('/admin/promo/' + encodeURIComponent(code));
-      if (this.state.psel === code) this.setState({ pstat: r });
+      if (this.promoRequest === request && this.state.psel === code) this.setState({ pstat: r });
     } catch (e) {
-      if (this.state.psel === code) this.setState({ psel: null });
-      UI.err(e);
+      if (this.promoRequest === request && this.state.psel === code) {
+        this.setState({ psel: null });
+        UI.err(e);
+      }
     }
   }
-  async deletePromo(code) {
-    if (!(await UI.confirm('удалить промокод ' + code.toUpperCase() + '? код перестанет работать, статистика сохранится'))) return;
+  async changePromo(code, active = null) {
+    if (this.state.pbusy) return;
+    this.setState({ pbusy: true });
     try {
-      await api('/admin/promo/' + encodeURIComponent(code) + '/delete', { body: {} });
-      UI.toast('промокод удалён');
+      if (active === null && !(await UI.confirm('удалить промокод ' + code.toUpperCase() + '? код перестанет работать, статистика сохранится'))) return;
+      const path = '/admin/promo/' + encodeURIComponent(code);
+      await api(path + (active === null ? '/delete' : '/active'), { body: active === null ? {} : { active } });
+      UI.toast(active === null ? 'промокод удалён' : active ? 'промокод включён' : 'промокод деактивирован');
+      if (this.state.psel === code) await this.showPromo(code);
       const fresh = await api('/admin/marketing');
       this.d.promos = fresh.promos;
       this.d.promos_deleted = fresh.promos_deleted;
-      await this.showPromo(code);
     } catch (e) { UI.err(e); }
+    finally { this.setState({ pbusy: false }); }
   }
   saveOddsSoon() { clearTimeout(this.oddsT); this.oddsT = setTimeout(() => Mk.saveOdds(this, this.d.odds.map(o => o.chance)), 700); }
   renderVals() {
@@ -330,7 +337,7 @@ class DeskMarketing extends Screen {
     const total = d.odds.reduce((a, o) => a + o.chance, 0);
     const act = d.flashes.find(f => f.active), now = Date.now() / 1000;
     const ps = st.pstat, pst = ps ? ps.stats : null, sel = st.psel;
-    const pRow = p => ({ code: p.code.toUpperCase(), val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%', open() { self.showPromo(p.code); } });
+    const pRow = p => ({ code: p.code.toUpperCase(), status: p.status, val: promoVal(p), uses: p.used + ' / ' + (p.used + p.left), w: Math.round(p.used / Math.max(1, p.used + p.left) * 100) + '%', open() { self.showPromo(p.code); } });
     const money = v => F.money0(v) + ' ₽';
     const pStats = pst ? [
       { label: 'привели людей', value: F.int(pst.users), color: '#FFFFFF' },
@@ -348,13 +355,19 @@ class DeskMarketing extends Screen {
       promos: d.promos.map(pRow), promosDeleted: d.promos_deleted.map(pRow), hasDeleted: d.promos_deleted.length > 0,
       pShow: !!sel, pLoading: !!sel && !ps, pReady: !!ps, pCode: sel ? String(sel).toUpperCase() : '', pVal: ps ? promoVal(ps) : '',
       pClose() { self.setState({ psel: null, pstat: null }); }, pStats, pNote,
+      pOnKey(e) { if (e.key === 'Escape') self.setState({ psel: null, pstat: null }); },
       pCanDel: !!ps && !ps.deleted, pDeleted: !!ps && !!ps.deleted, pDelDate: ps && ps.deleted_at ? F.dm(ps.deleted_at) : '',
-      pDelete() { if (ps) self.deletePromo(ps.code); },
+      pStatus: ps && ps.status, pDeadline: ps && ps.deadline, pBusy: !!st.pbusy,
+      pCanToggle: !!ps && !ps.deleted && (!ps.deactivated || !ps.expires_at || ps.expires_at > now),
+      pToggleLabel: ps && ps.deactivated ? 'Включить промокод' : 'Деактивировать промокод',
+      pToggle() { if (ps) self.changePromo(ps.code, ps.deactivated); },
+      pDelete() { if (ps) self.changePromo(ps.code); },
       totalUses: F.int([...d.promos, ...d.promos_deleted].reduce((a, p) => a + p.used, 0)),
       ptypes: ['balance', 'discount', 'stars'].map(k => ({ label: PTD[k][0], bg: st.ptype === k ? GRAD : 'transparent', fg: st.ptype === k ? '#1A0E00' : '#C9C3CC', pick() { self.setState({ ptype: k }); } })),
       valLabel: PTD[st.ptype][1], valPh: PTD[st.ptype][2],
       pval: st.pval, onPval(e) { self.setState({ pval: e.target.value }); }, puses: st.puses, onPuses(e) { self.setState({ puses: e.target.value }); },
       pcode: st.pcode, onPcode(e) { self.setState({ pcode: e.target.value.replace(/\s/g, '') }); }, gen() { self.setState({ pcode: genCode() }); },
+      pdeadline: st.pdeadline, onPdeadline(e) { self.setState({ pdeadline: e.target.value }); }, pCreating: !!st.pcreating,
       valErr, canCreate: (code && !isNaN(pv) && !isNaN(uses) && !valErr) ? '1' : '0.45',
       preview: code ? code + (pvL ? ' · ' + pvL : '') + (isNaN(uses) ? '' : ' · ' + uses + ' акт.') : 'промокод', createPromo() { Mk.createPromo(self); },
       flashActive: !!act, noFlash: !act, fTitle: act ? act.title + ' −' + F.num(act.pct) + '%' : '',
