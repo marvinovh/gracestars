@@ -705,16 +705,6 @@ def init_db():
                    "action TEXT NOT NULL, target TEXT, details TEXT, src TEXT, result TEXT)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log (actor_id, ts)")
-    # индексы под выборки по пользователю/времени/статусу: без них при росте базы каждый запрос — полный перебор таблицы,
-    # а sqlite у бота синхронный и блокирует весь поток (замер: сводка админки на базе ×50 — 21 с)
-    for ddl in ("orders_user ON orders (user_id, created_at)", "orders_status ON orders (status, pay_type, created_at)", "orders_payment ON orders (payment_id)",
-                "orders_paid ON orders (paid_at)", "tx_user ON transactions (user_id, created_at)", "tx_created ON transactions (created_at)",
-                "users_referrer ON users (referrer_id)", "users_created ON users (created_at)", "star_costs_created ON star_costs (created_at)",
-                "refb_referrer ON referral_bonuses (referrer_id, created_at)", "refb_created ON referral_bonuses (created_at)", "roulette_user ON roulette_history (user_id, created_at)",
-                "reviews_user ON reviews (user_id)", "nudges_user ON funnel_nudges (user_id, ts)", "fa_ts ON fragment_attempts (ts)", "subchecks_user ON sub_checks (user_id)",
-                "pgifts_status ON pending_gifts (status)", "holds_status ON ref_holds (status, referrer_id)"):
-        try: cursor.execute("CREATE INDEX IF NOT EXISTS idx_" + ddl)
-        except Exception as e: logging.error(f"индекс {ddl}: {e}")
     cursor.execute("CREATE TABLE IF NOT EXISTS funnel_nudges (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, ts INTEGER)")
     # grace plus: подписка (до какого момента действует, привязанная карта, автопродление) и платежи за нее (отдельно от orders — это не заказ звезд)
     cursor.execute("CREATE TABLE IF NOT EXISTS plus_subs (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, pm_id TEXT, card TEXT, auto INTEGER NOT NULL DEFAULT 0, "
@@ -872,6 +862,17 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS trust_coupons (code TEXT PRIMARY KEY, user_id INTEGER, used_at INTEGER, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS referral_bonuses (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer_id INTEGER, referee_id INTEGER, amount REAL, created_at INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS pending_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, gift_id TEXT, price INTEGER, text TEXT, created_at INTEGER, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_err TEXT, sent_at INTEGER)")
+
+    # индексы под выборки по пользователю/времени/статусу: без них при росте базы каждый запрос — полный перебор таблицы,
+    # а sqlite у бота синхронный и блокирует весь поток (замер: сводка админки на базе ×50 — 21 с)
+    for ddl in ("orders_user ON orders (user_id, created_at)", "orders_status ON orders (status, pay_type, created_at)", "orders_payment ON orders (payment_id)",
+                "orders_paid ON orders (paid_at)", "tx_user ON transactions (user_id, created_at)", "tx_created ON transactions (created_at)",
+                "users_referrer ON users (referrer_id)", "users_created ON users (created_at)", "star_costs_created ON star_costs (created_at)",
+                "refb_referrer ON referral_bonuses (referrer_id, created_at)", "refb_created ON referral_bonuses (created_at)", "roulette_user ON roulette_history (user_id, created_at)",
+                "reviews_user ON reviews (user_id)", "nudges_user ON funnel_nudges (user_id, ts)", "fa_ts ON fragment_attempts (ts)", "subchecks_user ON sub_checks (user_id)",
+                "pgifts_status ON pending_gifts (status)", "holds_status ON ref_holds (status, referrer_id)"):
+        try: cursor.execute("CREATE INDEX IF NOT EXISTS idx_" + ddl)
+        except Exception as e: logging.error(f"индекс {ddl}: {e}")
 
     default_markup = os.getenv("MARKUP_PERCENT", "20.0")
     
