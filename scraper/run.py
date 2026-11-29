@@ -18,10 +18,10 @@ def last_num(pattern, t):
     return num(found[-1]) / AMOUNT
 
 # все цены берутся с последнего экрана перед оплатой (страница платёжки / кнопка «оплатить»), платёж не создаётся
-def parse_colt(t):   # «СБП 2» → antilopay: «Общая сумма 722,25 ₽»; запасные: platega «Сумма к оплате», kassa.ai «Сумма: 699.93 RUB»
-    for pat in (r"Общая сумма\s*([\d\s.,]+)\s*₽", r"Сумма к оплате\s*([\d\s.,]+)\s*₽", r"Сумма:\s*([\d\s.,]+)\s*RUB"):
-        if re.search(pat, t):
-            return last_num(pat, t)
+def parse_colt(t):   # страницы Colt/Stars901: разные подписи суммы у платежных провайдеров
+    for pat in (r"Общая сумма\s*([\d\s.,]+)\s*₽", r"Сумма к оплате\s*([\d\s.,]+)\s*₽", r"Сумма:\s*([\d\s.,]+)\s*RUB", r"\bStars\s+([\d\s.,]+)\s*₽"):
+        if re.search(pat, t, re.I):
+            return last_num(re.compile(pat, re.I), t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 def parse_fish(t):   # с 25.10.2026 «Proceed to payment» ничего не создаёт (кнопки «Pay N RUB» нет) — цена из карточки заказа после выбора количества:
     # С 18.11 бот ведёт на split.tg. Цена СБП — из публичного расчёта формы сайта.
@@ -36,8 +36,11 @@ def parse_fish(t):   # с 25.10.2026 «Proceed to payment» ничего не с
     if re.search(pat, t):
         return last_num(pat, t)
     return last_num(r"Pay\s+([\d\s.,]+)\s*RUB", t)
-def parse_npm(t):    # страница платёжки: «К оплате: 760,00 ₽»
-    return last_num(r"К оплате:\s*([\d\s.,]+)\s*₽", t)
+def parse_npm(t):    # цена доступна в карточке заказа до выбора СБП; запасной вариант — страница оплаты
+    for pat in (r"Сумма:\s*([\d\s.,]+)\s*₽", r"К оплате\s*:?\s*([\d\s.,]+)\s*₽"):
+        if re.search(pat, t, re.I):
+            return last_num(pat, t)
+    raise ValueError("сумма не найдена: " + re.sub(r"\s+", " ", t)[-160:])
 def parse_lame(t):   # с 15.10 СБП у них нет — цена с кнопки «Криптовалюта — 719.25 ₽» на экране выбора оплаты (заказ не создается). раньше: с 09.10 ссылка «Оплатить» после «Создать заказ!» не приходит — цена с карточки «Проверь заказ перед оплатой»: «Стоимость — 732.95 ₽» (= сумма на странице оплаты)
     for pat in (r"Криптовалюта\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Стоимость\s*[—–-]\s*([\d\s.,]+)\s*₽", r"Сумма (?:к оплате|платежа)\s*([\d\s.,]+)\s*₽"):
         if re.search(pat, t):
@@ -45,13 +48,13 @@ def parse_lame(t):   # с 15.10 СБП у них нет — цена с кноп
     raise ValueError("сумма не найдена: " + re.sub(r"\s+", " ", t)[-160:])
 def parse_starsov(t):   # с 15.10 «SPB #2» нет, «SPB #1» → pally.info «К оплате: 812,00 ₽»; раньше «SPB #2» → card.valtor.me: «Сумма платежа: 812,00 RUB»; при ошибке страницы — «Заказ # 12239667 812,00 RUB»; старый pally — «К оплате: 812 ₽»
     header = rf"([\d., \u00a0\u202f]+)\s*₽\s*ОПЛАТА ЗАКАЗА\s+{AMOUNT}\s+Telegram Stars\b"
-    for pat in (header, r"Сумма платежа:\s*([\d\s.,]+)\s*RUB", r"К оплате:\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
+    for pat in (header, r"Сумма платежа\s*[:：]?\s*([\d\s.,]+)\s*(?:RUB|₽)", r"Сумма к оплате\s*[:：]?\s*([\d\s.,]+)\s*(?:RUB|₽)", r"К оплате\s*[:：]?\s*([\d\s.,]+)\s*₽", r"Заказ\s*#\s*\d+\s+(\d[\d\s]*[.,]\d{2})\s*RUB"):
         if re.search(pat, t):
             return last_num(pat, t)
     raise ValueError("сумма не найдена на странице: " + re.sub(r"\s+", " ", t)[:120])
 
 COLT_STEPS = [
-    "say:/start", "Купить Stars", "Купить себе",
+    "say:/start", "subcheck", "Купить Stars", "Купить себе",
     rf"re:^\s*(?:⭐️?\s*)?{AMOUNT}\s*(?:зв[её]зд\b|·\s*[\d., \u00a0\u202f]+\s*₽\s*$)",
     r"re:СБП\s+[12]\s*$", "url:Оплатить",
 ]
@@ -60,7 +63,7 @@ BOTS = {
     "@coltmarketbot": ("coltmarketbot", COLT_STEPS, parse_colt),
     "@stars901_bot": ("stars901_bot", COLT_STEPS, parse_colt),
     "@starsovbot": ("starsovbot", ["say:/start", f"say:{AMOUNT}", r"re:^\s*S(?:BP|PB)\s+\(Rubles\)(?:\s+#1)?\s*$", "url:Pay"], parse_starsov),
-    "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить", "СБП", "url:Оплатить"], parse_npm),
+    "@npmpy_bot": ("npmpy_bot", ["say:/start", "Звезды", f"☆ {AMOUNT}", "Выбрать получателя", "Себе", "Продолжить"], parse_npm),
     "@lamestarsbot": ("lamestarsbot", ["say:/start", "Купить звёзды", f"{AMOUNT} звёзд", "Себе"], parse_lame),
     "@FishStarsBot": ("FishStarsBot", ["say:/start", "split:Buy Stars"], parse_fish),
 }
@@ -103,9 +106,23 @@ async def split_quote(page, href):
         data={"quantity": AMOUNT, "method": "platega_sbp", "product": "stars"},
         timeout=30000,
     )
+    body = await response.text()
     if not response.ok:
-        raise ValueError(f"расчёт Split: HTTP {response.status}")
-    return await response.text()
+        detail = re.sub(r"\s+", " ", body)[:180]
+        raise ValueError(f"расчёт Split: HTTP {response.status}: {detail}")
+    return body
+
+async def latest_state(page):
+    try:
+        message = re.sub(r"\s+", " ", await page.locator(".bubbles-inner").last.inner_text(timeout=3000))[-240:]
+    except Exception:
+        message = "последнее сообщение недоступно"
+    try:
+        buttons = [re.sub(r"\s+", " ", b).strip() for b in await page.locator(".reply-markup-button").all_inner_texts()]
+        buttons = " || ".join(b for b in buttons[-8:] if b)[:240]
+    except Exception:
+        buttons = "кнопки недоступны"
+    return message, buttons
 
 async def run_bot(page, user, steps):
     await page.goto("https://web.telegram.org/k/")
@@ -123,10 +140,29 @@ async def run_bot(page, user, steps):
             last_say, since_say, prev_btn = s, 0, None
             await page.locator("div.input-message-input").first.click(force=True)
             await page.keyboard.type(s[4:]); await page.keyboard.press("Enter")
+        elif s == "subcheck":
+            tail, _ = await latest_state(page)
+            if re.search(r"подписаться на канал", tail, re.I):
+                btn = page.locator(".reply-markup-button").filter(has_text=re.compile(r"^\s*Подписался\s*$", re.I)).last
+                if not await btn.count():
+                    raise RuntimeError("бот требует подписку на канал, но кнопка подтверждения не найдена")
+                await btn.click(timeout=8000)
+                await asyncio.sleep(4)
+                tail, _ = await latest_state(page)
+                if re.search(r"подписаться на канал", tail, re.I):
+                    raise RuntimeError("рабочий Telegram-аккаунт не подписан на обязательный канал бота")
         elif s.startswith(("url:", "split:")):
             kind, label = s.split(":", 1)
             link = page.locator("a.reply-markup-button").filter(has_text=label).last
-            href = await link.get_attribute("href", timeout=10000)
+            try:
+                await link.wait_for(state="visible", timeout=10000)
+                href = await link.get_attribute("href", timeout=3000)
+            except Exception as exc:
+                tail, buttons = await latest_state(page)
+                raise RuntimeError(f"ссылка/кнопка {label!r} не найдена; ответ: {tail}; кнопки: {buttons}") from exc
+            if not href:
+                tail, buttons = await latest_state(page)
+                raise RuntimeError(f"у кнопки {label!r} нет ссылки; ответ: {tail}; кнопки: {buttons}")
             if kind == "split":
                 return await split_quote(page, href)
             ext = await page.context.new_page()
