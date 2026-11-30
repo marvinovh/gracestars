@@ -2127,7 +2127,7 @@ def _order_pb(row):
     return {"id": bid, "bot": r.get("username"), "name": r.get("name"), "owner": r.get("owner_id"), "markup": r.get("markup"), "cut": round(float(cut or 0), 2), "credited": credited}
 
 def _order_profit(row):
-    """чистая прибыль заказа: полная цена − себестоимость (star_costs этой выдачи) − рефбонус, начисленный за эту покупку.
+    """чистая прибыль заказа: полная цена − себестоимость − рефбонус − кэшбэк за эту покупку.
     комиссия платёжки не входит (как и во всей админке). None — заказ не выдан, это пополнение или нет записи о себестоимости"""
     if row["kind"] == "plus":   # подписка: чистая выручка, себестоимости и рефбонуса нет
         return {"profit": round(row["sum"], 2), "price": round(row["sum"], 2), "cost": 0, "bonus": 0, "margin": 100.0} if row["st"] == "completed" else None
@@ -2149,14 +2149,15 @@ def _order_profit(row):
     if not cost:
         return None
     bonus = _tx_ref_bonus(uid, _tid, ts)
+    cashback = _tx_cashback(uid, _tid, ts)
     pbi = _order_pb(row)
     partner = pbi["cut"] if pbi else 0.0   # доля партнерского бота (его наценка) — расход grace
     pb_ref = 0.0
     if pbi and bonus > 0 and q1("SELECT 1 FROM partner_ledger WHERE bot_id = ? AND user_id = ? AND kind = 'ref' AND ts BETWEEN ? AND ? LIMIT 1", (pbi["id"], uid, ts - 60, ts + 120)):
         pb_ref = round(bonus * B.PB_REF_SHARE, 2)   # половину рефбонуса оплатил партнер — из его доли
         partner = round(partner - pb_ref, 2)
-    profit = price - cost[0] - bonus - partner
-    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "partner": round(partner, 2), "pb_ref": pb_ref,
+    profit = price - cost[0] - bonus - partner - cashback
+    return {"profit": round(profit, 2), "price": round(price, 2), "cost": round(cost[0], 2), "bonus": round(bonus, 2), "cashback": round(cashback, 2), "partner": round(partner, 2), "pb_ref": pb_ref,
             "margin": round(profit / price * 100, 1) if price else 0,
             "fx": round(cost[1] - cost[0], 2) if cost[1] is not None else None, "fx_cur": "USDT" if cost[2] is not None else "TON"}   # курсовая: куплен дешевле (+) / дороже (−), чем стоил при продаже
 
@@ -2187,6 +2188,18 @@ def _tx_ref_bonus(uid: int, tid: int, ts: int) -> float:
     total = 0.0
     for amt, bts in qa("SELECT amount, created_at FROM referral_bonuses WHERE referee_id = ? AND created_at BETWEEN ? AND ?", (uid, ts - 60, ts + 120)):
         near = q1("SELECT id FROM transactions WHERE user_id = ? AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?), id LIMIT 1", (uid, bts - 120, bts + 60, bts))
+        if near and near[0] == tid:
+            total += float(amt or 0)
+    return total
+
+def _tx_cashback(uid: int, tid: int, ts: int) -> float:
+    """Фактически начисленный кэшбэк из журнала, включая старые покупки.
+    Ссылки на продажу в журнале нет: каждое начисление относим только к ближайшей
+    продаже этого клиента в том же боте, как рефбонус. Текущая ставка plus не влияет."""
+    total = 0.0
+    for amt, bts, pb in qa("SELECT delta, ts, pb_id FROM balance_log WHERE user_id = ? AND reason = 'cashback' AND delta > 0 AND ts BETWEEN ? AND ?", (uid, ts - 60, ts + 120)):
+        near = q1("SELECT id FROM transactions WHERE user_id = ? AND COALESCE(pb_id, 0) = ? AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at - ?), id LIMIT 1",
+                  (uid, pb or 0, bts - 120, bts + 60, bts))
         if near and near[0] == tid:
             total += float(amt or 0)
     return total

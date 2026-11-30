@@ -37,7 +37,7 @@ function pagerVals(page, pages, found, per, go) {
 }
 const PAGER_HTML = '<template data-if="pgShow"><div style="display: flex; align-items: center; justify-content: center; gap: 4px; padding: 16px 0 4px"><button type="button" onClick="{{pgPrev}}" aria-label="назад" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgPrevOp}}">‹</button><template data-for="pgItems" data-as="p"><button type="button" onClick="{{p.go}}" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: {{p.bg}}; color: {{p.fg}}; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer">{{p.label}}</button></template><button type="button" onClick="{{pgNext}}" aria-label="вперёд" style="flex: 1 1 0; max-width: 36px; min-width: 0; height: 36px; padding: 0; border-radius: 12px; border: 0; background: #141217; color: #FFFFFF; font-family: inherit; font-size: 18px; font-weight: 700; cursor: pointer; opacity: {{pgNextOp}}">›</button></div><div style="text-align: center; font-size: 12px; color: #9A949E; padding-bottom: 4px">{{pgInfo}}</div></template>';
 
-/* чистая прибыль заказа для карточки (мини-апп и десктоп): цена − себестоимость − рефбонус, без комиссии платёжки */
+/* чистая прибыль заказа для карточки (мини-апп и десктоп): цена − себестоимость − рефбонус − кэшбэк, без комиссии платёжки */
 /* курсовая разница (11.11.2026): прибыль считается по курсу, по которому куплен TON; рост курса после покупки — плюс, падение — минус */
 function fxRub(v) { return (v >= 0 ? '+' : '−') + F.money0(Math.abs(v)) + ' ₽'; }
 function fxNote(v) { return v != null && Math.abs(v) >= 1 ? ' · курс TON ' + fxRub(v) : ''; }
@@ -53,6 +53,7 @@ function orderProfitVals(o) {
   if (!p) return Object.assign({ hasProfit: false, profitText: '', profitSub: '', profitFg: '#FFFFFF' }, why);
   return Object.assign(why, { hasProfit: true, profitFg: p.profit >= 0 ? '#4CE06A' : '#FF8A84', profitText: (p.profit >= 0 ? '+' : '−') + F.money(Math.abs(p.profit)) + ' ₽ · ' + F.num(p.margin, 1) + '%',
     profitSub: 'цена ' + F.money(p.price) + ' ₽ − себестоимость ' + F.money(p.cost) + ' ₽' + (p.bonus ? ' − рефбонус ' + F.money(p.bonus) + ' ₽' : '') + (p.partner ? ' − партнёру ' + F.money(p.partner) + ' ₽' : '') + (p.pb_ref ? ' (половину рефбонуса, ' + F.money(p.pb_ref) + ' ₽, оплатил партнёр)' : '')
+      + (p.cashback ? ' − кэшбэк grace plus ' + F.money(p.cashback) + ' ₽' : '')
       + (p.fx != null && Math.abs(p.fx) >= 0.5 ? ' · в т.ч. курс ' + (p.fx_cur || 'TON') + ' ' + (p.fx >= 0 ? '+' : '−') + F.money(Math.abs(p.fx)) + ' ₽ (куплен ' + (p.fx >= 0 ? 'дешевле' : 'дороже') + ', чем стоил при продаже)' : '') + ' · без комиссии платёжки' });
 }
 function orderTitle(o) {
