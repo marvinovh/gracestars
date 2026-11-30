@@ -667,6 +667,20 @@ function userCardActions(self, u, reload) {
     copyRef() { UI.copy(u.ref_link, 'реф. ссылка скопирована'); },
     pbText: (() => { const l = u.partner_bots || []; if (!l.length) return ''; const e = l.reduce((a, b) => a + b.partner_earn, 0), t = l.reduce((a, b) => a + b.turnover, 0);
       return 'Партнёрские боты (' + l.length + ') · оборот ' + F.money0(t) + ' ₽ · партнёру ' + F.money0(e) + ' ₽'; })(),
+    refTermsBtn: 'реферальные условия: ' + (u.ref_pcts || []).join('% / ') + '% · ' + (u.ref_custom ? 'персональные' : 'автоматические'),
+    async editRefTerms() {
+      const rates = u.ref_pcts || [], custom = u.ref_custom;
+      const v = await UI.sheet({ title: 'реферальные условия · ' + u.name,
+        text: 'проценты с покупок приглашённых друзей (от 0 до 50). персональные ставки сохраняются независимо от grace plus и общих настроек. очистите оба поля, чтобы вернуть автоматические условия.',
+        fields: [{ label: 'с первой покупки, %', numeric: true, value: String(rates[0] ?? '') },
+                 { label: 'со следующих покупок, %', numeric: true, value: String(rates[1] ?? '') }], action: 'сохранить' });
+      if (!v) return;
+      const first = v[0].trim(), next = v[1].trim();
+      const reset = first === '' && next === '';
+      if (!reset && (first === '' || next === '')) { UI.toast('укажите оба процента'); return; }
+      if (reset && !custom) return;
+      if (await userAction(u.id, 'ref_terms', reset ? { reset: true } : { first, next }, reset ? 'автоматические условия восстановлены' : 'персональные условия сохранены')) reload();
+    },
     plusBtn: 'Grace Plus: ' + (u.plus && u.plus.active ? 'до ' + F.date(u.plus.until) + (u.plus.auto ? ' · автопродление' : '') : 'нет'),
     async grantPlus() {
       const v = await UI.sheet({ title: 'Grace Plus для ' + u.name, text: (u.plus && u.plus.active ? 'Сейчас активен до ' + F.date(u.plus.until) + '. ' : 'Сейчас не активен. ') + 'Сколько дней подарить (добавится к текущему сроку)? 0 — снять подписку.', fields: [{ label: 'Дней', numeric: true, ph: 'например, 30' }], action: 'Применить' });

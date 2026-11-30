@@ -1474,13 +1474,13 @@ async def referrals(request):
                   wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
                   has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
                   base_first=B.REF_FIRST_PCT, base_next=B.REF_NEXT_PCT, plus_first=B.REF_FIRST_PCT, plus_next=B.REF_NEXT_PCT,
-                  first_pct=B.REF_FIRST_PCT, next_pct=B.REF_NEXT_PCT, plus_boost=False, total=total, earned=round(float(earned), 2), buyers=buyers,
+                  first_pct=fp, next_pct=np_, ref_custom=B.ref_custom_pcts(uid) is not None, plus_boost=False, total=total, earned=round(float(earned), 2), buyers=buyers,
                   unit=round(await B.get_unit_price() * B.pb_mult(), 4),
                   refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
     return ok(link=B.ref_link(uid), slug=B.ref_slug_of(uid), plus=B.is_plus(uid), slug_prefix=f"t.me/{B.BOT_USERNAME}?start=",
               wd_avail=avail, wd_unit=round(one / 1000, 4) if one else None, wd_min=B.REF_WD_MIN, wd_busy=uid in B._ref_wd_busy,
               has_username=bool(request["user"].get("username")), username=request["user"].get("username"),
-              base_first=B.REF_FIRST_PCT, base_next=B.REF_NEXT_PCT, plus_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), plus_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), first_pct=fp, next_pct=np_, plus_boost=B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
+              base_first=B.REF_FIRST_PCT, base_next=B.REF_NEXT_PCT, plus_first=max(B.REF_FIRST_PCT, B.PLUS_REF_FIRST_PCT), plus_next=max(B.REF_NEXT_PCT, B.PLUS_REF_NEXT_PCT), first_pct=fp, next_pct=np_, ref_custom=B.ref_custom_pcts(uid) is not None, plus_boost=B.ref_custom_pcts(uid) is None and B.is_plus(uid) and (fp > B.REF_FIRST_PCT or np_ > B.REF_NEXT_PCT), total=total,
               earned=round(float(earned), 2), buyers=buyers, unit=round(await B.get_unit_price(), 4),
               refs=[{"name": uname_of(r[1], r[0]), "stars": r[3] or 0, "bought": bool(r[2]), "av": avatar_url(r[0])} for r in refs])
 
@@ -2724,7 +2724,7 @@ async def admin_user(request):
               promos=promos, fast_buy=bool(fast_buy), alert=alert[0] if alert else None, ref=ref, refs=refs_cnt or 0, refs_income=refs_income, refs_earned30=refs_earned30, refs_buyers=refs_bought[0], refs_rev=refs_bought[1],
               plus=B.plus_info(uid), ins=user_insights(uid, B.can(uid_of(request), "stats")), blocked=bool(blocked), block_reason=breason, warns=B.warns_of(uid, all_=True), warn_limit=B.WARN_LIMIT, is_admin=uid in B.ADMIN_IDS, role=B.role_of(uid), role_name=(B.ROLES[B.role_of(uid)][0] if B.role_of(uid) else None), src=src or "не определен", risk=risk_payload(uid),
               partner_bots=partners.admin_info(uid) if B.can(uid_of(request), "stats") else [],
-              ref_link=B.ref_link(uid), ref_slugs=[r[0] for r in qa("SELECT slug FROM ref_slugs WHERE user_id = ? ORDER BY created_at DESC", (uid,))])
+              ref_custom=B.ref_custom_pcts(uid), ref_pcts=B.ref_pcts(uid), ref_link=B.ref_link(uid), ref_slugs=[r[0] for r in qa("SELECT slug FROM ref_slugs WHERE user_id = ? ORDER BY created_at DESC", (uid,))])
 
 async def admin_user_refs(request):
     uid = int(request.match_info["uid"])
@@ -2736,9 +2736,9 @@ async def admin_user_orders(request):
     uid = int(request.match_info["uid"])
     return ok(rows=[{**it, "ts": it["ts"]} for it in B.build_order_history(uid)[:50]])
 
-USER_ACTION_PERMS = {"plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage", "warn": "clients_manage", "unwarn": "clients_manage",
+USER_ACTION_PERMS = {"ref_terms": "clients_manage", "plus": "clients_manage", "balance": "clients_manage", "gift": "clients_manage", "message": "clients_manage", "block": "clients_manage", "unblock": "clients_manage", "warn": "clients_manage", "unwarn": "clients_manage",
                      "risk_clear": "risk", "ref_freeze": "risk", "hold": "risk", "delete": "danger", "role": "roles", "pb_block": "danger"}
-USER_ACTION_LABELS = {"plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка", "warn": "предупреждение", "unwarn": "снятие предупреждения",
+USER_ACTION_LABELS = {"ref_terms": "персональные условия реферальной программы", "plus": "grace plus (выдача или снятие)", "balance": "выдача баланса", "gift": "отправка подарка", "message": "сообщение клиенту", "block": "блокировка", "unblock": "разблокировка", "warn": "предупреждение", "unwarn": "снятие предупреждения",
                       "risk_clear": "«всё чисто» по риску", "ref_freeze": "заморозка или разморозка рефбонусов", "hold": "решение по придержанному бонусу",
                       "delete": "удаление аккаунта", "role": "роль в сервисе", "pb_block": "блокировка/удаление партнерского бота"}
 
@@ -2770,6 +2770,17 @@ async def admin_user_action(request):
             return err("такую роль выдать нельзя")
         B.apply_role(uid, role, admin)
         return ok(done=True, role=role, role_name=B.ROLES[role][0] if role else None)
+    if action == "ref_terms":
+        if not B.get_user(uid):
+            return err("пользователь не найден", 404)
+        if d.get("reset") is True:
+            B.set_ref_pcts(uid)
+        else:
+            if d.get("first") is None or d.get("next") is None:
+                return err("укажите оба процента")
+            try: B.set_ref_pcts(uid, d["first"], d["next"])
+            except ValueError as ex: return err(str(ex))
+        return ok(done=True, ref_custom=B.ref_custom_pcts(uid), ref_pcts=B.ref_pcts(uid))
     if action == "balance":
         try: amount = float(str(d.get("amount", "")).replace(",", "."))
         except ValueError: return err("введите число")

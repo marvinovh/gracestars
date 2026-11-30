@@ -550,7 +550,7 @@ class ReferralsScreen extends Screen {
     });
     return {
       showPartner: !d.pb, toPartner() { UI.haptic('medium'); UI.open('https://t.me/' + ((G.me && G.me.bot_username) || 'gracesapp') + '?start=partner'); },
-      plusBoost: !!d.plus_boost, plusTeaser: !d.plus && (d.plus_first > d.base_first || d.plus_next > d.base_next), baseFirst: F.num(d.base_first), baseNext: F.num(d.base_next), plusFirst: F.num(d.plus_first), plusNext: F.num(d.plus_next),
+      customTerms: !!d.ref_custom, plusBoost: !!d.plus_boost, plusTeaser: !d.ref_custom && !d.plus && (d.plus_first > d.base_first || d.plus_next > d.base_next), baseFirst: F.num(d.base_first), baseNext: F.num(d.base_next), plusFirst: F.num(d.plus_first), plusNext: F.num(d.plus_next),
       plus: !!d.plus, noPlus: !d.plus && !d.pb, slugOpen: !!this.state.edit, slugClosed: !this.state.edit,
       slugOpenText: d.slug ? 'Изменить имя в ссылке' : 'Своё имя в ссылке',
       openSlug() { self.setState({ edit: true }); self.later(60, () => { const el = document.querySelector('[data-slug-input]'); if (el) { el.value = d.slug || ''; el.focus(); } }); },

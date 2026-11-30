@@ -771,6 +771,9 @@ def init_db():
     cursor.execute("CREATE TABLE IF NOT EXISTS risk_seen (user_id INTEGER, key TEXT, ts INTEGER, PRIMARY KEY (user_id, key))")
     try: cursor.execute("ALTER TABLE users ADD COLUMN ref_frozen INTEGER DEFAULT 0")  # реферальные бонусы этому рефоводу придерживаются до решения админа
     except sqlite3.OperationalError: pass
+    for column in ("ref_first_pct", "ref_next_pct"):
+        try: cursor.execute(f"ALTER TABLE users ADD COLUMN {column} REAL")
+        except sqlite3.OperationalError: pass
     cursor.execute("CREATE TABLE IF NOT EXISTS live_home (chat_id INTEGER PRIMARY KEY, msg_id INTEGER, user_id INTEGER, is_admin INTEGER)")
     cursor.execute("CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, thread_id INTEGER, status TEXT DEFAULT 'open', created_at INTEGER, last_at INTEGER)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets (thread_id)")
@@ -5612,7 +5615,7 @@ async def process_referral(callback: types.CallbackQuery):
     text = (
         "<tg-emoji emoji-id='5323449209901326661'>🤝</tg-emoji> <b>реферальная программа</b>\n\n"
         f"приглашайте друзей по вашей уникальной ссылке и получайте <b>{ref_pcts(callback.from_user.id)[0]:g}%</b> от суммы их первой покупки "
-        f"и <b>{ref_pcts(callback.from_user.id)[1]:g}%</b> со всех последующих прямо на ваш баланс!" + ("\n<i>повышенная ставка — благодаря grace plus</i>" if is_plus(callback.from_user.id) else "") + "\n\n"
+        f"и <b>{ref_pcts(callback.from_user.id)[1]:g}%</b> со всех последующих прямо на ваш баланс!" + ("\n<i>персональные условия установлены администратором</i>" if ref_custom_pcts(callback.from_user.id) is not None else "\n<i>повышенная ставка — благодаря grace plus</i>" if is_plus(callback.from_user.id) else "") + "\n\n"
         f"<tg-emoji emoji-id='5323700903574808437'>🎹</tg-emoji> <b>ваша ссылка:</b>\n<code>{link}</code>"
         + ("" if is_plus(callback.from_user.id) else "\n<i>своя ссылка с вашим именем — в grace plus</i>") + "\n"
         f"<tg-emoji emoji-id='5323490746530050167'>❤️</tg-emoji> бонус можно вывести звездами по себестоимости — в мини-аппе, раздел «рефералы»"
@@ -5949,8 +5952,34 @@ PLUS_WARN_BEFORE = 3 * 86400   # без автопродления напоми�
 PLUS_REF_FIRST_PCT = 20.0      # реферальные проценты у приглашающего с grace plus (обычные — REF_FIRST_PCT / REF_NEXT_PCT), меняются в «настройках»
 PLUS_REF_NEXT_PCT = 7.0
 
+def ref_custom_pcts(user_id):
+    row = db_query("SELECT ref_first_pct, ref_next_pct FROM users WHERE user_id = ?", (user_id,), fetchone=True)
+    return (float(row[0]), float(row[1])) if row and row[0] is not None and row[1] is not None else None
+
+
+def set_ref_pcts(user_id, first=None, next_=None):
+    """Обе ставки обязательны; два None возвращают автоматические условия."""
+    if (first is None) != (next_ is None):
+        raise ValueError("укажите оба процента")
+    if first is not None:
+        values = []
+        for value in (first, next_):
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise ValueError("проценты должны быть числами от 0 до 50")
+            try: number = float(str(value).replace(",", "."))
+            except ValueError: raise ValueError("проценты должны быть числами от 0 до 50")
+            if not math.isfinite(number) or not 0 <= number <= 50:
+                raise ValueError("проценты должны быть числами от 0 до 50")
+            values.append(number)
+        first, next_ = values
+    db_query("UPDATE users SET ref_first_pct = ?, ref_next_pct = ? WHERE user_id = ?", (first, next_, user_id), commit=True)
+
+
 def ref_pcts(referrer_id) -> tuple[float, float]:
-    """(% с первой покупки реферала, % с остальных) для приглашающего: у grace plus повышенные, но не ниже обычных"""
+    """Личные ставки админа имеют абсолютный приоритет, включая нулевые."""
+    custom = ref_custom_pcts(referrer_id)
+    if custom is not None:
+        return custom
     if is_plus(referrer_id):
         return max(REF_FIRST_PCT, PLUS_REF_FIRST_PCT), max(REF_NEXT_PCT, PLUS_REF_NEXT_PCT)
     return REF_FIRST_PCT, REF_NEXT_PCT
