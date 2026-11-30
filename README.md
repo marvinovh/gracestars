@@ -130,8 +130,8 @@
 ### Установка
 
 ```bash
-git clone https://github.com/<you>/grace-stars.git
-cd grace-stars
+git clone https://github.com/marvinovh/gracestars.git
+cd gracestars
 cp .env.example .env        # заполните значения, описание ниже
 docker compose up -d --build
 docker logs --tail 20 grace_stars_bot    # ждём строку «Start polling»
@@ -224,12 +224,54 @@ CLAUDE.md           устройство проекта и подводные к
 
 ---
 
-## 🔄 CI/CD
+## 🔄 Quality CI и Project CI
 
-- **ci** — на каждый push и pull request: синтаксис, ruff (критичные ошибки), сборка Docker-образа, импорт бота без секретов.
-- **deploy** — после зелёного ci на `main` заходит на сервер по SSH и запускает `deploy.sh`. Скрипт не выкатывает поверх незакоммиченных правок и пересобирает только изменённые сервисы.
+**Задача проекта:** сократить ручную обработку заказов Telegram Stars и Premium: пользователь выбирает товар,
+получает расчёт цены, оплачивает заказ и видит статус выдачи; администратор контролирует заказы и учёт.
+Разработка ведётся с помощью ИИ; используемые модели и ограничения сведений указаны в [AI_MODELS.md](AI_MODELS.md).
 
-Секреты репозитория для деплоя: `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`.
+**Новый вклад при подготовке к сдаче:** отдельный инструмент планирования цен и оплаты, исполняющий функции
+текущего бота, изолированные регрессионные тесты бизнес-правил, два различимых CI и проверяемые результаты.
+Это развитие действующего проекта: генератор позволяет сравнивать пакеты, скидки и доплату с баланса без реальных покупок.
+
+- **[Quality CI — ci](https://github.com/marvinovh/gracestars/actions/workflows/ci.yml)**
+  (`.github/workflows/ci.yml`): push в main, pull request и ручной запуск. Компиляция Python, Ruff,
+  сборка Docker и `unittest` для реальных функций бота: ввод количества, минимальная доплата,
+  сохранение суммы заказа, скидки по пакетам, объёмная цена, журнал баланса, повторная инициализация БД.
+  Интеграционный тест проверяет содержание HTML/CSV/JSON. Падения команд завершают job с ошибкой;
+  логи сохраняются в артефакте `quality-logs-<SHA>` даже при провале.
+- **[Project CI — price and payment report](https://github.com/marvinovh/gracestars/actions/workflows/project-report.yml)**
+  (`.github/workflows/project-report.yml`): автоматически после успешного Quality CI для push в main,
+  также вручную. Вычисляет 60 сценариев (5 пакетов × 3 скидки × 4 баланса)
+  функциями `home_pack_prices`, `volume_factor`, `balance_split` из актуального `bot.py`.
+  Откройте запуск → **Artifacts → price-report-<SHA>**, скачайте ZIP и откройте `index.html`.
+  Внутри также `prices.csv`, `prices.json`, `provenance.json` и `SUBMISSION_LINKS.md` с SHA и ссылками на запуски.
+  Артефакты хранятся 90 дней; перед сдачей при необходимости запустите workflows заново.
+- **deploy** — дополнительный существующий процесс выкладки на сервер после зелёного `ci`.
+  Для задания Project CI используется генератор отчётов, работающий без доступа к продакшену.
+
+### Локальная проверка и генерация результата
+
+```bash
+docker build -t grace-check .
+docker run --rm --network none grace-check python -m unittest discover -s tests -p 'test_*.py' -v
+mkdir -p report
+docker run --rm --network none -v "$PWD/report:/report" grace-check python -m scripts.price_report --output /report
+# Открыть report/index.html в браузере; импортировать report/prices.csv в таблицу.
+```
+
+Параметры генератора: `--unit-price 2 --markup 10`. Это модельная цена звезды и наценка, а не рыночная котировка.
+Варианты скидок и состояния клиента задаются как сценарии; формулы цены по объёму и разделения оплаты берутся из бота.
+Тесты и генератор используют новую временную БД, фиктивный токен и запрет сети; `.env` не загружается.
+При обычном Python-запуске сначала установите `requirements.txt`, затем используйте те же команды через `python -m`.
+
+Навигация по сдаче и доказательствам — [SUBMISSION.md](SUBMISSION.md). Workflow сохраняют адреса запусков,
+результат и статус в аннотированных Git-тегах `ci-quality-<SHA>` и `ci-project-<SHA>`.
+Теги содержат только ссылки, SHA и технические логи; их можно прочитать через `git show <тег>`.
+Теги создаются встроенным `GITHUB_TOKEN` с `contents: write`; отдельные ключи для Quality/Project CI не нужны.
+При повторном запуске того же SHA соответствующий служебный тег обновляется.
+
+Секреты для отдельного продакшен-деплоя: `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`.
 
 ---
 

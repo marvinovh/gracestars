@@ -1,0 +1,67 @@
+name: Project CI — price and payment report
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Store links to the actual result in an annotated evidence tag.
+    env:
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Build current Grace code
+        run: docker build -t grace-report .
+      - name: Generate 60 pricing/payment scenarios with production business functions
+        run: |
+          mkdir -p report
+          docker run --rm --network none -v "$PWD/report:/report" grace-report python -m scripts.price_report --output /report
+      - name: Include provenance and concrete CI links
+        env:
+          QUALITY_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          PROJECT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          provenance = {k: os.environ[k] for k in ['SOURCE_SHA', 'QUALITY_RUN_URL', 'PROJECT_RUN_URL']}
+          Path('report/provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
+          text = '\n'.join(f'- {key}: {value}' for key, value in provenance.items())
+          Path('report/SUBMISSION_LINKS.md').write_text('# CI evidence\n\n' + text + '\n\nOpen index.html; raw data: prices.csv and prices.json.\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('## Generated price/payment report\n\n' + text + '\n\nDownload the price-report artifact and open index.html.\n')
+          PY
+      - name: Upload generated result
+        id: result
+        uses: actions/upload-artifact@v4
+        with:
+          name: price-report-${{ env.SOURCE_SHA }}
+          path: report/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Publish verifiable result evidence over Git
+        env:
+          CI_KIND: project
+          CI_STATUS: success
+          CI_SHA: ${{ env.SOURCE_SHA }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CI_ARTIFACT_URL: ${{ steps.result.outputs.artifact-url }}
+          QUALITY_RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          python3 scripts/ci_evidence.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -f -a "ci-project-${CI_SHA}" "${CI_SHA}" -F ci-evidence.json
+          git push --force origin "refs/tags/ci-project-${CI_SHA}"

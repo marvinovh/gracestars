@@ -255,3 +255,8 @@ __marimo__/
 
 # macOS
 .DS_Store
+
+# Generated CI artifacts (published through Actions)
+/report/
+/ci-logs/
+/ci-evidence.json
